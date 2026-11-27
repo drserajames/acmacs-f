@@ -394,3 +394,20 @@ def test_the_map_measured_is_the_one_drawn_not_its_lowest(tables, tmp_path):  # 
     assert check["shipped"]["rmsd"] > 0.05  # best() would have compared the reference with itself
     plain = reference_check(chart, chart, starts=2, seed=1, numerics=NUMERICS)
     assert check["basin"]["map_stress"] > plain["basin"]["map_stress"]  # #0's stress, not own's
+
+
+def test_the_review_thumbnail_draws_projection_0(tables, tmp_path, monkeypatch):  # noqa: F811
+    """The review page shows the map a chain continues, #0, even when a lower basin follows it."""
+    import af.chain.review as review
+
+    _, root, chosen = _merged_map(tables, tmp_path / "s")
+    chart = read_chart(chosen)
+    own = chart.best()
+    moved = own.layout + np.random.default_rng(3).normal(scale=0.3, size=own.layout.shape)
+    drawn = dataclasses.replace(own, layout=moved, stress=own.stress_value + 100.0)
+    write_chart(dataclasses.replace(chart, projections=[drawn, own]), chosen)
+    seen: list[np.ndarray] = []
+    monkeypatch.setattr(review, "_thumbnail", lambda c, layout, r, p: seen.append(layout))
+    build_review(root)
+    assert len(seen) == 1
+    assert np.array_equal(seen[0], drawn.layout, equal_nan=True)  # the first step: not re-oriented
