@@ -22,9 +22,12 @@ What is compared, and what can only be reported:
   legacy continents it covers. A matching name is not a matching partition: one side may put
   a country in a region the other side splits off. Without a declared map, region cells are
   **unmeasured**.
-- **Sera.** The measures are defined differently. The legacy tool dates a serum by a
-  homologous antigen it almost never records, and otherwise by the strain's year; af dates a
-  serum by its titrations. So sera are **unmeasured**, both sides shown (Q388).
+- **Sera.** af's own measures (``sera_new``, ``sera_used``) are defined differently from the
+  shipped ones and are never compared with them; they are shown beside. The shipped sera are
+  compared with a **legacy count** made by the shipped rule from af's store
+  (:mod:`af.report.compare.legacy_sera`, Sarah, Q388 (b)), which exists only for this
+  comparison and is not af's measure. Without that document, sera are **unmeasured**. When
+  both sides count no sera, the counts are reported (0 and 0, with why), never as a pass.
 
 Names are compared after one normalisation: upper case, keeping only letters, digits and
 brackets. So ``B/VICTORIA`` meets ``BVICTORIA`` and ``Crick`` meets ``CRICK``, and no
@@ -43,14 +46,15 @@ from af.geo.records import Month
 
 ALL = "ALL"
 YEAR_ONLY = 99  # the legacy tool's month for an antigen dated by year only
-SERA_WHY = (
-    "sera are defined differently on the two sides (the legacy tool dates a serum by a "
-    "homologous antigen, else the strain year; af by its titrations); Q388"
+NO_LEGACY_SERA = (
+    "no legacy serum count given (python -m af.report.compare.legacy_sera); af's own "
+    "sera_new and sera_used are defined differently and are not compared with the shipped sera"
 )
 NO_REGION_MAP = "no declared map from af regions to the reference's continents"
 
 AF_FORMAT = "af-stat-1"
 REFERENCE_FORMAT = "af-stat-reference-1"
+LEGACY_FORMAT = "af-legacy-sera-1"  # af.report.compare.legacy_sera: for comparison only
 
 
 class StatCompareError(ValueError):
@@ -102,7 +106,8 @@ class Side:
     # (subtype, region, month) -> antigens, lab "all"; region names as written, not normalised
     regions: Counter[tuple[str, str, Month]] = field(default_factory=Counter)
     year_only: Counter[str] = field(default_factory=Counter)  # subtype -> antigens, lab "all"
-    sera: dict[str, Counter[str]] = field(default_factory=dict)  # measure -> subtype -> window
+    # (measure, subtype, lab) -> sera over the window (period and region "all"); lab ALL included
+    sera: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     undated: int | None = None  # af only: antigens with no collection date, whole store
 
 
@@ -112,13 +117,15 @@ def _month(text: str) -> Month:
 
 
 def read_side(doc: dict[str, Any]) -> Side:
-    """Either side's document, told apart by its ``format``."""
+    """Any side's document, told apart by its ``format``: af's stat, the shipped reference,
+    or af's legacy serum count (which holds sera only)."""
     fmt = doc.get("format")
-    if fmt not in (AF_FORMAT, REFERENCE_FORMAT):
-        raise StatCompareError(f"format {fmt!r}, expected {AF_FORMAT} or {REFERENCE_FORMAT}")
+    formats = (AF_FORMAT, REFERENCE_FORMAT, LEGACY_FORMAT)
+    if fmt not in formats:
+        raise StatCompareError(f"format {fmt!r}, expected one of {formats}")
     window = (_month(doc["window"]["first"]), _month(doc["window"]["last"]))
     side = Side(window=window)
-    reference = fmt == REFERENCE_FORMAT
+    reference = fmt in (REFERENCE_FORMAT, LEGACY_FORMAT)
     sera_measures = ("sera", "sera_unique") if reference else ("sera_new", "sera_used")
     region_key = "region" if reference else "continent"
     for cell in doc["cells"]:
@@ -126,10 +133,10 @@ def read_side(doc: dict[str, Any]) -> Side:
         subtype, lab, region = norm(cell["subtype"]), norm(cell["lab"]), cell[region_key]
         period = parse_period(cell["period"])
         if measure in sera_measures:
-            if lab == ALL and region.lower() == "all" and period.year is None:
-                side.sera.setdefault(measure, Counter())[subtype] += count
+            if region.lower() == "all" and period.year is None:
+                side.sera[(measure, subtype, lab)] += count
             continue
-        if measure != "antigens":
+        if measure != "antigens" or fmt == LEGACY_FORMAT:
             raise StatCompareError(f"unknown measure {measure!r}")
         if period.is_year_only:
             if lab == ALL and region.lower() == "all":
@@ -166,10 +173,23 @@ def _label(key: Any) -> str:
 
 
 def compare(
-    ref: Side, new: Side, region_map: Mapping[str, Sequence[str]] | None = None
-) -> dict[str, dict[str, Any]]:
-    """Per normalised subtype, every count the module docstring lists, measured or not."""
-    subtypes = sorted({k[0] for k in ref.antigens} | {k[0] for k in new.antigens})
+    ref: Side, new: Side, region_map: Mapping[str, Sequence[str]] | None = None,
+    legacy: Side | None = None,
+) -> dict[str, dict[str, Any]]:  # fmt: skip
+    """Per normalised subtype, every count the module docstring lists, measured or not.
+
+    ``legacy`` is af's legacy serum count (:mod:`af.report.compare.legacy_sera`); it must
+    cover the reference's window, or the sera would be counted over different months.
+    """
+    if legacy is not None and legacy.window != ref.window:
+        raise StatCompareError(
+            f"legacy serum count window {[str(m) for m in legacy.window]} is not the "
+            f"reference's {[str(m) for m in ref.window]}"
+        )
+    subtypes = sorted(
+        {k[0] for k in ref.antigens} | {k[0] for k in new.antigens}
+        | {k[1] for k in ref.sera} | {k[1] for k in (legacy.sera if legacy else {})}
+    )  # fmt: skip
     same_window = ref.window == new.window
     out: dict[str, dict[str, Any]] = {}
     for subtype in subtypes:
@@ -196,16 +216,39 @@ def compare(
                 "rel_diff": abs(total_new - total_ref) / total_ref if total_ref else float("nan"),
             },  # fmt: skip
             "regions": _regions(subtype, ref, new, region_map),
-            "sera": {
-                "measured": False,
-                "why": SERA_WHY,
-                "ref": {m: c.get(subtype, 0) for m, c in sorted(ref.sera.items())},
-                "new": {m: c.get(subtype, 0) for m, c in sorted(new.sera.items())},
-            },  # fmt: skip
+            "sera": _sera(subtype, ref, new, legacy),
             "year_only_ref": ref.year_only.get(subtype, 0),
             "undated_new_whole_store": new.undated,
         }
     return out
+
+
+def _sera(subtype: str, ref: Side, new: Side, legacy: Side | None) -> dict[str, Any]:
+    """The shipped sera against af's legacy count, per measure and lab, or unmeasured.
+
+    af's own measures ride along as ``af_own``, shown and never compared.
+    """
+
+    def cells(side: Side) -> Counter[tuple[str, str]]:
+        return Counter({(m, lab): n for (m, s, lab), n in side.sera.items()
+                        if s == subtype and lab != ALL})  # fmt: skip
+
+    def totals(side: Side) -> dict[str, int]:
+        return {m: n for (m, s, lab), n in sorted(side.sera.items()) if s == subtype and lab == ALL}
+
+    base: dict[str, Any] = {"ref": totals(ref), "af_own": totals(new)}
+    if legacy is None:
+        return {**base, "measured": False, "why": NO_LEGACY_SERA}
+    diff = _diff(cells(ref), cells(legacy))
+    base["legacy"] = totals(legacy)
+    if diff["ref"] == diff["new"] == 0:
+        first, last = ref.window
+        why = (
+            f"no sera on either side (reference 0, af legacy 0): the legacy rule dates every "
+            f"serum by its strain year, and no year-only period YYYY99 falls in {first}..{last}"
+        )
+        return {**base, "measured": False, "why": why, "diff": diff}
+    return {**base, "measured": True, "diff": diff}
 
 
 def _regions(

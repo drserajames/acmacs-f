@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from af.geo.records import Month
-from af.report.compare import stat
+from af.report.compare import legacy_sera, stat
 from af.report.compare.reference_stat import convert
 from af.report.compare.reference_stat import main as reference_main
 from af.report.compare.run import (
@@ -121,8 +121,9 @@ def test_identical_counts_pass_and_regions_and_sera_read_unmeasured() -> None:
     assert all(r["status"] == "ok" for r in rows)
     checks = _by_check(rows, "stat/ALL")
     assert checks["antigens by lab and month, frac diff"]["value"] == 0.0
-    for name in ("antigens by region, frac diff", "sera"):
+    for name in ("antigens by region, frac diff", "sera (legacy rule), frac diff"):
         assert checks[name]["ok"] is None and checks[name]["unmeasured"]  # never a pass, never 0
+    assert checks["sera (legacy rule), frac diff"]["unmeasured"] == stat.NO_LEGACY_SERA
     detail = next(r for r in rows if r["slot"] == "stat/ALL")["detail"]
     assert detail["sera"]["ref"] == {"sera": 5}  # shown beside, not compared
 
@@ -212,7 +213,7 @@ def test_runner_adds_stat_rows_and_takes_expectations_on_them(tmp_path: Path) ->
                           base_dir=tmp_path)  # fmt: skip
     record = {"report": "r", "built": "b", "figures": []}
     rows, failed = compare_report(record, tmp_path, limits, "loose",
-                                  stat=(_af_doc(moved), _ref_doc(ITEMS)))  # fmt: skip
+                                  stat=(_af_doc(moved), _ref_doc(ITEMS), None))  # fmt: skip
     assert failed == 0
     assert (
         next(r for r in rows if r["slot"] == "stat/A(H1N1)")["status"]
@@ -230,3 +231,118 @@ def test_stat_limits_parse_and_reject_a_wrong_type() -> None:
     assert limits.stat.regions == {"Upper": ["NORTH"]} and limits.stat.month_frac_diff_max == 0.02
     with pytest.raises(ConfigError):
         _limits(regions={"Upper": "NORTH"})
+
+
+# --- the legacy serum count (Q388 (b)): for comparison only, never af's own measure ---
+
+WINDOW = (Month(2029, 8), Month(2030, 1))  # holds the year-only period 202999, not 203099
+
+
+def _serum(key: str, name: str, lab: str = "LAB-A", subtype: str = "B", lineage: str = "VICTORIA"):
+    return legacy_sera.LegacySerum(subtype, lineage, key, name, lab)
+
+
+def test_legacy_rule_dates_by_strain_year_as_text_like_the_shipped_tool() -> None:
+    assert legacy_sera.in_window(2029, *WINDOW)  # 202908 <= 202999 < 203002
+    assert not legacy_sera.in_window(2030, *WINDOW)  # 203099 sorts after the window's end
+    assert not legacy_sera.in_window(2030, Month(2030, 3), Month(2030, 5))  # no YYYY99 inside
+    assert legacy_sera.strain_year("B/EXAMPLEVILLE/1/2029") == 2029
+    assert legacy_sera.strain_year("B/EXAMPLEVILLE/1") is None
+
+
+def test_legacy_count_dedupes_names_for_sera_and_adds_lineage_rows_once_to_all() -> None:
+    records = [
+        _serum("k1", "B/EXAMPLEVILLE/1/2029", "LAB-A"),
+        _serum(
+            "k2", "B/EXAMPLEVILLE/1/2029", "LAB-B"
+        ),  # same strain, another serum: sera_unique only
+        _serum("k3", "B/EXAMPLEVILLE/2/2030", "LAB-A"),  # 203099: outside
+        _serum("k4", "B/EXAMPLEVILLE/3", "LAB-A"),  # no year
+        _serum("k5", "A/EXAMPLEVILLE/4/2029", "LAB-B", subtype="A(H1N1)", lineage=""),
+    ]
+    cells, left_out = legacy_sera.count(records, *WINDOW, split=["B"])
+    assert left_out == {"outside the window": 1, "no year": 1}
+    assert cells[("sera_unique", "B", "all", 2029)] == 2
+    assert cells[("sera", "B", "all", 2029)] == 1
+    assert cells[("sera", "BVICTORIA", "LAB-A", 2029)] == 1  # the first record by serum_key
+    assert cells[("sera_unique", "all", "all", 2029)] == 3  # each serum once, not per lineage row
+
+
+def _legacy_doc(records: list[legacy_sera.LegacySerum]) -> dict[str, Any]:
+    return legacy_sera.document(records, *WINDOW, ["B"], {"serology": "synthetic"})
+
+
+def _shipped_with_sera(sera: dict[str, dict[str, int]]) -> dict[str, Any]:
+    """A shipped file whose sera are given per measure and lab, all in the year-only cell."""
+    doc = _legacy({("B/VICTORIA", "LAB-A", "2029-09", "NORTH"): 1})
+    for measure, labs in sera.items():
+        for subtype in ("B", "BVICTORIA", "all"):
+            block = doc[measure].setdefault(subtype, {})
+            for lab, n in [*labs.items(), ("all", sum(labs.values()))]:
+                block[lab] = {"202999": {"all": n}, "2029": {"all": n}, "all": {"all": n}}
+    return convert(doc, *WINDOW, "shipped.json.xz", "0" * 64)
+
+
+def _af_window_doc() -> dict[str, Any]:
+    return _af_doc({("B/VICTORIA", "LAB-A", "2029-09", "North"): 1}, *WINDOW)
+
+
+def test_shipped_sera_are_compared_with_the_legacy_count_and_labelled_as_such() -> None:
+    records = [
+        _serum("k1", "B/EXAMPLEVILLE/1/2029", "LAB-A"),
+        _serum("k2", "B/EXAMPLEVILLE/1/2029", "LAB-B"),
+    ]
+    shipped = _shipped_with_sera({"sera": {"LAB-A": 1}, "sera_unique": {"LAB-A": 1, "LAB-B": 1}})
+    limits = _limits(**GATED, legacy_sera_frac_diff_max=0.0)
+    rows = compare_stat(_af_window_doc(), shipped, limits, _legacy_doc(records))
+    check = _by_check(rows, "stat/BVICTORIA")["sera (legacy rule), frac diff"]
+    assert check["ok"] is True and check["value"] == 0.0
+    detail = next(r for r in rows if r["slot"] == "stat/BVICTORIA")["detail"]["sera"]
+    assert detail["legacy"] == {"sera": 1, "sera_unique": 2} and "af_own" in detail
+    text = markdown({"report": "r", "built": "b"}, rows, "l", "loose", limits.adoption)
+    assert "against af's LEGACY count" in text and "not af's own measure" in text
+    fewer = compare_stat(_af_window_doc(), shipped, limits, _legacy_doc(records[:1]))
+    assert _by_check(fewer, "stat/BVICTORIA")["sera (legacy rule), frac diff"]["ok"] is False
+
+
+def test_no_sera_on_either_side_is_reported_as_numbers_never_as_a_pass() -> None:
+    shipped = _shipped_with_sera({})
+    outside = [_serum("k1", "B/EXAMPLEVILLE/1/2030")]  # 203099: no sera in this window by the rule
+    limits = _limits(**GATED, legacy_sera_frac_diff_max=0.0)
+    rows = compare_stat(_af_window_doc(), shipped, limits, _legacy_doc(outside))
+    check = _by_check(rows, "stat/BVICTORIA")["sera (legacy rule), frac diff"]
+    assert check["ok"] is None
+    assert "reference 0, af legacy 0" in check["unmeasured"]
+
+
+def test_the_legacy_count_must_cover_the_reference_window() -> None:
+    records = [_serum("k1", "B/EXAMPLEVILLE/1/2029")]
+    other = legacy_sera.document(records, Month(2029, 9), Month(2030, 1), ["B"], {})
+    with pytest.raises(stat.StatCompareError, match="window"):
+        compare_stat(_af_window_doc(), _shipped_with_sera({}), _limits(), other)
+
+
+def test_the_legacy_query_counts_every_serum_record_with_its_earliest_lab() -> None:
+    duckdb = pytest.importorskip("duckdb")
+    con = duckdb.connect()
+    con.execute("CREATE TABLE tables (table_id VARCHAR, lab VARCHAR, subtype VARCHAR, "
+                "lineage VARCHAR, date DATE, date_suffix INTEGER)")  # fmt: skip
+    con.execute("CREATE TABLE sera (table_id VARCHAR, name VARCHAR, lineage VARCHAR, "
+                "serum_key VARCHAR)")  # fmt: skip
+    con.execute("INSERT INTO tables VALUES ('t1', 'LAB-B', 'B', 'VICTORIA', '2029-10-01', NULL),"
+                " ('t2', 'LAB-A', 'B', 'VICTORIA', '2029-09-01', NULL)")  # fmt: skip
+    con.execute("INSERT INTO sera VALUES ('t1', 'B/EXAMPLEVILLE/1/2029', NULL, 'k1'),"
+                " ('t2', 'B/EXAMPLEVILLE/1/2029', NULL, 'k1')")  # fmt: skip
+    (record,) = legacy_sera.legacy_sera(con)
+    assert record.first_lab == "LAB-A" and record.lineage == "VICTORIA"
+
+
+def test_nothing_outside_the_comparison_reads_the_legacy_count() -> None:
+    root = Path(legacy_sera.__file__).parents[3] / "af"
+    sources = list(root.rglob("*.py"))
+    assert Path(legacy_sera.__file__) in sources  # the scan sees the tree it guards
+    readers = [
+        p.relative_to(root.parent).as_posix() for p in sources
+        if "legacy_sera" in p.read_text(encoding="utf-8") and "report/compare" not in p.as_posix()
+    ]  # fmt: skip
+    assert readers == []
