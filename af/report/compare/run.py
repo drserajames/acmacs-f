@@ -93,6 +93,9 @@ class StatLimits:
     month_frac_diff_max: float | None = None  # antigens per month, all labs
     total_rel_diff_max: float | None = None  # antigens over the window's months
     region_frac_diff_max: float | None = None  # antigens per region, through ``regions``
+    # shipped sera against af's legacy count (af.report.compare.legacy_sera), per measure and
+    # lab; the legacy count is for comparison only, not af's serum measure (Q388 (b))
+    legacy_sera_frac_diff_max: float | None = None
     regions: dict[str, list[str]] = field(default_factory=dict)
 
 
@@ -441,14 +444,15 @@ def load_limits(path: Path) -> Limits:
 def compare_report(
     record: dict[str, Any], reference: Path, limits: Limits, how: str,
     clades: CladesConfig | None = None, store: Store | None = None,
-    stat: tuple[dict[str, Any], dict[str, Any]] | None = None,
+    stat: tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """Compare every figure in a build ``record``; return the rows and the number failing.
 
     ``store`` is needed only for tree figures whose leaves are EPI_ISL keyed, which are matched
     to the reference by sequence (:mod:`af.report.compare.ae_hash`). ``stat`` is af's
-    ``stat.json`` and the reference made by :mod:`af.report.compare.reference_stat`: the build
-    record lists figures only, so the stat pair is given apart, and adds one row per subtype.
+    ``stat.json``, the reference made by :mod:`af.report.compare.reference_stat`, and af's
+    legacy serum count (:mod:`af.report.compare.legacy_sera`, comparison only) or None: the
+    build record lists figures only, so these are given apart, and add one row per subtype.
     """
     manifest = record
     if limits.adoption.status not in ("provisional", "final"):
@@ -460,7 +464,7 @@ def compare_report(
     unknown = sorted(known - set(valid))
     if unknown:
         raise ValueError(f"expected: unknown check names {unknown}; valid: {valid}")
-    stat_rows = compare_stat(stat[0], stat[1], limits) if stat is not None else []
+    stat_rows = compare_stat(*stat[:2], limits, stat[2]) if stat is not None else []
     used = {f["slot"] for f in manifest["figures"]} | {row["slot"] for row in stat_rows}
     orphans = sorted(
         ({e.slot for e in limits.expected} | {s for e in limits.excused for s in e.slots}) - used
@@ -556,7 +560,8 @@ def geo_checks(res: dict[str, Any], lim: GeoLimits) -> list[dict[str, Any]]:
 
 STAT_CHECKS = (
     "same window", "antigens by lab and month, frac diff", "antigens by month, frac diff",
-    "antigens window total, rel diff", "antigens by region, frac diff", "sera",
+    "antigens window total, rel diff", "antigens by region, frac diff",
+    "sera (legacy rule), frac diff",
 )  # fmt: skip
 
 
@@ -574,7 +579,7 @@ def stat_checks(res: dict[str, Any], lim: StatLimits) -> list[dict[str, Any]]:
     def measured(name: str, value: float, op: str, limit: float | None, why: str) -> dict[str, Any]:
         return _unmeasured(name, why) if math.isnan(value) else _check(name, value, op, limit)
 
-    regions = res["regions"]
+    regions, sera = res["regions"], res["sera"]
     checks = [
         _check("same window", float(res["same_window"]), ">=", 1.0),  # a different window fails
         measured("antigens by lab and month, frac diff", res["by_lab_month"]["frac_diff"], "<=",
@@ -586,7 +591,9 @@ def stat_checks(res: dict[str, Any], lim: StatLimits) -> list[dict[str, Any]]:
         (measured("antigens by region, frac diff", regions["diff"]["frac_diff"], "<=",
                   lim.region_frac_diff_max, "no antigens on either side")
          if regions["measured"] else _unmeasured("antigens by region, frac diff", regions["why"])),
-        _unmeasured("sera", res["sera"]["why"]),
+        (measured("sera (legacy rule), frac diff", sera["diff"]["frac_diff"], "<=",
+                  lim.legacy_sera_frac_diff_max, "no sera on either side")
+         if sera["measured"] else _unmeasured("sera (legacy rule), frac diff", sera["why"])),
     ]  # fmt: skip
     return checks
 
@@ -605,12 +612,15 @@ def stat_status(checks: list[dict[str, Any]]) -> str:
 
 
 def compare_stat(
-    new_doc: dict[str, Any], ref_doc: dict[str, Any], limits: Limits
-) -> list[dict[str, Any]]:
-    """One row per subtype, slot ``stat/<normalised subtype>``."""
+    new_doc: dict[str, Any], ref_doc: dict[str, Any], limits: Limits,
+    legacy_doc: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """One row per subtype, slot ``stat/<normalised subtype>``. ``legacy_doc`` is af's legacy
+    serum count, for comparison only (:mod:`af.report.compare.legacy_sera`)."""
     region_map = limits.stat.regions or None
+    legacy = stat_compare.read_side(legacy_doc) if legacy_doc is not None else None
     results = stat_compare.compare(
-        stat_compare.read_side(ref_doc), stat_compare.read_side(new_doc), region_map
+        stat_compare.read_side(ref_doc), stat_compare.read_side(new_doc), region_map, legacy
     )
     rows = []
     for subtype, res in results.items():
@@ -966,7 +976,14 @@ def _stat_lines(rows: list[dict[str, Any]]) -> list[str]:
             if c.get("unmeasured"):
                 details.append(f"- {slot} / {c['check']}: UNMEASURED, {c['unmeasured']}")
         s = d["sera"]
-        details.append(f"- {slot}: sera, shown not compared: ref {s['ref']}, new {s['new']}")
+        if "legacy" in s:
+            details.append(
+                f"- {slot}: sera, shipped {s['ref']} against af's LEGACY count {s['legacy']} "
+                "(the shipped rule applied to af's store, made only to be comparable; not af's "
+                "own measure)"
+            )
+        details.append(f"- {slot}: af's own sera (not compared, defined differently): "
+                       f"{s['af_own']}")  # fmt: skip
     if rows and rows[0]["detail"]["undated_new_whole_store"]:
         details.append(f"- af antigens with no collection date (whole store, not per subtype): "
                        f"{rows[0]['detail']['undated_new_whole_store']}")  # fmt: skip
@@ -1084,14 +1101,22 @@ def main(argv: list[str] | None = None) -> int:
     )  # fmt: skip
     parser.add_argument("--stat", type=Path, help="af's stat.json (with --stat-reference)")
     parser.add_argument(
+        "--stat-legacy-sera", type=Path,
+        help="af's legacy serum count (python -m af.report.compare.legacy_sera), for comparing "
+        "the shipped sera; without it they read unmeasured",
+    )  # fmt: skip
+    parser.add_argument(
         "--stat-reference", type=Path,
         help="the round's stat reference (python -m af.report.compare.reference_stat)",
     )  # fmt: skip
     args = parser.parse_args(argv)
     if (args.stat is None) != (args.stat_reference is None):
         parser.error("--stat and --stat-reference go together")
+    if args.stat_legacy_sera is not None and args.stat is None:
+        parser.error("--stat-legacy-sera needs --stat and --stat-reference")
+    legacy = json.loads(args.stat_legacy_sera.read_text()) if args.stat_legacy_sera else None
     stat = (
-        (json.loads(args.stat.read_text()), json.loads(args.stat_reference.read_text()))
+        (json.loads(args.stat.read_text()), json.loads(args.stat_reference.read_text()), legacy)
         if args.stat is not None else None
     )  # fmt: skip
     limits = load_limits(args.limits)
