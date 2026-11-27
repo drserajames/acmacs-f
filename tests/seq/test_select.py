@@ -414,3 +414,107 @@ def test_a_low_divergence_rule_needs_both_its_limits(
 ) -> None:
     with pytest.raises(S.SelectionError, match="low_divergence needs"):
         S.select(store, rules(S.Rule("low", "low_divergence", "why", **fields)))  # type: ignore[arg-type]
+
+
+# Pins: the sequences an earlier round had (notes/sequences/cutoff-pin/DESIGN.md).
+
+#: Once a pin has left out the swine record, the host rule has nothing left to remove.
+HOST_AFTER_PIN = S.Rule("host", "host", "human only", allow=["Human"], optional=True)
+
+
+def known(path: Path, *epi_isls: str) -> Path:
+    path.write_text("# known set: invented\n# source_sha256: 0\nepi_isl\taccession\n"
+                    + "".join(f"{e}\tX{e}\n" for e in epi_isls))  # fmt: skip
+    return path
+
+
+def test_a_known_pin_keeps_only_the_isolates_its_file_names(store: Store, tmp_path: Path) -> None:
+    had = known(tmp_path / "k.tsv", "EPI_ISL_2", "EPI_ISL_3", "EPI_ISL_8")
+    pin = S.Rule("had", "known", "round database", file=had)
+    sel = S.select(store, rules(pin, HOST_AFTER_PIN))
+    assert sel.keys == [OUTGROUP.key, ("EPI_ISL_3", "EPI3"), ("EPI_ISL_2", "EPI2")]
+    # 4 and 5 were never had; 8 was had but this store lacks it; the outgroup is exempt.
+    assert [(c.rule, c.removed, c.remaining, c.unmatched) for c in sel.counts] == [
+        ("had", 2, 2, 1), ("host", 0, 2, 0),
+    ]  # fmt: skip
+
+
+def test_an_include_list_cannot_add_back_what_the_pin_left_out(
+    store: Store, tmp_path: Path
+) -> None:
+    pin = S.Rule("had", "known", "round database", file=known(tmp_path / "k.tsv", "EPI_ISL_2"))
+    inc = listing(tmp_path / "inc.tsv", "include", ("EPI_ISL_4", "EPI4"), ("EPI_ISL_2", "EPI2"))
+    rule = S.Rule("inc", "include_list", "named", file=inc, optional=True)
+    sel = S.select(store, rules(pin, HOST_AFTER_PIN, rule))
+    assert ("EPI_ISL_4", "EPI4") not in sel.keys  # the round never had it
+    assert [(c.rule, c.added, c.unmatched) for c in sel.counts][-1] == ("inc", 0, 0)
+
+
+def test_a_strict_list_stays_valid_under_a_pin(store: Store, tmp_path: Path) -> None:
+    """Lists count unmatched against the whole store version, not the pinned universe."""
+    had = known(tmp_path / "k.tsv", "EPI_ISL_2", "EPI_ISL_3")
+    pin = S.Rule("had", "known", "round database", file=had)
+    exc = listing(tmp_path / "exc.tsv", "exclude", ("EPI_ISL_3", "EPI3"), ("EPI_ISL_5", "EPI5"))
+    sel = S.select(store, rules(pin, S.Rule("exc", "exclude_list", "x", file=exc, strict=True)))
+    assert [(c.rule, c.removed, c.unmatched) for c in sel.counts] == [("had", 2, 0), ("exc", 1, 0)]
+
+
+def test_a_known_file_that_names_nothing_is_an_error(store: Store, tmp_path: Path) -> None:
+    pin = S.Rule("had", "known", "round database", file=known(tmp_path / "k.tsv"))
+    with pytest.raises(S.SelectionError, match="names no isolates"):
+        S.select(store, rules(pin))
+
+
+def test_a_known_pin_needs_its_file(store: Store, tmp_path: Path) -> None:
+    pin = S.Rule("had", "known", "round database", file=tmp_path / "absent.tsv")
+    with pytest.raises(S.SelectionError, match="list file .* missing"):
+        S.select(store, rules(pin))
+
+
+def test_a_pin_that_removes_nothing_is_an_error_unless_optional(
+    store: Store, tmp_path: Path
+) -> None:
+    everything = known(tmp_path / "k.tsv", *(f"EPI_ISL_{n}" for n in range(1, 6)))
+    with pytest.raises(S.SelectionError, match="changed nothing.*had"):
+        S.select(store, rules(S.Rule("had", "known", "x", file=everything)))
+    S.select(store, rules(S.Rule("had", "known", "x", file=everything, optional=True)))
+
+
+@pytest.fixture
+def submitted(tmp_path: Path) -> Store:
+    st = Store.create(tmp_path / "store")
+    publish(st, "p1", [
+        record(1, accession="EPI1", collection_date=parse_date("2009-05-01"),
+               submission_date="2009-06-01"),  # the outgroup
+        record(2, accession="EPI2", submission_date="2026-02-10"),
+        record(3, accession="EPI3", submission_date="2026-02-11"),  # the day after
+        record(4, accession="EPI4", submission_date="2025-12-01"),
+    ])  # fmt: skip
+    return st
+
+
+def test_submitted_by_keeps_up_to_and_including_its_date(submitted: Store) -> None:
+    pin = S.Rule("by", "submitted_by", "approximation", date="2026-02-10")
+    sel = S.select(submitted, rules(pin))
+    assert sorted(sel.keys) == [("EPI_ISL_1", "EPI1"), ("EPI_ISL_2", "EPI2"), ("EPI_ISL_4", "EPI4")]
+    assert [(c.rule, c.removed, c.unmatched) for c in sel.counts] == [("by", 1, 0)]
+
+
+def test_submitted_by_needs_an_iso_date(submitted: Store) -> None:
+    with pytest.raises(S.SelectionError, match="is not an ISO date"):
+        S.select(submitted, rules(S.Rule("by", "submitted_by", "x", date="10 Feb 2026")))
+
+
+def test_only_one_pin(submitted: Store, tmp_path: Path) -> None:
+    both = rules(
+        S.Rule("had", "known", "x", file=known(tmp_path / "k.tsv", "EPI_ISL_2")),
+        S.Rule("by", "submitted_by", "x", date="2026-02-10"),
+    )
+    with pytest.raises(S.SelectionError, match="at most one pin"):
+        S.select(submitted, both)
+
+
+def test_a_pin_applies_first_wherever_it_is_written(store: Store, tmp_path: Path) -> None:
+    pin = S.Rule("had", "known", "x", file=known(tmp_path / "k.tsv", "EPI_ISL_2", "EPI_ISL_4"))
+    sel = S.select(store, rules(HOST, pin))
+    assert [(c.rule, c.removed) for c in sel.counts] == [("had", 2), ("host", 1)]
