@@ -991,6 +991,13 @@ def build_map(
             for r in cfg.hides
         ]
 
+    # The stress of the layout this map draws, recorded for the comparison against the shipped
+    # map's own stress (af.report.compare.maps.stress_change). Measured after curation has moved
+    # points and before the orientation, which is a rotation and a translation and so leaves
+    # stress alone. Like ae's stored stress it covers every point of the chart, including those a
+    # style hides, so all of the map's window pages carry the same number.
+    drawn_stress = float(stress(layout))
+
     ori = orientation_for(chart, layout, cfg, config, cfg.clade_scheme)
     xy = layout @ ori.matrix + ori.translation if ori else layout
     if moves_to:
@@ -1117,7 +1124,10 @@ def build_map(
         outlines, outline_record = new_antigen_outlines(
             chart, points, cfg, config, store, frozenset(vlabels), inputs, store_refs
         )
-    provenance: dict[str, Any] = {"inputs": inputs}
+    # "projection" and "stress" describe the layout drawn, and the comparison reads both from
+    # each side: af draws the chart's projection 0, never its lowest-stress projection, because
+    # the drawn map is the one a reader has seen (af/chain/seed.py:22-29).
+    provenance: dict[str, Any] = {"inputs": inputs, "projection": 0, "stress": drawn_stress}
     if decisions:
         provenance["decisions"] = decisions
     if store_refs:

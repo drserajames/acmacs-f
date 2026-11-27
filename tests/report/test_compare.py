@@ -42,14 +42,22 @@ def _cloud(n: int, seed: int, spread: float = 3.0) -> list[tuple[float, float]]:
     return [(rng.gauss(0, spread), rng.gauss(0, spread)) for _ in range(n)]
 
 
-def _map(points: list[tuple[float, float]], clades: list[str]) -> dict[str, Any]:
+def _map(
+    points: list[tuple[float, float]],
+    clades: list[str],
+    stress: float | None = None,
+    projection: int | None = None,
+) -> dict[str, Any]:
     antigens = [
         {"id": f"TEST/{i}/2025", "name": f"TEST/{i}/2025", "passage_class": "cell",
          "xy": list(p), "shown": True, "in_viewport": True, "clade": c, "colour": "#000000",
          "greyed": False}
         for i, (p, c) in enumerate(zip(points, clades, strict=True))
     ]  # fmt: skip
-    return {"title": "synthetic", "map": {"antigens": antigens, "sera": []}}
+    doc: dict[str, Any] = {"title": "synthetic", "map": {"antigens": antigens, "sera": []}}
+    if stress is not None or projection is not None:
+        doc["provenance"] = {"stress": stress, "projection": projection}
+    return doc
 
 
 def test_procrustes_ignores_rotation_and_translation_and_reports_the_angle() -> None:
@@ -1079,3 +1087,86 @@ def test_one_sided_sera_print_their_ids_as_maps_do_and_keys_keep_the_stored_id()
     assert shown_serum(key, None) == key
     with pytest.raises(ValueError, match="not in the labs table"):
         _one_sided("map/x/all", {}, sera, {})
+
+
+def _stress_cell(res: dict[str, Any], limit: float | None = None) -> dict[str, Any]:
+    """The "stress rel diff" check of one comparison, at ``limit``."""
+    checks = map_checks(res, MapLimits(stress_rel_diff_max=limit))
+    return next(c for c in checks if c["check"] == "stress rel diff")
+
+
+def test_stress_is_compared_on_the_drawn_projection_and_gated_on_the_relative_difference() -> None:
+    a = _cloud(30, 11)
+    clades = ["X"] * 30
+    res = maps.compare(_map(a, clades, stress=1000.0, projection=0),
+                       _map(a, clades, stress=1010.0, projection=0))  # fmt: skip
+    st = res["stress"]
+    assert st["tested"] and st["ref"] == 1000.0 and st["new"] == 1010.0
+    assert st["diff"] == 10.0 and abs(st["rel_diff"] - 0.01) < 1e-12
+    assert _stress_cell(res, 0.02)["ok"] is True
+    assert _stress_cell(res, 0.005)["ok"] is False
+    # af solving the same table BETTER is a difference too: a shipped map's hand moves raise its
+    # stress, so af below it means the moves were not reproduced. The gate is on the modulus.
+    better = maps.compare(_map(a, clades, stress=1000.0, projection=0),
+                          _map(a, clades, stress=900.0, projection=0))  # fmt: skip
+    assert _stress_cell(better, 0.05)["ok"] is False
+    assert abs(better["stress"]["rel_diff"] + 0.1) < 1e-12
+    assert "-10.000%" in maps.stress_text(better["stress"])
+
+
+def test_a_projection_with_no_recorded_stress_is_unknown_not_a_failure() -> None:
+    """ae stores no stress on some projections, including some drawn ones (h3-hint-cdc records
+    none at all; h1-cnic none on the drawn one). Unknown must never read as zero or as a fail."""
+    a = _cloud(30, 12)
+    clades = ["X"] * 30
+    res = maps.compare(_map(a, clades, stress=None, projection=0),
+                       _map(a, clades, stress=1010.0, projection=0))  # fmt: skip
+    st = res["stress"]
+    assert not st["tested"] and st["ref"] is None and st["new"] == 1010.0
+    assert "ref records no stress" in st["why"]
+    assert math.isnan(st["rel_diff"]) and math.isnan(st["diff"])
+    cell = _stress_cell(res, 0.001)
+    assert cell["ok"] is None and "no stress" in cell["not_tested"]
+    assert "reference not recorded" in maps.stress_text(st)
+    # Neither side recording one says nothing a reader needs beyond the table's own "n/t".
+    assert maps.stress_text(maps.compare(_map(a, clades), _map(a, clades))["stress"]) == ""
+
+
+def test_stress_is_not_compared_between_maps_that_do_not_fit_the_same_titres() -> None:
+    """A stress is a sum over the titres a map fits: fewer points, less stress, and the quotient
+    would flatter af. The Sep bvic-crick correction costs 31 drawn antigens, so this is live."""
+    a = _cloud(30, 13)
+    res = maps.compare(_map(a, ["X"] * 30, stress=1000.0, projection=0),
+                       _map(a[:28], ["X"] * 28, stress=900.0, projection=0))  # fmt: skip
+    st = res["stress"]
+    assert not st["tested"] and st["points_differ"]
+    assert "antigens 2 only in ref, 0 only in af" in st["why"]
+    assert _stress_cell(res, 0.001)["ok"] is None
+    assert st["rel_diff"] == pytest.approx(-0.1)  # still reported
+
+
+def test_a_reference_extracted_from_another_projection_is_not_compared() -> None:
+    """--projection on the reference extractor is a calibration switch: a map extracted from
+    projection 3 is not the drawn map, and must not pass as one."""
+    a = _cloud(30, 14)
+    clades = ["X"] * 30
+    res = maps.compare(_map(a, clades, stress=1000.0, projection=3),
+                       _map(a, clades, stress=1000.0, projection=0))  # fmt: skip
+    assert not res["stress"]["tested"]
+    assert "ref drew projection 3" in res["stress"]["why"]
+    assert _stress_cell(res, 0.001)["ok"] is None
+
+
+def test_an_identical_layout_still_compares_stress() -> None:
+    """Displacement is not tested when af's layout IS the reference's, but a stress difference
+    then means the two sides fitted different titres or different column bases, which is
+    exactly what that case must not hide."""
+    a = _cloud(30, 15)
+    clades = ["X"] * 30
+    res = maps.compare(_map(a, clades, stress=1000.0, projection=0),
+                       _map(a, clades, stress=1200.0, projection=0))  # fmt: skip
+    assert res["procrustes"]["identical_layout"]
+    p95 = next(c for c in map_checks(res, MapLimits(p95_displacement_max=0.1))
+               if c["check"] == "p95 displacement")  # fmt: skip
+    assert p95["ok"] is None and p95["not_tested"] == "identical layout on both sides"
+    assert _stress_cell(res, 0.05)["ok"] is False
