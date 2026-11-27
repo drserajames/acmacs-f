@@ -40,6 +40,8 @@ from af.chain.backend import DEFAULT_MOVE_LOWER_RULE, Optimiser, default_optimis
 from af.chain.config import ChainConfig, TableRef, config_to_json, option_parameters
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
 from af.chain.seed import (
+    DRAWN,
+    SeedError,
     bake_transformation,
     check_layers,
     lowest_stress_index,
@@ -929,6 +931,19 @@ def _dates_record(sd: bridge.SeedDates, cfg: ChainConfig) -> dict[str, Any]:
     }
 
 
+def _which_projection(chart: Chart, index: int) -> dict[str, Any]:
+    """Which of the seed's projections the chain continues, beside every projection's stress."""
+    lowest = lowest_stress_index(chart)
+    return {
+        "index": index,
+        "of": len(chart.projections),
+        "stresses": projection_stresses(chart),
+        "lowest_stress_index": lowest,
+        # worth seeing: the map that was drawn is not always the lowest-stress one
+        "is_lowest_stress": None if lowest is None else lowest == index,
+    }
+
+
 def _seed_layout(cfg: ChainConfig, chart: Chart, source_tables: int) -> tuple[Chart, dict]:
     """The seed's layout as step 0: the named projection, its orientation baked in, checked.
 
@@ -936,24 +951,27 @@ def _seed_layout(cfg: ChainConfig, chart: Chart, source_tables: int) -> tuple[Ch
     continues and every projection's stored stress, the transformations baked (so the conversion
     is declared and invertible), the stored stress beside the stress recomputed here, and the
     layer count. `[seed_chart]` decides all of it; a `first_map` chain without that table keeps
-    the behaviour it had before (the seed copied as it stands, with its stored stress).
+    the seed as it stands (no projection chosen, no orientation baked, no stress check), and
+    records the stress of projection 0, the one every later step continues (the next step starts
+    from merged.projections[0]). Until 27 Nov 2026 it recorded best()'s, which on a hand-moved
+    seed is a map the chain never continues, and no historical config has the table.
     """
     sc = cfg.seed_chart
     if sc is None:
-        return chart, {"stress": {"seed": chart.best().stress_value}}
+        drawn = seed_projection(chart, DRAWN)
+        if drawn.stress is None:  # best() failed here too when no projection stored one
+            raise SeedError(
+                "the seed's projection 0 stores no stress; a [seed_chart] table recomputes it"
+            )
+        return chart, {
+            "stress": {"seed": drawn.stress_value},
+            "seed_projection": _which_projection(chart, 0) | {"default": True},
+        }
     chosen = seed_projection(chart, sc.projection)
     checked = seed_stress_check(chart, chosen, sc.stress_tolerance)
-    lowest = lowest_stress_index(chart)
     record: dict[str, Any] = {
         "stress": checked.to_json(),
-        "seed_projection": {
-            "index": sc.projection,
-            "of": len(chart.projections),
-            "stresses": projection_stresses(chart),
-            "lowest_stress_index": lowest,
-            # worth seeing: the map that was drawn is not always the lowest-stress one
-            "is_lowest_stress": None if lowest is None else lowest == sc.projection,
-        },
+        "seed_projection": _which_projection(chart, sc.projection),
         "layers": check_layers(chart, source_tables),
     }
     if sc.bake_transformation:

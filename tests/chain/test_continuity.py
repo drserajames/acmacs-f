@@ -283,3 +283,15 @@ def test_a_seeded_map_cites_its_source_but_fits_the_same_problem(store):
     assert set(rec["search_differ"]) == {"adopted_from", "seeded_from"}
     assert "NOT comparable" not in sentences(rec)[1]
     assert "seeded_from none -> labx/h3/merged@v1" in sentences(rec)[1]
+
+
+def test_each_version_is_compared_as_drawn_not_by_its_lowest_basin():
+    """#0 is the map each version draws (af.chain.seed.DRAWN); a lower basin after it, as an adopt
+    leaves, must not stand in for it."""
+    new = _chart(["1", "2", "3", "4", "5"], ["1"], BASE, 100.0)
+    lower = Projection(np.asarray(_rotated(BASE, 90, (0, 0)) * 2.0, dtype=float), stress=50.0)
+    new.projections.append(lower)  # #0 still the drawn BASE map, a lower basin after it
+    prev = _chart(["1", "2", "3", "4", "5"], ["1"], _rotated(BASE, 37, (10, -4)), 90.0)
+    c = continuity(new, prev, THRESHOLDS)
+    assert c["procrustes"]["rmsd"] == pytest.approx(0, abs=1e-9)  # best() would see a scaled map
+    assert c["stress"]["new"] == 100.0  # #0's, not the lower basin's 50

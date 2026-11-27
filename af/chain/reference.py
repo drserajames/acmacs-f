@@ -33,7 +33,7 @@ from typing import Any
 
 import numpy as np
 
-from af.chain.seed import lowest_stress_index, seed_projection
+from af.chain.seed import DRAWN, lowest_stress_index, seed_projection
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
 
@@ -230,7 +230,7 @@ def seeded_relax(
         seed_projection(ref, projection)  # refuses one the reference does not hold
     from af.map.optimise import MapProblem, relax, stress
 
-    proj = chart.best()
+    proj = seed_projection(chart, DRAWN)  # this map as drawn: its problem, own stress and layout
     arrays = chart.optimiser_arrays(proj.minimum_column_basis, projection=proj)
     problem = MapProblem(
         titre_value=arrays["titre_value"],
@@ -449,8 +449,8 @@ def shipped(chart: Chart, ref: Chart, pairs: tuple[dict[int, int], dict[int, int
     ag, sr = pairs
     mine = [*ag, *(chart.n_antigens + i for i in sr)]
     theirs = [*ag.values(), *(ref.n_antigens + j for j in sr.values())]
-    a = np.asarray(chart.best().layout)[mine]
-    b = np.asarray(ref.projections[0].layout)[theirs]
+    a = np.asarray(seed_projection(chart, DRAWN).layout)[mine]  # both maps as drawn
+    b = np.asarray(seed_projection(ref, 0).layout)[theirs]
     fit = procrustes(a, b)
     return {"rmsd": float(fit.rmsd), **moved_groups(chart, np.asarray(mine), a, fit.apply(b))}
 

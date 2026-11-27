@@ -267,3 +267,27 @@ def test_the_finish_check_is_1e12_relative(tmp_path):
     core.finish(arrays, layout.layout, rule, recorded * (1 + 1e-15))  # accepted
     with pytest.raises(ValueError, match="not the arrays it was made from"):
         core.finish(arrays, layout.layout, rule, recorded * (1 + 1e-10))
+
+
+def test_same_layout_compares_the_drawn_maps(tmp_path):
+    """The finish's "moved nothing" check compares #0 of each map, the one drawn and continued."""
+    from af.chain.finish import _same_layout
+    from af.chart.ace import write_chart
+    from af.chart.model import Antigen, Chart, Projection, Titres, empty_table
+
+    def chart(*maps):
+        return Chart(
+            info={"D": "20210115"},
+            antigens=[Antigen(f"A(H3N2)/EXAMPLETOWN/{i}/2021") for i in (1, 2)],
+            sera=[],
+            titres=Titres(empty_table(2, 0), []),
+            projections=[Projection(np.asarray(xy, dtype=float), stress=s) for xy, s in maps],
+        )
+
+    drawn, low = [[0.0, 0.0], [1.0, 1.0]], [[5.0, 5.0], [9.0, 9.0]]
+    a, b, c = tmp_path / "a.ace", tmp_path / "b.ace", tmp_path / "c.ace"
+    write_chart(chart((drawn, 10.0), (low, 1.0)), a)  # #0 drawn, a lower basin after it
+    write_chart(chart((drawn, 10.0)), b)
+    write_chart(chart((low, 1.0), (drawn, 10.0)), c)
+    assert _same_layout(a, b)  # the same drawn map, whatever basins follow
+    assert not _same_layout(a, c)  # best() of both is `low`: it would have called these the same

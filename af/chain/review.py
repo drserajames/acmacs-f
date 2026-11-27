@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 
 from af.chain.diagnostics import THRESHOLDS, Thresholds, flags, previous_in_current
+from af.chain.seed import DRAWN, seed_projection
 from af.chart.ace import read_chart
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
@@ -76,10 +77,13 @@ def build_review(chain_root: Path, thresholds: Thresholds = THRESHOLDS) -> Path:
         if newly := dropped_now - dropped_before:
             record["flags"].append(f"{len(newly)} cells newly dropped by the merge")
         dropped_before = dropped_now
-        key = _sha(key, sha256_path(d / "chosen.ace"), _sha(record_text))
+        key = _sha(key, sha256_path(d / "chosen.ace"), _sha(record_text), THUMB_PROJECTION)
         thumb = out / "thumbs" / f"{s['index']:04d}-{key[:16]}.png"
         chart = read_chart(d / "chosen.ace")
-        layout = chart.best().layout
+        # the map the chain continues and a report draws: projection 0, not best(). After an
+        # adopt, or at a seeded step 0, #0 can sit above a lower basin, and a thumbnail of best()
+        # showed a map nobody draws -- the one continuity moves were picked from.
+        layout = seed_projection(chart, DRAWN).layout
         if prev_chart is not None and oriented_prev is not None:
             target = np.full_like(layout, np.nan)
             target[previous_in_current(prev_chart, chart)] = oriented_prev
@@ -93,6 +97,10 @@ def build_review(chain_root: Path, thresholds: Thresholds = THRESHOLDS) -> Path:
     tmp.write_text(_page(doc, steps))
     tmp.replace(page)
     return page
+
+
+# In the thumbnail key, so a thumbnail drawn from best() before 27 Nov 2026 is drawn again.
+THUMB_PROJECTION = "projection-0"
 
 
 def _sha(*parts: str) -> str:
