@@ -1133,6 +1133,16 @@ def main(argv: list[str] | None = None) -> int:
     rows, failed = compare_report(manifest, args.reference, limits, args.match, clades, store, stat)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "COMPARISON.json").write_text(json.dumps(rows, indent=1))
+    # What these numbers came from (reference, build, limits, comparing af), beside the unchanged
+    # COMPARISON.json, so several rounds can be set side by side without misattribution
+    # (FIDELITY-PLAN §6.1 item 7). Imported here: aggregate reads this module's check lists.
+    from af.report.compare import aggregate
+    from af.util.running import running_af
+
+    aggregate.write_provenance(args.out, aggregate.provenance(
+        args.out / "COMPARISON.json", args.record, manifest, args.reference, args.limits,
+        limits.adoption.status, args.match, running_af(),
+    ))  # fmt: skip
     sides = sides_from(args, manifest)
     labs = {lab.code: lab for lab in read_labs(args.labs)}
     report_md = markdown(manifest, rows, args.limits.name, args.match, limits.adoption, sides, labs)
