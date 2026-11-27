@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from af.report.compare import ae_hash, geo, maps, sidebyside, trees
+from af.report.compare import stat as stat_compare
 from af.report.howmade import figure_warnings
 from af.store import Store
 from af.store.work import PathsConfig
@@ -73,6 +74,22 @@ class TreeLimits:
 class GeoLimits:
     location_frac_diff_max: float | None = None
     clade_frac_diff_max: float | None = None
+
+
+@dataclass(frozen=True)
+class StatLimits:
+    """Limits on the stat counts (:mod:`af.report.compare.stat`), per subtype.
+
+    ``regions`` maps each af region to the reference continents it covers (e.g. one af region
+    to two legacy continents). It is a declared partition: without it, or when it leaves a
+    region out, region counts read unmeasured.
+    """
+
+    lab_month_frac_diff_max: float | None = None  # antigens per lab and month
+    month_frac_diff_max: float | None = None  # antigens per month, all labs
+    total_rel_diff_max: float | None = None  # antigens over the window's months
+    region_frac_diff_max: float | None = None  # antigens per region, through ``regions``
+    regions: dict[str, list[str]] = field(default_factory=dict)
 
 
 # What af.report.compare.draft writes into a drafted entry. A draft must never load as an
@@ -212,6 +229,7 @@ class Limits:
     map: MapLimits = field(default_factory=MapLimits)
     tree: TreeLimits = field(default_factory=TreeLimits)
     geo: GeoLimits = field(default_factory=GeoLimits)
+    stat: StatLimits = field(default_factory=StatLimits)
     expected: list[Expected] = field(default_factory=list)
     excused: list[Excused] = field(default_factory=list)
 
@@ -419,11 +437,14 @@ def load_limits(path: Path) -> Limits:
 def compare_report(
     record: dict[str, Any], reference: Path, limits: Limits, how: str,
     clades: CladesConfig | None = None, store: Store | None = None,
+    stat: tuple[dict[str, Any], dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """Compare every figure in a build ``record``; return the rows and the number failing.
 
     ``store`` is needed only for tree figures whose leaves are EPI_ISL keyed, which are matched
-    to the reference by sequence (:mod:`af.report.compare.ae_hash`).
+    to the reference by sequence (:mod:`af.report.compare.ae_hash`). ``stat`` is af's
+    ``stat.json`` and the reference made by :mod:`af.report.compare.reference_stat`: the build
+    record lists figures only, so the stat pair is given apart, and adds one row per subtype.
     """
     manifest = record
     if limits.adoption.status not in ("provisional", "final"):
@@ -431,13 +452,12 @@ def compare_report(
     if limits.adoption.status == "provisional" and not limits.adoption.review:
         raise ValueError("adoption.review: a provisional set must say what re-tests it")
     known = {e.check for e in limits.expected}
-    unknown = sorted(known - set(MAP_CHECKS) - set(TREE_CHECKS) - set(GEO_CHECKS))
+    valid = [*MAP_CHECKS, *TREE_CHECKS, *GEO_CHECKS, *STAT_CHECKS]
+    unknown = sorted(known - set(valid))
     if unknown:
-        raise ValueError(
-            f"expected: unknown check names {unknown}; "
-            f"valid: {[*MAP_CHECKS, *TREE_CHECKS, *GEO_CHECKS]}"
-        )
-    used = {f["slot"] for f in manifest["figures"]}
+        raise ValueError(f"expected: unknown check names {unknown}; valid: {valid}")
+    stat_rows = compare_stat(stat[0], stat[1], limits) if stat is not None else []
+    used = {f["slot"] for f in manifest["figures"]} | {row["slot"] for row in stat_rows}
     orphans = sorted(
         ({e.slot for e in limits.expected} | {s for e in limits.excused for s in e.slots}) - used
     )
@@ -489,6 +509,8 @@ def compare_report(
             rows.append({"slot": slot, "status": status, "tree_checks": checks, "detail": res})
         else:
             rows.append({"slot": slot, "status": f"{new['kind']}: not compared on I7 yet"})
+    rows += stat_rows
+    failed += sum(row["status"] == "FAIL" for row in stat_rows)
     return rows, failed
 
 
@@ -524,6 +546,74 @@ def geo_checks(res: dict[str, Any], lim: GeoLimits) -> list[dict[str, Any]]:
         _check("dots by clade, frac diff", m["clade"]["frac_diff"], "<=", lim.clade_frac_diff_max),
         _check("same month", float(res["same_month"]), ">=", 1.0),  # a different month always fails
     ]
+
+
+STAT_CHECKS = (
+    "same window", "antigens by lab and month, frac diff", "antigens by month, frac diff",
+    "antigens window total, rel diff", "antigens by region, frac diff", "sera",
+)  # fmt: skip
+
+
+def _unmeasured(name: str, why: str) -> dict[str, Any]:
+    """A check that cannot be made. It is never a pass: the cell reads UNMEASURED, with why."""
+    return {"check": name, "value": float("nan"), "limit": None, "ok": None, "unmeasured": why}
+
+
+def stat_checks(res: dict[str, Any], lim: StatLimits) -> list[dict[str, Any]]:
+    """The checks on one subtype's stat comparison (:func:`af.report.compare.stat.compare`).
+
+    A count both sides leave empty has no fraction to test, so it reads unmeasured rather than 0.
+    """
+
+    def measured(name: str, value: float, op: str, limit: float | None, why: str) -> dict[str, Any]:
+        return _unmeasured(name, why) if math.isnan(value) else _check(name, value, op, limit)
+
+    regions = res["regions"]
+    checks = [
+        _check("same window", float(res["same_window"]), ">=", 1.0),  # a different window fails
+        measured("antigens by lab and month, frac diff", res["by_lab_month"]["frac_diff"], "<=",
+                 lim.lab_month_frac_diff_max, "no antigens on either side"),
+        measured("antigens by month, frac diff", res["by_month"]["frac_diff"], "<=",
+                 lim.month_frac_diff_max, "no antigens on either side"),
+        measured("antigens window total, rel diff", res["total"]["rel_diff"], "<=",
+                 lim.total_rel_diff_max, "no antigens in the reference"),
+        (measured("antigens by region, frac diff", regions["diff"]["frac_diff"], "<=",
+                  lim.region_frac_diff_max, "no antigens on either side")
+         if regions["measured"] else _unmeasured("antigens by region, frac diff", regions["why"])),
+        _unmeasured("sera", res["sera"]["why"]),
+    ]  # fmt: skip
+    return checks
+
+
+def stat_status(checks: list[dict[str, Any]]) -> str:
+    """As :func:`slot_status`, but never "ok" when nothing was shown to agree: a slot with no
+    passing count check is "not gated" if some count was measured without a limit, and
+    "unmeasured" if none could be measured at all."""
+    status = slot_status(checks)
+    counts = [c for c in checks if c["check"] != "same window"]
+    if status == "FAIL" or any(c["ok"] in (True, "expected") for c in counts):
+        return status
+    if any(not c.get("unmeasured") for c in counts):
+        return "not gated"
+    return "unmeasured"
+
+
+def compare_stat(
+    new_doc: dict[str, Any], ref_doc: dict[str, Any], limits: Limits
+) -> list[dict[str, Any]]:
+    """One row per subtype, slot ``stat/<normalised subtype>``."""
+    region_map = limits.stat.regions or None
+    results = stat_compare.compare(
+        stat_compare.read_side(ref_doc), stat_compare.read_side(new_doc), region_map
+    )
+    rows = []
+    for subtype, res in results.items():
+        slot = f"stat/{subtype}"
+        checks = stat_checks(res, limits.stat)
+        apply_expected(slot, checks, limits.expected)
+        rows.append({"slot": slot, "status": stat_status(checks), "stat_checks": checks,
+                     "detail": res})  # fmt: skip
+    return rows
 
 
 TREE_CHECKS = ("leaves jaccard", "order spearman", "clade ARI (tree)", "section min jaccard",
@@ -590,6 +680,8 @@ def _depth_notes(slot: str, dep: dict[str, Any]) -> list[str]:
 
 
 def _cell(check: dict[str, Any]) -> str:
+    if check.get("unmeasured"):
+        return "UNMEASURED"
     if check.get("not_tested"):
         return "n/t"
     if check.get("no_bulk"):
@@ -638,8 +730,9 @@ def markdown(
     flagged: list[str] = []
     tree_rows = [row for row in rows if "tree_checks" in row]
     geo_rows = [row for row in rows if "geo_checks" in row]
+    stat_rows = [row for row in rows if "stat_checks" in row]
     for row in rows:
-        if "tree_checks" in row or "geo_checks" in row:
+        if "tree_checks" in row or "geo_checks" in row or "stat_checks" in row:
             continue
         if "checks" in row:
             a, s = row["detail"]["antigens"], row["detail"]["sera"]
@@ -705,6 +798,10 @@ def markdown(
                          + " | ".join(_cell(c) for c in row["geo_checks"]) + " |")  # fmt: skip
             notes += [f"- {row['slot']} / {c['check']}: {c['expected']}"
                       for c in row["geo_checks"] if "expected" in c]  # fmt: skip
+    if stat_rows:
+        lines += ["", *_stat_lines(stat_rows)]
+        notes += [f"- {row['slot']} / {c['check']}: {c['expected']}"
+                  for row in stat_rows for c in row["stat_checks"] if "expected" in c]  # fmt: skip
     if notes:
         lines += ["", "Named differences:", *notes]
     untested = [
@@ -723,6 +820,52 @@ def markdown(
     if one_sided:
         lines += ["", "Points on one side only (after excused points):", *one_sided]
     return "\n".join(lines) + "\n"
+
+
+def _stat_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """The stat table and what each row could not measure.
+
+    Units are printed with every count: reference antigens are legacy database records,
+    af's are preparations, and the two are never subtracted except as the gated fraction.
+    """
+    lines = [
+        "Stat counts. Antigens: reference = legacy database antigen records, af = "
+        "preparations; counts are of antigens, cells are (lab, month) pairs.", "",
+        "| Stat slot | Status | antigens ref / new (window months) | cells differ / cells "
+        "(lab x month) | " + " | ".join(STAT_CHECKS) + " |",
+        "|---|---|---|---|" + "---|" * len(STAT_CHECKS),
+    ]  # fmt: skip
+    details: list[str] = []
+    for row in rows:
+        d = row["detail"]
+        lm = d["by_lab_month"]
+        lines.append(f"| {row['slot']} | {row['status']} | {d['total']['ref']} / "
+                     f"{d['total']['new']} | {lm['cells_differ']} / {lm['cells']} | "
+                     + " | ".join(_cell(c) for c in row["stat_checks"]) + " |")  # fmt: skip
+        slot = row["slot"]
+        if lm["largest"]:
+            details.append(f"- {slot}: largest (lab, month) differences, ref -> new: "
+                           + "; ".join(lm["largest"]))  # fmt: skip
+        if d["labs_only_ref"] or d["labs_only_new"]:
+            details.append(f"- {slot}: labs only in ref {d['labs_only_ref']}, "
+                           f"only in new {d['labs_only_new']}")  # fmt: skip
+        if d["year_only_ref"]:
+            details.append(
+                f"- {slot}: {d['year_only_ref']} reference antigens dated by year "
+                "only (YYYY99): UNMEASURED, af counts such antigens as undated"
+            )
+        for c in row["stat_checks"]:
+            if c.get("unmeasured"):
+                details.append(f"- {slot} / {c['check']}: UNMEASURED, {c['unmeasured']}")
+        s = d["sera"]
+        details.append(f"- {slot}: sera, shown not compared: ref {s['ref']}, new {s['new']}")
+    if rows and rows[0]["detail"]["undated_new_whole_store"]:
+        details.append(f"- af antigens with no collection date (whole store, not per subtype): "
+                       f"{rows[0]['detail']['undated_new_whole_store']}")  # fmt: skip
+    if not rows[0]["detail"]["same_window"]:
+        w = rows[0]["detail"]["window"]
+        details.insert(0, f"- **different windows**: ref {w['ref']}, new {w['new']}")
+    return [*lines, "", *details]
 
 
 def shown_serum(label: str, lab: Lab | None) -> str:
@@ -831,12 +974,23 @@ def main(argv: list[str] | None = None) -> int:
         help="the af store: needed when a tree figure's leaves are EPI_ISL keyed, to match them "
         "to the reference by sequence",
     )  # fmt: skip
+    parser.add_argument("--stat", type=Path, help="af's stat.json (with --stat-reference)")
+    parser.add_argument(
+        "--stat-reference", type=Path,
+        help="the round's stat reference (python -m af.report.compare.reference_stat)",
+    )  # fmt: skip
     args = parser.parse_args(argv)
+    if (args.stat is None) != (args.stat_reference is None):
+        parser.error("--stat and --stat-reference go together")
+    stat = (
+        (json.loads(args.stat.read_text()), json.loads(args.stat_reference.read_text()))
+        if args.stat is not None else None
+    )  # fmt: skip
     limits = load_limits(args.limits)
     clades = load_clades(args.clades) if args.clades else None
     manifest = json.loads(args.record.read_text())
     store = Store.open(args.store) if args.store else None
-    rows, failed = compare_report(manifest, args.reference, limits, args.match, clades, store)
+    rows, failed = compare_report(manifest, args.reference, limits, args.match, clades, store, stat)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "COMPARISON.json").write_text(json.dumps(rows, indent=1))
     sides = sides_from(args, manifest)
