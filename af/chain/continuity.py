@@ -42,6 +42,7 @@ from typing import Any
 
 import numpy as np
 
+from af.chain.seed import DRAWN, seed_projection
 from af.chart.ace import read_chart
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
@@ -167,7 +168,8 @@ def continuity(new: Chart, previous: Chart, thresholds: Thresholds) -> dict[str,
     n_paired = len(pairs)
     pairs += filled
 
-    pn, pp = new.best(), previous.best()
+    # both versions as drawn: #0 is the map each continues and a report shows (af.chain.seed.DRAWN)
+    pn, pp = seed_projection(new, DRAWN), seed_projection(previous, DRAWN)
     a = np.asarray(pn.layout, dtype=float)[[i for i, _ in pairs]]
     b = np.asarray(pp.layout, dtype=float)[[j for _, j in pairs]]
     fit = procrustes(a, b)

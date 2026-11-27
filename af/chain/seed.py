@@ -67,6 +67,12 @@ class SeedError(ValueError):
 # which projection
 
 
+# The projection a chain continues and a report draws. The engine starts each step from
+# merged.projections[0]; an adopt puts the adopted map there BY DECISION, with the target's own
+# basins after it, sometimes lower. Anything that means "this map" reads #0, never best().
+DRAWN = 0
+
+
 def seed_projection(chart: Chart, index: int) -> Projection:
     """The seed's projection by index: the layout the chain continues, named not deduced."""
     if not chart.projections:

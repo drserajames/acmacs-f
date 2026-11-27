@@ -40,6 +40,7 @@ from af.chain.backend import DEFAULT_MOVE_LOWER_RULE, Optimiser, default_optimis
 from af.chain.config import ChainConfig, TableRef, config_to_json, option_parameters
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
 from af.chain.seed import (
+    DRAWN,
     SeedError,
     bake_transformation,
     check_layers,
@@ -957,7 +958,7 @@ def _seed_layout(cfg: ChainConfig, chart: Chart, source_tables: int) -> tuple[Ch
     """
     sc = cfg.seed_chart
     if sc is None:
-        drawn = seed_projection(chart, 0)
+        drawn = seed_projection(chart, DRAWN)
         if drawn.stress is None:  # best() failed here too when no projection stored one
             raise SeedError(
                 "the seed's projection 0 stores no stress; a [seed_chart] table recomputes it"

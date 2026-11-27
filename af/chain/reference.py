@@ -33,7 +33,7 @@ from typing import Any
 
 import numpy as np
 
-from af.chain.seed import lowest_stress_index, seed_projection
+from af.chain.seed import DRAWN, lowest_stress_index, seed_projection
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
 
@@ -45,11 +45,6 @@ GROUPS = 8  # groups described, largest first (all are counted)
 FAR = 5.0  # every point further apart than this is listed with its group
 BASIN_METHOD = "random+map-fitted"  # recorded with each check; "random" before 12 Oct 2026
 BASIN_PROJECTION = None  # seeded_relax: random from #0, map-fitted from the lowest stress
-# THIS map's projection, the one measured: #0, the map a chain draws and continues (the engine
-# starts the next step from merged.projections[0]). Not best(): after an adopt, #0 is the adopted
-# map by decision and the target's own basins follow it, sometimes lower; a check of best() would
-# measure a map nobody draws.
-DRAWN = 0
 CHOOSE = ("stress", "fidelity")  # seeded_relax: how the kept placement is chosen
 LABS = r"^(NIID|VIDRL|CDC|CNIC|CRICK)\s+"  # af keeps the lab's serum-id prefix; others may not
 

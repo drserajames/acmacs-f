@@ -67,6 +67,7 @@ from af.chain.engine import (
 )
 from af.chain.publish import publish_chain
 from af.chain.review import build_review
+from af.chain.seed import DRAWN, seed_projection
 from af.chart.ace import read_chart, write_chart
 from af.pipeline import Pipeline, Step
 from af.pipeline.record import canonical, fingerprint, input_roles
@@ -143,7 +144,8 @@ def check_source(
         raise FinishError(f"{dataset}@{version}: today's tables do not merge to its merge.ace")
     check.unlink()
     chart = read_chart(sdir / CHOSEN)
-    return Source(version, sdir, sha256_path(sdir / CHOSEN), chart.best().stress_value)
+    drawn = seed_projection(chart, DRAWN)  # the map this version draws, not its lowest basin
+    return Source(version, sdir, sha256_path(sdir / CHOSEN), drawn.stress_value)
 
 
 def finish_step(
@@ -182,12 +184,14 @@ def _finish(
     if sha256_path(directory / "merge.ace") != sha256_path(source.directory / "merge.ace"):
         raise FinishError(f"{source.version}: the tables no longer merge to its merge.ace")
     src = read_chart(source.chosen)
-    best = src.best()
+    # The drawn map is finished, not the lowest basin: after an adopt #0 is the adopted map and a
+    # lower basin of the target's own can follow it; finishing best() would undo the adopt.
+    drawn = seed_projection(src, DRAWN)
     try:
-        finished = mapper.optimiser.finish(m.arrays, np.asarray(best.layout), rule, source.stress)
+        finished = mapper.optimiser.finish(m.arrays, np.asarray(drawn.layout), rule, source.stress)
     except ValueError as e:
         raise FinishError(f"{source.version}: {e}") from e
-    rest = [p for p in src.projections if p is not best]  # the other basins kept, unchanged
+    rest = [p for p in src.projections if p is not drawn]  # the other basins kept, unchanged
     projections = [*_projections([finished], m.arrays, cfg.options.minimum_column_basis), *rest]
     chart = _map_chart(m.chart, projections)
     write_chart(chart, directory / CHOSEN)
@@ -306,9 +310,10 @@ def main(argv: list[str]) -> int:
 
 
 def _same_layout(a: Path, b: Path) -> bool:
-    return bool(
-        np.array_equal(read_chart(a).best().layout, read_chart(b).best().layout, equal_nan=True)
-    )
+    """Whether two maps draw the same layout (#0 of each)."""
+    la = seed_projection(read_chart(a), DRAWN).layout
+    lb = seed_projection(read_chart(b), DRAWN).layout
+    return bool(np.array_equal(la, lb, equal_nan=True))
 
 
 if __name__ == "__main__":

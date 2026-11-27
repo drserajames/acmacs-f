@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 
 from af.chain.diagnostics import THRESHOLDS, Thresholds, flags, previous_in_current
-from af.chain.seed import seed_projection
+from af.chain.seed import DRAWN, seed_projection
 from af.chart.ace import read_chart
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
@@ -83,7 +83,7 @@ def build_review(chain_root: Path, thresholds: Thresholds = THRESHOLDS) -> Path:
         # the map the chain continues and a report draws: projection 0, not best(). After an
         # adopt, or at a seeded step 0, #0 can sit above a lower basin, and a thumbnail of best()
         # showed a map nobody draws -- the one continuity moves were picked from.
-        layout = seed_projection(chart, 0).layout
+        layout = seed_projection(chart, DRAWN).layout
         if prev_chart is not None and oriented_prev is not None:
             target = np.full_like(layout, np.nan)
             target[previous_in_current(prev_chart, chart)] = oriented_prev
