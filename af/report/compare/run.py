@@ -51,6 +51,9 @@ class MapLimits:
     # |(af stress - reference stress) / reference stress| for the drawn projection on both sides,
     # gated only where the two maps draw the same points (af.report.compare.maps.stress_change)
     stress_rel_diff_max: float | None = None
+    # Matched sera whose column base differs (00-v23's ruling, 27 Nov 2026: gate per serum, not
+    # per map). 0 gates every base difference; an [[expected]] row excuses a slot with a reason.
+    serum_base_differences_max: float | None = None
     colour_loss_max: float | None = (
         None  # share of ref-coloured antigens af leaves uncoloured (Q81)
     )
@@ -218,7 +221,8 @@ ONE_SIDED_LISTED = 25  # per slot, group and side, in COMPARISON.md; the JSON ha
 MAP_CHECKS = (
     "antigens jaccard", "sera jaccard", "clade ARI", "p95 displacement", "frac moved > 1",
     "clade centroid max diff", "rotation deg", "reflected", "vaccine marks differ",
-    "colour loss", "stress rel diff", "RMSD (not gated)",
+    "colour loss", "stress rel diff", "serum base differences",
+    "p95 displ, bases agree (not gated)", "RMSD (not gated)",
 )  # fmt: skip
 
 
@@ -274,6 +278,20 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
         ),  # fmt: skip
         _check("colour loss", a.get("colour", {}).get("lost_frac", nan), "<=", lim.colour_loss_max),
         _stress_check(res.get("stress", {}), lim.stress_rel_diff_max),
+        _check(
+            "serum base differences",
+            float(res.get("column_bases", {}).get("differ", nan)),
+            "<=",
+            lim.serum_base_differences_max,
+        ),
+        # The same displacement with the differing sera left out: reported beside the gated one,
+        # so a base difference neither passes as agreement nor condemns the sera that agree.
+        _check(
+            "p95 displ, bases agree (not gated)",
+            res.get("procrustes_bases_agree", {}).get("p95", nan),
+            "<=",
+            None,
+        ),  # fmt: skip
         _check("RMSD (not gated)", p.get("rmsd", nan), "<=", None),
     ]
     if p.get("identical_layout"):
@@ -283,7 +301,8 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
     return checks
 
 
-DISPLACEMENT_CHECKS = ("p95 displacement", "frac moved > 1", "clade centroid max diff")
+DISPLACEMENT_CHECKS = ("p95 displacement", "frac moved > 1", "clade centroid max diff",
+                       "p95 displ, bases agree (not gated)")  # fmt: skip
 
 
 def apply_expected(slot: str, checks: list[dict[str, Any]], expected: list[Expected]) -> None:
@@ -640,6 +659,8 @@ def markdown(
                 notes.append(f"- {row['slot']}: {orientation}")
             if stress := maps.stress_text(row["detail"].get("stress", {})):
                 notes.append(f"- {row['slot']}: {stress}")
+            if bases := maps.column_base_text(row["detail"].get("column_bases", {})):
+                notes.append(f"- {row['slot']}: {bases}")
         else:
             lines.append(f"| {row['slot']} | {row['status']} | | | |" + " |" * len(MAP_CHECKS))
     if tree_rows:

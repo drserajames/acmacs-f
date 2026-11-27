@@ -13,6 +13,11 @@ says which one it is:
   the bulk (points moved more than 1 unit left out; see :func:`bulk_orientation`);
 - relationships: the change in clade-to-clade centroid distances. This catches a whole clade
   moving, which a point percentile misses when the clade is small;
+- column bases: per **serum**, the base each side optimised with
+  (:func:`column_base_change`). Every table distance to a serum is measured from its base, so a
+  serum whose base differs was not the same problem on the two sides, and the only trace in the
+  figures is displacement that nothing explains. Displacement is therefore reported twice: over
+  all matched points, and with the differing sera left out;
 - fit: the stress of the layout each side draws, and the relative difference between them
   (:func:`stress_change`), which says whether af solved the same problem as well. It is a sum
   over the titres a map fits, so it is compared only between maps that draw the same points.
@@ -588,6 +593,76 @@ def stress_text(st: dict[str, Any]) -> str:
     return text
 
 
+# A column base is a log2 value derived the same way on both sides, so a difference smaller than
+# this is floating-point rounding, not a decision anyone made.
+BASE_SAME = 1e-9
+
+
+def column_base_change(pairs: list[tuple[str, Point, Point]]) -> dict[str, Any]:
+    """The matched sera whose column base differs, per serum (00-v23's ruling, 27 Nov 2026).
+
+    A serum's column base is the log2 titre every table distance to that serum is measured from,
+    so two maps whose bases differ for a serum did not solve the same problem for it: its
+    antigens are pulled to different distances, and the only trace in the figures is
+    displacement that nothing explains ("a +2 base fakes a result").
+
+    Per serum, not per map, and the matching is the comparison's own: the sera are already paired
+    by identity with the map's lab token dropped from the serum ids, so af's ``CRICK F01/99``
+    against the round's ``F01/99`` is one serum, which is a matching difference and not a base
+    difference. Sera matched on one side only are counted by :func:`_group` as one-sided points
+    and listed there; they have no base to compare, and are never silently dropped.
+
+    ``unknown`` counts matched sera without a base on one or both sides (a figure built before
+    the field existed, or an addendum): reported, never counted as agreement.
+    """
+    differing: list[dict[str, Any]] = []
+    agree = unknown = 0
+    for _, r, n in pairs:
+        rb, nb = r.get("column_base"), n.get("column_base")
+        if rb is None or nb is None:
+            unknown += 1
+            continue
+        if abs(float(rb) - float(nb)) <= BASE_SAME:
+            agree += 1
+            continue
+        differing.append(
+            {"serum": _label(r), "ref": float(rb), "new": float(nb), "diff": float(nb) - float(rb)}
+        )
+    worst = max((abs(float(d["diff"])) for d in differing), default=float("nan"))
+    return {
+        "sera": len(pairs), "compared": agree + len(differing), "agree": agree,
+        "differ": len(differing), "unknown": unknown, "max_abs_diff": worst,
+        "differing": sorted(differing, key=lambda d: -abs(float(d["diff"]))),
+    }  # fmt: skip
+
+
+def column_base_text(cb: dict[str, Any]) -> str:
+    """The base comparison for a reader: where each side's bases came from, and which sera
+    differ. "" when every matched serum's base agrees and both sides derived them the same way."""
+    if not cb:
+        return ""
+    where = [
+        f"{side} {source or 'not recorded'}"
+        for side, source in sorted(cb.get("source", {}).items())
+    ]
+    sources = " / ".join(where) or "not recorded"
+    parts = []
+    if cb["differ"]:
+        listed = ", ".join(
+            f"{d['serum']} {d['ref']:g} -> {d['new']:g}" for d in cb["differing"][:10]
+        )
+        more = "" if cb["differ"] <= 10 else f", and {cb['differ'] - 10} more"
+        parts.append(
+            f"column bases differ on {cb['differ']} of {cb['compared']} matched sera: "
+            f"{listed}{more}"
+        )
+    if cb["unknown"]:
+        parts.append(f"{cb['unknown']} matched sera record no base on one or both sides")
+    if not parts:
+        return "" if len({w.split(" ", 1)[1] for w in where}) == 1 else f"column bases: {sources}"
+    return "; ".join(parts) + f" (bases from: {sources})"
+
+
 def matched(
     ref: dict[str, Any], new: dict[str, Any], how: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -624,6 +699,15 @@ def compare(ref: dict[str, Any], new: dict[str, Any], how: str = "name") -> dict
         "ref": ref["title"], "new": new["title"], "match": how,
         "antigens": antigens, "sera": sera,
         "stress": stress_change(ref, new, antigens, sera),
+        "column_bases": {
+            **column_base_change(sr_pairs),
+            # Where each side's bases came from (forced on the projection, forced on the chart,
+            # or computed from the table): a forced array is a decision, not a measurement.
+            "source": {
+                side: doc.get("provenance", {}).get("column_bases", {}).get("source")
+                for side, doc in (("ref", ref), ("new", new))
+            },
+        },
     }  # fmt: skip
     pairs = ag_pairs + sr_pairs
     if len(pairs) >= 3:
@@ -655,4 +739,41 @@ def compare(ref: dict[str, Any], new: dict[str, Any], how: str = "name") -> dict
             "identical_layout": max(d) < IDENTICAL_MAX,
         }  # fmt: skip
         out["clade_centroids"] = clade_centroids(ag_pairs)
+        out["procrustes_bases_agree"] = _fit_without_base_differences(ag_pairs, sr_pairs)
+    return out
+
+
+def _fit_without_base_differences(
+    ag_pairs: list[tuple[str, Point, Point]], sr_pairs: list[tuple[str, Point, Point]]
+) -> dict[str, Any]:
+    """Displacement again, with the sera whose column base differs left out (00-v23, 27 Nov).
+
+    Reported beside the fit over all matched points, so that a base difference can never pass as
+    agreement and cannot discredit the sera that do agree either. ``same_as_full_fit`` is true
+    when no matched serum's base differs, and then this is the full fit.
+
+    What it leaves out is the differing **sera themselves**. An antigen titred against one of
+    them is pulled by the same difference, but an I7 carries no titres, so which antigens those
+    are cannot be known here: the number is an upper bound on agreement, not a clean control.
+    """
+    excluded = {
+        id(n) for _, r, n in sr_pairs
+        if r.get("column_base") is not None and n.get("column_base") is not None
+        and abs(float(r["column_base"]) - float(n["column_base"])) > BASE_SAME
+    }  # fmt: skip
+    kept = ag_pairs + [p for p in sr_pairs if id(p[2]) not in excluded]
+    out: dict[str, Any] = {
+        "excluded_sera": len(excluded),
+        "same_as_full_fit": not excluded,
+        "points": len(kept),
+    }
+    if len(kept) < 3:
+        out["why"] = f"only {len(kept)} points left: too few to fit"
+        return out
+    fit = procrustes([tuple(p[1]["xy"]) for p in kept], [tuple(p[2]["xy"]) for p in kept])
+    d = fit.distances
+    out.update(
+        rmsd=fit.rmsd, median=_percentile(d, 50), p95=_percentile(d, 95), max=max(d),
+        frac_gt_1=sum(x > 1 for x in d) / len(d),
+    )  # fmt: skip
     return out

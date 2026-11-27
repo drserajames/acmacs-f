@@ -153,6 +153,7 @@ def chart_points(
     sequenced: Sequence[bool] | None = None,
     hidden: Mapping[int, str] | None = None,
     sequences: Sequence[SequenceLink] | None = None,
+    column_bases: Sequence[float] | None = None,
 ) -> list[PointIn]:
     """One :class:`PointIn` per antigen then serum, ids "ag<i>" / "sr<j>".
 
@@ -162,10 +163,18 @@ def chart_points(
     ``hidden`` names the rule that hides an antigen. ``sequences`` are each antigen's
     :class:`~af.map.style.SequenceLink` from the colouring join; none means no join was made.
     A serum is never a preparation the join resolves, so each says so.
+
+    ``column_bases``: one base per serum, the bases the map was optimised with
+    (``Chart.column_bases`` for the drawn projection, so a forced override is included). They are
+    recorded on the sera for the comparison, which gates on them per serum. None leaves them
+    unrecorded rather than guessing: a base computed here from the chart alone would miss a
+    projection's forced override, and a wrong base is worse than an absent one.
     """
     n = chart.n_antigens + chart.n_sera
     if xy.ndim != 2 or xy.shape[0] != n:
         raise FigureError(f"layout has shape {xy.shape} for {n} points")
+    if column_bases is not None and len(column_bases) != chart.n_sera:
+        raise FigureError(f"{len(column_bases)} column bases for {chart.n_sera} sera")
     labels = labels if labels is not None else [frozenset()] * chart.n_antigens
     if sequenced is None:
         sequenced = [bool(a.extra.get("A")) for a in chart.antigens]
@@ -205,6 +214,7 @@ def chart_points(
                 marker=marker_for("serum", passage_class(s.passage, s.reassortant)),
                 passage=s.passage,
                 sequence=SequenceLink.none(SERUM_NOT_RESOLVED),
+                column_base=None if column_bases is None else float(column_bases[j]),
             )
         )
     return points

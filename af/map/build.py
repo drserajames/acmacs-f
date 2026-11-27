@@ -927,6 +927,22 @@ def build_map(
             raise BuildError(f"{cfg.folder}: {exc}") from exc
         projection = result_cb.projection
         decisions.setdefault("column_bases", []).append(result_cb.report(rule_cb))
+    # The bases this map is optimised and measured with, recorded on the sera (interface I7) so
+    # the comparison can gate on them per serum: every table distance to a serum is measured from
+    # its base, so two maps whose bases differ did not solve the same problem, and today the
+    # difference reaches a reader only as unexplained displacement. `where` names which of the
+    # three sources won (Chart.column_bases), which is what tells a forced map from a computed one.
+    column_bases = [
+        float(v) for v in chart.column_bases(projection.minimum_column_basis, projection)
+    ]
+    column_base_source = (
+        "projection forced"
+        if projection.forced_column_bases is not None
+        else "chart forced"
+        if chart.forced_column_bases is not None
+        else "table"
+    )
+
     relax, stress = relaxer_for(chart, projection=projection)
     layout, flags, move_reports = apply_moves(chart, layout, cfg, scheme, painted, relax, stress)
     if move_reports:
@@ -1078,8 +1094,9 @@ def build_map(
     # A vaccine recoloured from its named strain keeps its own preparation's sequence: the link
     # says which virus the point is, not where its colour came from.
     points = chart_points(
-        chart, xy, labels=labels, sequenced=sequenced, hidden=hidden, sequences=sequences
-    )
+        chart, xy, labels=labels, sequenced=sequenced, hidden=hidden, sequences=sequences,
+        column_bases=column_bases,
+    )  # fmt: skip
     unpainted = unpainted_clades(chart, points, dots, scheme.name)
     if unpainted:
         decisions["unpainted_clades"] = unpainted
@@ -1124,10 +1141,18 @@ def build_map(
         outlines, outline_record = new_antigen_outlines(
             chart, points, cfg, config, store, frozenset(vlabels), inputs, store_refs
         )
-    # "projection" and "stress" describe the layout drawn, and the comparison reads both from
-    # each side: af draws the chart's projection 0, never its lowest-stress projection, because
-    # the drawn map is the one a reader has seen (af/chain/seed.py:22-29).
-    provenance: dict[str, Any] = {"inputs": inputs, "projection": 0, "stress": drawn_stress}
+    # "projection", "stress" and "column_bases" describe the layout drawn, and the comparison
+    # reads them from each side: af draws the chart's projection 0, never its lowest-stress
+    # projection, because the drawn map is the one a reader has seen (af/chain/seed.py:22-29).
+    provenance: dict[str, Any] = {
+        "inputs": inputs,
+        "projection": 0,
+        "stress": drawn_stress,
+        "column_bases": {
+            "source": column_base_source,
+            "minimum_column_basis": projection.minimum_column_basis,
+        },
+    }
     if decisions:
         provenance["decisions"] = decisions
     if store_refs:
