@@ -110,3 +110,50 @@ def test_checks_reported_not_gated_without_limits():
     assert checks["cells differ"]["value"] == 1.0 and checks["cells differ"]["ok"] is None
     gated = {c["check"]: c for c in table_checks(compare(ref, new), {"cells differ": 0.0})}
     assert gated["cells differ"]["ok"] is False
+
+
+def test_fallback_tiers_pair_lab_conventions_and_count_them():
+    """af keeps the lab's spelling and passage text and prefixes serum ids with the lab, where
+    the shipped chart rewrote them: the exact key misses, the lab id / serum id tiers pair them."""
+    ref_ag = Antigen(f"{TOWN}-C/1/2020", "A1/MDCK1", lab_ids=("LAB#1",))
+    new_ag = Antigen(f"{TOWN} C/1/2020", "AX41/MDCK1", lab_ids=("LAB#1",))
+    ref = chart([ref_ag], [Serum(f"{TOWN}/1/2020", "CELL NO.1")], [["40"]])
+    ref.info["l"] = "LAB"
+    new_sr = Serum(f"{TOWN}/1/2020", "LAB CELL NO.1", annotations=("LAB",))
+    new = chart([new_ag], [new_sr], [["40"]])
+    res = compare(ref, new)
+    assert res["antigens"]["matched_by"] == {"lab_id": 1}
+    assert res["antigens"]["fallback_passage_differs"] == 1
+    assert res["sera"]["matched_by"] == {"serum_id": 1}
+    assert res["cells"]["equal"] == 1
+
+
+def test_fallback_never_pairs_an_ambiguous_key():
+    """Two af rows share the shipped row's date key: nothing pairs, all three are counted."""
+    ref = chart([Antigen(f"{TOWN}/1/2020", "P1", date="2020-01-01")], [sr(1)], [["40"]])
+    new = chart(
+        [
+            Antigen(f"{TOWN}/1/2020", "Q1", date="2020-01-01"),
+            Antigen(f"{TOWN}/1/2020", "Q2", date="2020-01-01"),
+        ],
+        [sr(1)],
+        [["40"], ["80"]],
+    )
+    a = compare(ref, new)["antigens"]
+    assert a["matched"] == 0 and a["ambiguous"]["date"] == 3
+
+
+def test_fallback_keeps_annotation_faults_apart():
+    """A stray bracket in an annotation still separates rows in the fallback tiers."""
+    ref = chart([ag(1, annotations=("MUT1)",))], [sr(1)], [["40"]])
+    new = chart([ag(1, annotations=("MUT1",))], [sr(1)], [["40"]])
+    ref.antigens[0].lab_ids = new.antigens[0].lab_ids = ("LAB#1",)
+    assert compare(ref, new)["antigens"]["matched"] == 0
+
+
+def test_numeric_max_abs_log2():
+    ref = chart([ag(1)], [sr(1)], [["113"]])
+    new = chart([ag(1)], [sr(1)], [["109"]])
+    c = compare(ref, new)["cells"]
+    assert c["numeric_log2_steps"] == {"0": 1}
+    assert 0.05 < c["numeric_max_abs_log2"] < 0.06  # log2(113/109) = 0.052
