@@ -33,6 +33,7 @@ from typing import Any
 
 import numpy as np
 
+from af.chain.seed import lowest_stress_index, seed_projection
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
 
@@ -43,6 +44,8 @@ GROUP_LINK = 1.0  # two such points are linked when this close in the map AND di
 GROUPS = 8  # groups described, largest first (all are counted)
 FAR = 5.0  # every point further apart than this is listed with its group
 BASIN_METHOD = "random+map-fitted"  # recorded with each check; "random" before 12 Oct 2026
+BASIN_PROJECTION = None  # seeded_relax: random from #0, map-fitted from the lowest stress
+CHOOSE = ("stress", "fidelity")  # seeded_relax: how the kept placement is chosen
 LABS = r"^(NIID|VIDRL|CDC|CNIC|CRICK)\s+"  # af keeps the lab's serum-id prefix; others may not
 
 
@@ -196,13 +199,35 @@ def seeded_relax(
     seed: int,
     numerics: str,
     threads: int = 0,
+    projection: int | None,
+    choose: str,
 ) -> Seeded:
     """The reference's coordinates for every point that pairs, relaxed on THIS map's chart, the
-    unpaired points placed both ways (module docstring), the lower kept. `basin` measures with
-    it; af.chain.adopt --seeded-from publishes its layout, so the two are one computation.
+    unpaired points placed both ways (module docstring), one kept. `basin` measures with it;
+    af.chain.adopt --seeded-from publishes its layout, so the two are one computation.
 
     `numerics` is the optimiser arithmetic to measure under (`af.map.optimise.NUMERICS_OFFERED`):
-    the one the map was made with, so the seeded stress and the map's are of one kind."""
+    the one the map was made with, so the seeded stress and the map's are of one kind.
+
+    `projection` is which of the reference's projections seeds. It is required, so every
+    caller states it:
+      None  the reference check's rule (module docstring): random from #0, map-fitted from the
+            lowest-stress projection. Q381a (26 Nov 2026) showed what this does to an adopt: on
+            a reference whose #0 is hand-moved, the two placements start from DIFFERENT maps,
+            and the map-fitted one starts from a map the report never drew.
+      int   both placements seed from that projection (af.chain.adopt: the map that was drawn).
+    `choose` is which placement is kept, and it must be stated too:
+      "stress"    the lower stress (a tie keeps random). That is a basin's question: how low can
+                  the reference's arrangement go on this problem?
+      "fidelity"  the one whose paired points sit closer to the seeding projection after a rigid
+                  fit (RMSD; a tie keeps random). That is an adopt's purpose: stay near the map
+                  that was drawn. Q381a: a hand-moved map relaxed to a higher stress than the
+                  collapsed projection of the same map, so choosing by stress was bound to pick
+                  the wrong one. Both stresses are recorded either way, and the RMSDs with it."""
+    if choose not in CHOOSE:
+        raise ValueError(f"choose must be one of {CHOOSE}, not {choose!r}")
+    if projection is not None:
+        seed_projection(ref, projection)  # refuses one the reference does not hold
     from af.map.optimise import MapProblem, relax, stress
 
     proj = chart.best()
@@ -222,13 +247,18 @@ def seeded_relax(
     tried: dict[str, dict[str, Any]] = {}
     found: dict[str, Any] = {}
 
-    start = _seeded_start(chart, np.asarray(ref.projections[0].layout), pairs, ref.n_antigens)
+    r = 0 if projection is None else projection
+    start = _seeded_start(chart, np.asarray(ref.projections[r].layout), pairs, ref.n_antigens)
     result = relax(problem, n_starts=starts, seed=seed, start_layout=start, threads=threads)
     seeded_points = int(np.isfinite(start).all(axis=1).sum())
-    tried["random"] = {"reference_projection": 0, "starts": starts, "seeded_points": seeded_points}
+    tried["random"] = {"reference_projection": r, "starts": starts, "seeded_points": seeded_points}
     found["random"] = result.projections[0]
 
-    k = next(n for n, p in enumerate(ref.projections) if p is ref.best())
+    if projection is None:
+        lowest = lowest_stress_index(ref)  # the same projection best() is, by af.chain.seed's rule
+        k = 0 if lowest is None else lowest
+    else:
+        k = projection
     fitted = _map_fitted(
         _seeded_start(chart, np.asarray(ref.projections[k].layout), pairs, ref.n_antigens), layout
     )
@@ -243,9 +273,33 @@ def seeded_relax(
         found["map-fitted"] = result.projections[0]
     for name, p in found.items():
         tried[name] |= {"seeded_stress": float(p.stress), "seeded_minus_map": float(p.stress) - own}
-    # the lower stress; a tie keeps the random placement, the only one recorded before
-    placement = min(found, key=lambda n: (found[n].stress, n != "random"))
+    if choose == "stress":
+        # a basin's question: the lower stress; a tie keeps random, the only placement before
+        placement = min(found, key=lambda n: (found[n].stress, n != "random"))
+    else:
+        # an adopt's purpose: the placement nearer the map that seeded it. The lower stress is
+        # NOT the criterion here, because a hand-moved map relaxes to a higher stress than a
+        # collapsed one (Q381a), so a stress rule always walks away from the drawn map.
+        seeding = _seeded_start(chart, np.asarray(ref.projections[r].layout), pairs, ref.n_antigens)
+        for name, p in found.items():
+            tried[name]["fidelity_rmsd"] = fidelity(seeding, np.asarray(p.layout))
+        placement = min(found, key=lambda n: (tried[n]["fidelity_rmsd"], n != "random"))
     return Seeded(problem, layout, own, placement, tried, found[placement])
+
+
+def seeded_start(
+    chart: Chart, ref: Chart, projection: int, pairs: tuple[dict[int, int], dict[int, int]]
+) -> np.ndarray:
+    """Reference projection `projection` in this chart's point order, NaN where none pairs."""
+    layout = np.asarray(seed_projection(ref, projection).layout)
+    return _seeded_start(chart, layout, pairs, ref.n_antigens)
+
+
+def fidelity(seeding: np.ndarray, relaxed: np.ndarray) -> float:
+    """RMSD of the seeded points (finite rows of `seeding`) between the seeding layout and the
+    relaxed one, after a rigid fit (reflection allowed, as for every map comparison here)."""
+    keep = np.isfinite(seeding).all(axis=1)
+    return float(procrustes(seeding[keep], relaxed[keep]).rmsd)
 
 
 def basin(
@@ -260,9 +314,13 @@ def basin(
 ) -> dict[str, Any]:
     """Did the search find the best layout? `seeded_relax`, and how far its layout sits from this
     map's (module docstring)."""
+    # Stated, not inherited (00-v22, 27 Nov 2026): a basin seeds by the reference check's own
+    # rule (random from #0, map-fitted from the lowest-stress projection) and keeps the lower
+    # stress. Whether it should seed from #0 alone is being measured, not assumed.
     s = seeded_relax(
-        chart, ref, pairs, starts=starts, seed=seed, numerics=numerics, threads=threads
-    )
+        chart, ref, pairs, starts=starts, seed=seed, numerics=numerics, threads=threads,
+        projection=BASIN_PROJECTION, choose="stress",
+    )  # fmt: skip
     layout, own, tried, placement, best = s.layout, s.own, s.tried, s.placement, s.best
     fit = procrustes(layout, np.asarray(best.layout))
     dist = np.nan_to_num(fit.distances)

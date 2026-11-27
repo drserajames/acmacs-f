@@ -6,6 +6,7 @@ once more under this dataset's own arithmetic, and passed through its own trappe
         [--step NNNN]
     python -m af.chain.adopt <chain.toml> <run.toml> --version <id>
         --seeded-from <dataset>@<version> --starts N --decided "<who, when, why>" [--step NNNN]
+    either form: [--source-projection N]
 
 Why (Q210 b, 16 Oct 2026; OWED 39): an incremental chain and a from-scratch merge of the same tables
 are the same problem, but can sit in different minima (h3-hint: the incremental arrangement is 1.4%
@@ -27,16 +28,33 @@ It refuses, before anything is minimised, unless:
 - the source layout, placed, has the stress its map recorded (to the last bits an arithmetic moves).
 The new version is published only when the run config says publish, with the target as its parent.
 
+Which of the source's projections (Q381a, 27 Nov 2026). A map's projection 0 is the one that is
+drawn, and on a hand-adjusted map it is NOT the lowest-stress one: a shipped map carried into a
+chain keeps every projection it shipped with, its hand-moved #0 above a lower, collapsed one. The
+source is read at ONE projection, `--source-projection` (default 0), for its layout, its arrays
+and its stress, and the record says which (`adopted_from.projection`). When that projection is
+not the source's lowest-stress one, adopt REFUSES unless `--source-projection` was given: that is
+the case where "the source map" is ambiguous, and it is detectable. Before this, adopt read
+`best()`, and --seeded-from kept whichever placement reached the lower stress, which once seeded
+a published map from the collapsed projection instead of the drawn #0.
+
 `--seeded-from` (Q309, 7 Nov 2026) is for a source that is NOT the same problem: an earlier map of
 fewer tables, e.g. the version a report drew before new tables arrived. Points pair as a reference
 check pairs them (af.chain.reference: staged identity); the source's coordinates seed every point
-that pairs, and the rest are placed at random (best of N starts) and map-fitted, the lower kept --
-af.chain.reference.seeded_relax, the very computation a reference check measures with, so what is
-published is what was measured. That layout then goes through the minimise and trapped-point loop
-above, checked against the stress the relax reached. Refused when the two share no point, or when
-the published stress is above the relax's. The step records chosen "seeded" and `seeded_from`
-(source, starts, seed, placement, the relax's stress, and `--decided`, the ruling that asked for
-it). The source may be an earlier version of the same dataset; the parent is still the target.
+that pairs, and the rest are placed at random (best of N starts) and map-fitted, both from the
+source projection, and the placement NEARER that projection kept (RMSD of the seeded points after
+a rigid fit; `choose="fidelity"`). A reference check keeps the lower stress instead; an adopt's
+purpose is to stay near the drawn map, and a hand-moved map relaxes to a higher stress than a
+collapsed one (Q381a), so a stress rule walks away from it. Both placements' stresses and RMSDs
+are recorded. The computation is af.chain.reference.seeded_relax, the one a reference check
+measures with. That layout then goes through the minimise and trapped-point loop above, checked
+against the stress the relax reached, and the step records how far the seeded points sit from the
+source projection before and after that loop (`seeded_fidelity`), because the loop moves points
+to lower stress and can walk the map away from the one drawn. Refused when the two share no
+point, or when the published stress is above the relax's. The step records chosen "seeded" and
+`seeded_from` (source, starts, seed, placement, the relax's stress, and `--decided`, the ruling
+that asked for it). The source may be an earlier version of the same dataset; the parent is
+still the target.
 """
 
 from __future__ import annotations
@@ -84,8 +102,9 @@ from af.chain.engine import (
 )
 from af.chain.finish import FinishError, Source, check_source
 from af.chain.publish import KIND, publish_chain
-from af.chain.reference import composition, seeded_relax
+from af.chain.reference import composition, fidelity, seeded_relax, seeded_start
 from af.chain.review import build_review
+from af.chain.seed import SeedError, lowest_stress_index, seed_projection
 from af.chart.ace import read_chart, write_chart
 from af.chart.identity import AntigenKey, SerumKey, antigen_identity, serum_identity
 from af.chart.model import Chart
@@ -101,6 +120,7 @@ from af.util.config import load_config
 
 log = logging.getLogger(__name__)
 
+SEEDED_CHOOSE = "fidelity"  # af.chain.reference.seeded_relax: keep the placement nearer the seed
 # arrays indexed by point (antigens, then sera) that must agree once the points are paired
 POINT_ARRAYS = ("disconnected", "avidity_adjust", "unmovable")
 
@@ -133,7 +153,8 @@ class Adopted:
     step: str  # its steps/NNNN directory name
     directory: Path
     map_sha256: str
-    stress: float
+    stress: float  # the stress of `projection`, the one read
+    projection: SourceProjection
 
     @property
     def chosen(self) -> Path:
@@ -146,7 +167,66 @@ class Adopted:
             "step": self.step,
             "map_sha256": self.map_sha256,
             "stress": self.stress,
+            "projection": self.projection.to_json(),
         }
+
+
+@dataclass(frozen=True)
+class SourceProjection:
+    """Which of the source map's projections is read, and why that one."""
+
+    index: int
+    named: bool  # given by --source-projection, rather than the default 0
+    held: int  # projections the source map holds
+    lowest: int  # its lowest-stress projection
+    lowest_stress: float
+    comment: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "index": self.index,
+            "named": self.named,
+            "held": self.held,
+            "lowest": self.lowest,
+            "lowest_stress": self.lowest_stress,
+            "comment": self.comment,
+        }
+
+
+def source_projection(chart: Chart, requested: int | None, label: str) -> SourceProjection:
+    """Projection `requested` (default 0, the drawn map) of the source map. Refused when it does
+    not exist, and when it is not the lowest-stress one unless it was asked for by number: the
+    source then holds two candidate maps, and adopting the wrong one is silent (Q381a).
+
+    The same rule as a chain's seed (af.chain.seed, "Which projection": named, not deduced),
+    with its helpers; adopt adds the refusal because it has no config table to name it in."""
+    index = 0 if requested is None else requested
+    try:
+        chosen = seed_projection(chart, index)
+    except SeedError as e:
+        raise AdoptError(
+            f"{label}: no projection {index} (it holds {len(chart.projections)})"
+        ) from e
+    lowest = lowest_stress_index(chart)
+    if lowest is None:
+        raise AdoptError(f"{label}: its map stores no stress, so its projection cannot be checked")
+    low = chart.projections[lowest]
+    if lowest != index:
+        say = (
+            f"{label}: projection {index} (stress {chosen.stress_value:.6f}"
+            f"{', ' + repr(chosen.comment) if chosen.comment else ''}) is not its lowest-stress"
+            f" projection: #{lowest} is {low.stress_value:.6f} (of {len(chart.projections)})"
+        )
+        if requested is None:
+            raise AdoptError(
+                say + ". Projection 0 is the map that is drawn; name the one to adopt with"
+                " --source-projection N, which is recorded"
+            )
+        log.warning("ADOPTING A PROJECTION THAT IS NOT THE LOWEST-STRESS ONE, AS NAMED: %s", say)
+    return SourceProjection(
+        index, requested is not None, len(chart.projections), lowest, low.stress_value,
+        chosen.comment,
+    )  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -162,6 +242,8 @@ class Seeding:
     points: int
     paired: dict[str, int]  # antigens and sera paired with the source, by af.chain.reference
     decided: str
+    seeding: np.ndarray  # the source projection's coordinates, target point order, NaN unpaired
+    chosen_by: str = SEEDED_CHOOSE
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -174,6 +256,7 @@ class Seeding:
             "points": self.points,
             "paired": self.paired,
             "decided": self.decided,
+            "chosen_by": self.chosen_by,
         }
 
 
@@ -191,13 +274,17 @@ def seed_from(
             f"{adopted.dataset}@{adopted.version} shares no point with {target.version}:"
             " nothing to seed"
         )
+    # Both placements seed from the source projection, and the one nearer it is kept (module
+    # docstring, Q381a): adopt's purpose is the drawn map, not the lowest stress reachable.
     s = seeded_relax(
-        t_chart, s_chart, (ag, sr), starts=starts, seed=seed, numerics=numerics, threads=threads
-    )
+        t_chart, s_chart, (ag, sr), starts=starts, seed=seed, numerics=numerics, threads=threads,
+        projection=adopted.projection.index, choose=SEEDED_CHOOSE,
+    )  # fmt: skip
     seeding = Seeding(
         starts=starts, seed=seed, placement=s.placement, stress=float(s.best.stress), tried=s.tried,
         seeded_points=int(s.tried[s.placement]["seeded_points"]), points=t_chart.n_points,
         paired={"antigens": len(ag), "sera": len(sr)}, decided=decided,
+        seeding=seeded_start(t_chart, s_chart, adopted.projection.index, (ag, sr)),
     )  # fmt: skip
     return np.asarray(s.best.layout, dtype=float), seeding
 
@@ -325,9 +412,12 @@ def check_same_problem(t_arrays: dict, s_arrays: dict, pairing: Pairing, n_sourc
         raise AdoptError(f"not the same problem: {', '.join(differ)} differ after pairing")
 
 
-def find_source(store_root: Path, spec: str, step: str | None) -> Adopted:
+def find_source(
+    store_root: Path, spec: str, step: str | None, projection: int | None = None
+) -> Adopted:
     """`<dataset>@<version>` of a chains dataset in this store: a published version whose
-    manifest is intact (a version id is its manifest's sha256, cut), and one of its steps."""
+    manifest is intact (a version id is its manifest's sha256, cut), one of its steps, and one
+    projection of that step's map (`source_projection`)."""
     dataset, sep, version = spec.rpartition("@")
     if not sep or not dataset:
         raise AdoptError(f"--from {spec!r}: expected <dataset>@<version>")
@@ -343,8 +433,12 @@ def find_source(store_root: Path, spec: str, step: str | None) -> Adopted:
     if name not in steps:
         raise AdoptError(f"{dataset}@{version} has no {name} (steps {steps[0]}..{steps[-1]})")
     sdir = vdir / name
-    stress = read_chart(sdir / CHOSEN).best().stress_value
-    return Adopted(dataset, version, Path(name).name, sdir, sha256_path(sdir / CHOSEN), stress)
+    chart = read_chart(sdir / CHOSEN)
+    which = source_projection(chart, projection, f"{dataset}@{version} {name}")
+    stress = chart.projections[which.index].stress_value
+    return Adopted(
+        dataset, version, Path(name).name, sdir, sha256_path(sdir / CHOSEN), stress, which
+    )
 
 
 def source_arrays(adopted: Adopted) -> tuple[Chart, dict]:
@@ -353,20 +447,23 @@ def source_arrays(adopted: Adopted) -> tuple[Chart, dict]:
     o = sidecar["parameters"]["options"]
     chart = read_chart(adopted.chosen)
     arrays = chart.optimiser_arrays(
-        o["minimum_column_basis"], chart.best(), disconnect_threshold=o["disconnect_threshold"]
+        o["minimum_column_basis"],
+        chart.projections[adopted.projection.index],
+        disconnect_threshold=o["disconnect_threshold"],
     )
     return chart, arrays
 
 
 def place(cfg: ChainConfig, target: Source, adopted: Adopted) -> tuple[np.ndarray, Pairing, dict]:
-    """The source's best layout in the target's point order, once the problems are shown to be
-    the same; with the pairing and the target's arrays."""
+    """The source's layout (its projection `adopted.projection`) in the target's point order,
+    once the problems are shown to be the same; with the pairing and the target's arrays."""
     m = merge_all_tables(cfg)
     t_chart = read_chart(target.chosen)
     s_chart, s_arrays = source_arrays(adopted)
     pairing = pair_points(t_chart, m.arrays, s_chart, s_arrays)
     check_same_problem(m.arrays, s_arrays, pairing, s_chart.n_antigens)
-    layout = np.asarray(s_chart.best().layout, dtype=float)[pairing.points(s_chart.n_antigens)]
+    source = s_chart.projections[adopted.projection.index]
+    layout = np.asarray(source.layout, dtype=float)[pairing.points(s_chart.n_antigens)]
     return layout, pairing, m.arrays
 
 
@@ -401,6 +498,16 @@ def adopt_step(
             **({"seeded_from": _seeded_from(adopted, seeding)} if seeding else {}),
         },
     )
+
+
+def _seeded_fidelity(seeding: Seeding, made: dict[str, Any]) -> dict[str, Any]:
+    """How far the seeded points sit from the source projection (RMSD after a rigid fit): as the
+    seeded relax left them, and as published after the minimise and trapped-point loop."""
+    return {
+        "source_projection_rmsd_relaxed": seeding.tried[seeding.placement]["fidelity_rmsd"],
+        "source_projection_rmsd_published": fidelity(seeding.seeding, np.asarray(made["layout"])),
+        "points": int(np.isfinite(seeding.seeding).all(axis=1).sum()),
+    }
 
 
 def _seeded_from(adopted: Adopted, seeding: Seeding) -> dict[str, Any]:
@@ -465,6 +572,7 @@ def _adopt(
         "adopted_onto": target.to_json(),
         **({"seeded_from": _seeded_from(adopted, seeding)} if seeding else {}),
         "adopt": made["adopt"],
+        **({"seeded_fidelity": _seeded_fidelity(seeding, made)} if seeding else {}),
         **{k: v for k, v in base.items() if k not in ("index", "table_id", "merge_all")},
     }
     diagnostics = step_diagnostics(
@@ -525,6 +633,11 @@ def main(argv: list[str]) -> int:
         help="<dataset>@<version>: a published map of another problem whose layout seeds this",
     )  # fmt: skip
     parser.add_argument("--step", help="its step (NNNN); default its last")
+    parser.add_argument(
+        "--source-projection", type=int,
+        help="which projection of the source map to adopt; default 0, the drawn map. Required"
+        " (and recorded) when that is not the source's lowest-stress projection",
+    )  # fmt: skip
     parser.add_argument("--starts", type=int, help="with --seeded-from: random placements tried")
     parser.add_argument("--decided", help="with --seeded-from: who asked for it, when and why")
     args = parser.parse_args(argv)
@@ -555,7 +668,7 @@ def main(argv: list[str]) -> int:
     seeding: Seeding | None = None
     pairing: Pairing | None = None
     if args.seeded is None:
-        adopted = find_source(Path(run.paths.store), args.source, args.step)
+        adopted = find_source(Path(run.paths.store), args.source, args.step, args.source_projection)
         if adopted.dataset == dataset:
             raise AdoptError(f"{dataset}: a dataset adopts another's layout, not its own")
         layout, pairing, _ = place(cfg, target, adopted)
@@ -566,7 +679,7 @@ def main(argv: list[str]) -> int:
         )  # fmt: skip
         root = work.root / "adopt" / args.version / f"{adopted.version}-{adopted.step}"
     else:
-        adopted = find_source(Path(run.paths.store), args.seeded, args.step)
+        adopted = find_source(Path(run.paths.store), args.seeded, args.step, args.source_projection)
         if (adopted.dataset, adopted.version) == (dataset, args.version):
             raise AdoptError(f"{dataset}@{args.version}: a map is not seeded from itself")
         layout, seeding = seed_from(
@@ -574,10 +687,11 @@ def main(argv: list[str]) -> int:
             threads=run.threads, decided=args.decided,
         )  # fmt: skip
         log.info(
-            "%s@%s seeded from %s@%s: %d of %d points seeded, placement %s, relaxed %.6f"
-            " (target %.6f)",
-            dataset, args.version, adopted.dataset, adopted.version, seeding.seeded_points,
-            seeding.points, seeding.placement, seeding.stress, target.stress,
+            "%s@%s seeded from %s@%s projection %d: %d of %d points seeded, placement %s"
+            " (chosen by %s), relaxed %.6f (target %.6f)",
+            dataset, args.version, adopted.dataset, adopted.version, adopted.projection.index,
+            seeding.seeded_points, seeding.points, seeding.placement, seeding.chosen_by,
+            seeding.stress, target.stress,
         )  # fmt: skip
         root = work.root / "adopt" / args.version / f"seeded-{adopted.version}-{adopted.step}"
     root.mkdir(parents=True, exist_ok=True)
@@ -585,9 +699,10 @@ def main(argv: list[str]) -> int:
         cfg, root, target, adopted, pairing, layout, optimiser, step, run.site, seeding
     )
     log.info(
-        "%s@%s %s %s@%s step %s: stress %.6f (source %.6f, target %.6f%s; %s)",
+        "%s@%s %s %s@%s step %s: stress %.6f (source #%d %.6f, target %.6f%s; %s)",
         dataset, args.version, "seeded from" if seeding else "adopted", adopted.dataset,
-        adopted.version, adopted.step, result.record["stress"]["adopted"], adopted.stress,
+        adopted.version, adopted.step, result.record["stress"]["adopted"],
+        adopted.projection.index, adopted.stress,
         target.stress, f", seeded relax {seeding.stress:.6f}" if seeding else "",
         "reused" if result.reused else "made",
     )  # fmt: skip
