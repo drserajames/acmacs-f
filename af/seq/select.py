@@ -23,6 +23,26 @@ here, not in config, so no config can change what beats what:
    what the other rules left;
 6. the **outgroup** (R8) is exempt from all of it, must be in the store, and comes first.
 
+Before all of these, at most one **pin** may narrow what the rules start from, so that a tree can be
+rebuilt from the sequences an earlier round had (``notes/sequences/cutoff-pin/DESIGN.md``):
+
+- ``known`` keeps only the isolates a membership ``file`` names: the sequence database an earlier
+  toolchain read for that round (:mod:`af.seq.known_set` writes the file). This is the faithful
+  pin. Nothing later can add an isolate back, ``include_list`` included, because a round could not
+  include a sequence it never had. Its ``unmatched`` counts the listed isolates this store version
+  lacks: af's coverage of that past round, reported and never an error;
+- ``submitted_by`` keeps records whose GISAID submission date is on or before ``date``. This is an
+  approximation, kept so it can be measured against ``known``. Neither pin is ever the default. It
+  admits every record submitted by the date, including the many an earlier database never held,
+  and a record with no submission date is removed.
+
+The store version is a pin too, but only for af's own rounds: ``select(sequences=…)``. Collection
+date is never a pin, because GISAID expands a partial date to 1 January.
+
+List rules count ``unmatched`` against the whole store version, not the pinned one. A row naming
+an isolate that the pin left out is still a stored isolate, so a strict list stays valid under any
+pin.
+
 An ``exclude_list`` rule may also say ``withhold = true``: its records do not represent the
 virus they are named for (a laboratory-strain copy, a mosaic), so the antigen -> sequence
 matcher must never choose one either (:mod:`af.seq.matching_rules`). Most exclusions are about
@@ -52,9 +72,10 @@ from af.store.ref import StoreRef
 
 Key = tuple[str, str]  # (epi_isl, accession)
 
+PINS = ("known", "submitted_by")  # at most one, applied before everything else
 FILTERS = ("host", "date_floor", "aa_deletion", "cut")
 LATER = ("include_list", "qc", "exclude_list", "low_divergence")  # in the order applied
-KINDS = (*FILTERS, *LATER)
+KINDS = (*PINS, *FILTERS, *LATER)
 
 #: A record is compared with the outgroup only where both have a called base, and only when
 #: that is most of the gene: a distance over a short stretch says little about the whole.
@@ -83,8 +104,9 @@ class Rule:
     optional: bool = False
     allow: list[str] = field(default_factory=list)  # host
     floor: str = ""  # date_floor, ISO date
+    date: str = ""  # submitted_by, ISO date: the last submission day kept
     position: int = 0  # aa_deletion, 1-based mature HA
-    file: Path | None = None  # include_list / exclude_list; host: overrides
+    file: Path | None = None  # include_list / exclude_list / known; host: overrides
     max_unknown_aa: int = -1  # qc
     max_deleted_aa: int = -1  # qc
     min_ratio: float = 0.0  # low_divergence: distance / the year's median, below this is out
@@ -125,7 +147,7 @@ class RuleCount:
     #: Records the rule could not judge and so kept (low_divergence): no date, too little
     #: sequence to compare, or a year with too few records for a median.
     untested: int = 0
-    #: List rules: listed EPI_ISLs with no record in this store version.
+    #: List rules and ``known``: listed EPI_ISLs with no record in this store version.
     unmatched: int = 0
 
 
@@ -143,6 +165,7 @@ class _Record:
     key: Key
     host: str
     first: datetime.date | None
+    submitted: datetime.date | None
     aa: str | None
     aligned: Aligned
     pull: str
@@ -172,20 +195,26 @@ def select(
             "be rooted without it"
         )
 
-    known = _keys(store, cut.chosen_from) if cut is not None else frozenset()
+    seen_at_cut = _keys(store, cut.chosen_from) if cut is not None else frozenset()
     # The outgroup never enters the rules: it is above every cut and older than every floor,
     # and counting it as removed would misstate what the rules did.
     kept = set(records) - {config.outgroup.key}
     counts: list[RuleCount] = []
     by_kind = {kind: [r for r in config.rules if r.kind == kind] for kind in KINDS}
+    for rule in (r for r in config.rules if r.kind in PINS):
+        removed, unmatched = _pinned_out(rule, kept, records)
+        kept -= removed
+        counts.append(replace(_count(rule, len(removed), 0, len(kept)), unmatched=unmatched))
+    # What the rules start from: nothing outside it may be added back by any later rule.
+    universe = frozenset(kept)
     for rule in (r for r in config.rules if r.kind in FILTERS):
-        caught = {k for k in kept if _filtered(rule, records[k], cut, known)}
+        caught = {k for k in kept if _filtered(rule, records[k], cut, seen_at_cut)}
         saved = caught & _host_overrides(rule, records)
         kept -= caught - saved
         counts.append(_count(rule, len(caught - saved), len(saved), len(kept)))
     for rule in by_kind["include_list"]:
         listed, unmatched = _listed(rule, records)
-        added = listed - {config.outgroup.key} - kept
+        added = (listed & universe) - kept
         kept |= added
         counts.append(replace(_count(rule, 0, len(added), len(kept)), unmatched=unmatched))
     for rule in by_kind["qc"]:
@@ -226,7 +255,8 @@ def select(
 
 def _in_order(rules: Sequence[Rule]) -> list[Rule]:
     """Rules in the order select() applies them, to pair with the counts."""
-    order = [r for r in rules if r.kind in FILTERS]
+    order = [r for r in rules if r.kind in PINS]
+    order += [r for r in rules if r.kind in FILTERS]
     for kind in LATER:
         order += [r for r in rules if r.kind == kind]
     return order
@@ -239,10 +269,15 @@ def _check_rules(rules: Sequence[Rule], cut: Cut | None) -> None:
             problems.append(f"{rule.id}: unknown kind {rule.kind!r}")
         if not rule.reason.strip():
             problems.append(f"{rule.id}: no reason")  # every rule carries its reason
-        if rule.kind in ("include_list", "exclude_list") and (
+        if rule.kind in ("include_list", "exclude_list", "known") and (
             rule.file is None or not rule.file.is_file()
         ):
             problems.append(f"{rule.id}: list file {rule.file} missing")
+        if rule.kind == "submitted_by":
+            try:
+                datetime.date.fromisoformat(rule.date)
+            except ValueError:
+                problems.append(f"{rule.id}: date {rule.date!r} is not an ISO date")
         if rule.withhold and rule.kind != "exclude_list":
             problems.append(f"{rule.id}: only an exclude_list rule can withhold")
         if rule.kind == "host" and rule.file is not None and not rule.file.is_file():
@@ -268,8 +303,39 @@ def _check_rules(rules: Sequence[Rule], cut: Cut | None) -> None:
             problems.append(f"{rule.id}: a cut rule needs the cycle's cut pin")
     if len({r.id for r in rules}) != len(rules):
         problems.append("rule ids repeat")
+    if len(pins := [r.id for r in rules if r.kind in PINS]) > 1:
+        # Two pins would be two answers to "which sequences did that round have"; keep one.
+        problems.append(f"at most one pin (known or submitted_by), given {pins}")
     if problems:
         raise SelectionError("; ".join(problems))
+
+
+def _pinned_out(
+    rule: Rule, kept: Collection[Key], records: dict[Key, _Record]
+) -> tuple[set[Key], int]:
+    """``(removed, unmatched)`` for a pin: the records outside it, and for ``known`` the listed
+    isolates this store version does not hold (zero for ``submitted_by``)."""
+    if rule.kind == "known":
+        named = known_epi_isls(rule)
+        stored = {epi for epi, _ in records}
+        return {k for k in kept if k[0] not in named}, len(named - stored)
+    last = datetime.date.fromisoformat(rule.date)
+    return {k for k in kept if (s := records[k].submitted) is None or s > last}, 0
+
+
+def known_epi_isls(rule: Rule) -> frozenset[str]:
+    """The EPI_ISLs a ``known`` rule's membership file names (``#`` lines are its header).
+
+    An empty set is an error. A pin that lists nothing would remove every record, which says
+    the file is wrong rather than that a past round had no sequences.
+    """
+    assert rule.file is not None
+    lines = [line for line in rule.file.read_text().splitlines() if not line.startswith("#")]
+    named = frozenset(row["epi_isl"] for row in csv.DictReader(lines, delimiter="\t")
+                      if row["epi_isl"])  # fmt: skip
+    if not named:
+        raise SelectionError(f"{rule.id}: {rule.file} names no isolates")
+    return named
 
 
 def _filtered(rule: Rule, record: _Record, cut: Cut | None, known: frozenset[Key]) -> bool:
@@ -421,7 +487,8 @@ def _load(store: Store, ref: StoreRef) -> dict[Key, _Record]:
     version = store.resolve(ref)
     sequences = str(version / "sequences" / "*" / "*.parquet")
     rows = duckdb.execute(
-        "select i.epi_isl, i.accession, i.host, i.collection_date_first, i.source_pull,"
+        "select i.epi_isl, i.accession, i.host, i.collection_date_first, i.submission_date,"
+        " i.source_pull,"
         " s.align_error,"
         " s.alignment_start, s.alignment_end, s.covers_mature, s.nuc_aligned, s.aa_aligned,"
         " s.failed_cds, s.frameshifts, s.deleted_aa, s.inserted_aa, s.unknown_aa,"
@@ -432,12 +499,27 @@ def _load(store: Store, ref: StoreRef) -> dict[Key, _Record]:
     ).fetchall()  # fmt: skip
     out = {}
     for row in rows:
-        epi, acc, host, first, pull, error, start, end, covers, nuc, aa, failed, *rest = row
+        (
+            epi,
+            acc,
+            host,
+            first,
+            submitted,
+            pull,
+            error,
+            start,
+            end,
+            covers,
+            nuc,
+            aa,
+            failed,
+            *rest,
+        ) = row
         frameshifts, deleted, inserted, unknown, stop, status, partial = rest
         aligned = Aligned(f"{epi}.{acc}", error, start, end, bool(covers), nuc, aa,
                           tuple(failed or ()), frameshifts or 0, deleted or 0, inserted or 0,
                           unknown or 0, bool(stop), status or "", bool(partial))  # fmt: skip
-        out[(epi, acc)] = _Record((epi, acc), host, first, aa, aligned, pull)
+        out[(epi, acc)] = _Record((epi, acc), host, first, submitted, aa, aligned, pull)
     return out
 
 
