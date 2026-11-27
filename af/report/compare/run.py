@@ -48,6 +48,9 @@ class MapLimits:
     centroid_diff_max: float | None = None
     rotation_deg_max: float | None = None
     vaccine_differences_max: float | None = None  # antigens marked as a vaccine on one side only
+    # |(af stress - reference stress) / reference stress| for the drawn projection on both sides,
+    # gated only where the two maps draw the same points (af.report.compare.maps.stress_change)
+    stress_rel_diff_max: float | None = None
     colour_loss_max: float | None = (
         None  # share of ref-coloured antigens af leaves uncoloured (Q81)
     )
@@ -215,7 +218,7 @@ ONE_SIDED_LISTED = 25  # per slot, group and side, in COMPARISON.md; the JSON ha
 MAP_CHECKS = (
     "antigens jaccard", "sera jaccard", "clade ARI", "p95 displacement", "frac moved > 1",
     "clade centroid max diff", "rotation deg", "reflected", "vaccine marks differ",
-    "colour loss", "RMSD (not gated)",
+    "colour loss", "stress rel diff", "RMSD (not gated)",
 )  # fmt: skip
 
 
@@ -232,6 +235,17 @@ def _rotation_check(p: dict[str, Any], rotation: float, limit: float | None) -> 
         return {"check": "rotation deg", "value": float("nan"), "limit": limit, "ok": None,
                 "no_bulk": True}  # fmt: skip
     return _check("rotation deg", rotation, "<=", limit)
+
+
+def _stress_check(st: dict[str, Any], limit: float | None) -> dict[str, Any]:
+    """The stress check, or "n/t" with the reason: a stress difference is only a test between
+    two maps that fit the same titres, and some ae projections record no stress at all (see
+    :func:`af.report.compare.maps.stress_change`). The value is reported either way."""
+    rel = st.get("rel_diff", float("nan"))
+    if not st.get("tested"):
+        return {"check": "stress rel diff", "value": rel, "limit": limit, "ok": None,
+                "not_tested": st.get("why") or "stress not comparable"}  # fmt: skip
+    return _check("stress rel diff", abs(rel), "<=", limit)
 
 
 def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
@@ -259,6 +273,7 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
             lim.vaccine_differences_max,
         ),  # fmt: skip
         _check("colour loss", a.get("colour", {}).get("lost_frac", nan), "<=", lim.colour_loss_max),
+        _stress_check(res.get("stress", {}), lim.stress_rel_diff_max),
         _check("RMSD (not gated)", p.get("rmsd", nan), "<=", None),
     ]
     if p.get("identical_layout"):
@@ -623,6 +638,8 @@ def markdown(
             notes += [f"- {row['slot']}: {w}" for w in row.get("warnings", [])]
             if orientation := maps.orientation_text(row["detail"].get("procrustes", {})):
                 notes.append(f"- {row['slot']}: {orientation}")
+            if stress := maps.stress_text(row["detail"].get("stress", {})):
+                notes.append(f"- {row['slot']}: {stress}")
         else:
             lines.append(f"| {row['slot']} | {row['status']} | | | |" + " |" * len(MAP_CHECKS))
     if tree_rows:

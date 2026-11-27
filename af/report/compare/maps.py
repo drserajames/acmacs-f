@@ -12,7 +12,10 @@ says which one it is:
   reported separately, since a reader sees a turned map as different. Orientation comes from
   the bulk (points moved more than 1 unit left out; see :func:`bulk_orientation`);
 - relationships: the change in clade-to-clade centroid distances. This catches a whole clade
-  moving, which a point percentile misses when the clade is small.
+  moving, which a point percentile misses when the clade is small;
+- fit: the stress of the layout each side draws, and the relative difference between them
+  (:func:`stress_change`), which says whether af solved the same problem as well. It is a sum
+  over the titres a map fits, so it is compared only between maps that draw the same points.
 
 Points are matched by designation (``id``); by name + passage class (sera: name + serum id),
 exactly (``name``) or with the name's punctuation and spacing dropped (``loose``); or by
@@ -504,6 +507,87 @@ def clade_centroids(pairs: list[tuple[str, Point, Point]], min_points: int = 10)
     return result
 
 
+DRAWN_PROJECTION = 0  # the projection a figure draws, on both sides; never the lowest-stress one
+
+
+def stress_change(
+    ref: dict[str, Any], new: dict[str, Any], antigens: dict[str, Any], sera: dict[str, Any]
+) -> dict[str, Any]:
+    """Both sides' stress for the layout they draw, and the relative difference when it means
+    something: ``(new - ref) / ref``.
+
+    Each side records the stress of the projection its figure draws, which is projection 0 and
+    never the lowest-stress projection: on the 18 shipped Sep 2026 charts P0 is not the lowest
+    on 6, by up to 199.7 units (3.4%), so a check against the best projection would report a
+    failure on a map that is right. A side that drew another projection (the reference
+    extractor's calibration switch) is therefore not compared, and says so.
+
+    Stress is a sum over the titres a map fits, so two stresses are comparable only for maps of
+    the same table. ``tested`` is false, with ``why``, when either side records no stress (ae
+    stores none for some projections, including some drawn ones), when either side drew a
+    projection other than 0, or when the two maps do not draw the same points. The two stresses
+    are reported in every case: an unexplained displacement next to a large stress difference
+    is worth seeing even where the quotient would not be a test.
+    """
+    out: dict[str, Any] = {}
+    why = []
+    for side, doc in (("ref", ref), ("new", new)):
+        provenance = doc.get("provenance", {})
+        value = provenance.get("stress")
+        projection = provenance.get("projection")
+        out[side] = None if value is None else float(value)
+        out[f"{side}_projection"] = projection
+        if out[side] is None:
+            why.append(f"{side} records no stress for the projection it draws")
+        if projection is not None and projection != DRAWN_PROJECTION:
+            why.append(
+                f"{side} drew projection {projection}, not projection "
+                f"{DRAWN_PROJECTION}, the drawn map"
+            )
+    one_sided = {
+        "antigens": (antigens["only_ref"], antigens["only_new"]),
+        "sera": (sera["only_ref"], sera["only_new"]),
+    }
+    differing = {k: v for k, v in one_sided.items() if any(v)}
+    if differing:
+        counts = "; ".join(
+            f"{k} {only_ref} only in ref, {only_new} only in af"
+            for k, (only_ref, only_new) in differing.items()
+        )
+        why.append(
+            "the two maps do not fit the same titres, so their stresses are not comparable "
+            f"({counts})"
+        )
+    out["points_differ"] = bool(differing)
+    out["tested"] = not why
+    out["why"] = "; ".join(why)
+    nan = float("nan")
+    diff = rel = nan
+    if out["ref"] is not None and out["new"] is not None:
+        diff = out["new"] - out["ref"]
+        rel = diff / out["ref"] if out["ref"] else nan
+    out["diff"] = diff
+    out["rel_diff"] = rel
+    return out
+
+
+def stress_text(st: dict[str, Any]) -> str:
+    """Both stresses for a reader, and why they were not compared when they were not; "" when
+    neither side records one, which the slot's own "n/t" already says."""
+    if not st or (st["ref"] is None and st["new"] is None):
+        return ""
+
+    def shown(value: float | None) -> str:
+        return "not recorded" if value is None else f"{value:.3f}"
+
+    text = f"stress: reference {shown(st['ref'])}, af {shown(st['new'])}"
+    if not math.isnan(st["rel_diff"]):
+        text += f" ({100 * st['rel_diff']:+.3f}%)"
+    if not st["tested"]:
+        text += f"; not compared: {st['why']}"
+    return text
+
+
 def matched(
     ref: dict[str, Any], new: dict[str, Any], how: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -539,6 +623,7 @@ def compare(ref: dict[str, Any], new: dict[str, Any], how: str = "name") -> dict
     out: dict[str, Any] = {
         "ref": ref["title"], "new": new["title"], "match": how,
         "antigens": antigens, "sera": sera,
+        "stress": stress_change(ref, new, antigens, sera),
     }  # fmt: skip
     pairs = ag_pairs + sr_pairs
     if len(pairs) >= 3:
