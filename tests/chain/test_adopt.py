@@ -284,6 +284,18 @@ def test_an_earlier_maps_layout_seeds_the_next_merged_version(both):
     assert seeded["dataset"] == MAIN and seeded["version"] == both.main and seeded["step"] == "0000"
     assert seeded["starts"] == 4 and seeded["seed"] == 3 and seeded["decided"] == DECIDED
     assert seeded["placement"] in ("random", "map-fitted") and seeded["paired"]["antigens"] > 0
+    # both placements seed from the drawn projection, and the one nearer it is kept (Q381a)
+    assert seeded["chosen_by"] == "fidelity"
+    tried = seeded["placements"]
+    assert {t["reference_projection"] for t in tried.values()} == {0}
+    nearest = min(tried, key=lambda n: (tried[n]["fidelity_rmsd"], n != "random"))
+    assert seeded["placement"] == nearest
+    assert step["adopted_from"]["projection"]["index"] == 0
+    assert step["adopted_from"]["projection"]["named"] is False
+    # how far the seeded points sit from the drawn map, before and after adopt's own loop
+    fid = step["seeded_fidelity"]
+    assert fid["source_projection_rmsd_relaxed"] == tried[seeded["placement"]]["fidelity_rmsd"]
+    assert fid["source_projection_rmsd_published"] >= 0 and fid["points"] == seeded["seeded_points"]
     assert chain["seeded_from"] == seeded and chain["numerics"] == "strict-fp-1"
     assert step["adopted_from"]["version"] == both.main
     assert step["adopted_onto"]["version"] == both.version
@@ -296,7 +308,8 @@ def test_an_earlier_maps_layout_seeds_the_next_merged_version(both):
     source_chosen = _vdir(both, MAIN, both.main) / "steps/0000/chosen.ace"
     t, s = read_chart(target_chosen), read_chart(source_chosen)
     again = seeded_relax(t, s, composition(t, s)["_pairs"], starts=4, seed=3,
-                         numerics="strict-fp-1", threads=1)  # fmt: skip
+                         numerics="strict-fp-1", threads=1, projection=0,
+                         choose="fidelity")  # fmt: skip
     assert float(again.best.stress) == seeded["relaxed_stress"]
     assert again.placement == seeded["placement"]
     # provenance names the seed's version as an input, with how it was used
@@ -348,7 +361,7 @@ def test_the_version_before_new_tables_seeds_the_rebuild(both):
 
 
 def test_a_seed_sharing_no_point_is_refused(both, tmp_path):
-    from af.chain.adopt import Adopted, seed_from
+    from af.chain.adopt import Adopted, SourceProjection, seed_from
     from af.chain.finish import Source
     from af.chart.ace import read_chart, write_chart
 
@@ -361,6 +374,74 @@ def test_a_seed_sharing_no_point_is_refused(both, tmp_path):
     (tmp_path / "stranger").mkdir()
     stranger = write_chart(chart, tmp_path / "stranger" / "chosen.ace")
     t = Source(both.version, target.parent, "", 0.0)
-    a = Adopted("testlab/h9/other", "0" * 16, "0000", stranger.parent, "", 0.0)
+    a = Adopted(
+        "testlab/h9/other", "0" * 16, "0000", stranger.parent, "", 0.0,
+        SourceProjection(0, False, 1, 0, 0.0, ""),
+    )  # fmt: skip
     with pytest.raises(AdoptError, match="shares no point"):
         seed_from(t, a, starts=2, seed=1, numerics="strict-fp-1", threads=1, decided=DECIDED)
+
+
+# ---- which projection of the source is adopted (Q381a) -----------------------------------------
+
+
+def _source_chart(both):
+    """The main chain's last map, with at least two projections of different stress."""
+    from af.chart.ace import read_chart
+
+    last = sorted((_vdir(both, MAIN, both.main) / "steps").iterdir())[-1]
+    chart = read_chart(last / "chosen.ace")
+    stresses = {p.stress_value for p in chart.projections}
+    assert len(chart.projections) >= 2 and len(stresses) >= 2
+    return chart
+
+
+def test_a_source_whose_drawn_map_is_not_its_lowest_is_refused_unless_named(both):
+    """A hand-moved #0 above a lower projection: "the source map" is ambiguous, so the default
+    refuses, and naming the projection proceeds with that choice recorded."""
+    from af.chain.adopt import source_projection
+
+    chart = _source_chart(both)
+    order = sorted(range(len(chart.projections)), key=lambda n: -chart.projections[n].stress_value)
+    chart.projections = [chart.projections[n] for n in order]  # the highest stress is now #0
+    lowest = len(chart.projections) - 1
+    with pytest.raises(AdoptError, match="not its lowest-stress projection"):
+        source_projection(chart, None, "src")
+    named = source_projection(chart, 0, "src")
+    assert (named.index, named.named, named.lowest) == (0, True, lowest)
+    assert named.held == len(chart.projections)
+    assert named.lowest_stress == chart.projections[lowest].stress_value
+    # the lowest one, by number, needs no warning but is still recorded as named
+    assert source_projection(chart, lowest, "src").named is True
+
+
+def test_a_drawn_map_that_is_the_lowest_needs_no_naming(both):
+    from af.chain.adopt import source_projection
+
+    chart = _source_chart(both)
+    best = next(n for n, p in enumerate(chart.projections) if p is chart.best())
+    chart.projections.insert(0, chart.projections.pop(best))
+    which = source_projection(chart, None, "src")
+    assert (which.index, which.named, which.lowest) == (0, False, 0)
+
+
+def test_a_projection_the_source_does_not_hold_is_refused(both):
+    with pytest.raises(AdoptError, match="no projection 99"):
+        _seeded(both, f"{MAIN}@{both.main}", "--step", "0000", "--starts", "2",
+                "--decided", DECIDED, "--source-projection", "99")  # fmt: skip
+
+
+def test_the_seeded_relax_states_its_rule(both):
+    """seeded_relax has no default projection or choice: every caller says which."""
+    from af.chain.reference import composition, seeded_relax
+    from af.chart.ace import read_chart
+
+    t = read_chart(_vdir(both, MERGED, both.version) / "steps/0000/chosen.ace")
+    s = read_chart(_vdir(both, MAIN, both.main) / "steps/0000/chosen.ace")
+    pairs = composition(t, s)["_pairs"]
+    with pytest.raises(ValueError, match="choose must be one of"):
+        seeded_relax(t, s, pairs, starts=1, seed=1, numerics="strict-fp-1", threads=1,
+                     projection=0, choose="lowest")  # fmt: skip
+    with pytest.raises(ValueError, match="projection"):
+        seeded_relax(t, s, pairs, starts=1, seed=1, numerics="strict-fp-1", threads=1,
+                     projection=len(s.projections), choose="fidelity")  # fmt: skip
