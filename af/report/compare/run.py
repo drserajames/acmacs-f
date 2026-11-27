@@ -237,7 +237,8 @@ class Limits:
 ONE_SIDED_LISTED = 25  # per slot, group and side, in COMPARISON.md; the JSON has them all
 
 MAP_CHECKS = (
-    "antigens jaccard", "sera jaccard", "clade ARI", "p95 displacement", "frac moved > 1",
+    "antigens jaccard", "sera jaccard", "clade ARI", "p95 displacement",
+    "max displacement (not gated)", "frac moved > 1",
     "clade centroid max diff", "rotation deg", "reflected", "vaccine marks differ",
     "colour loss", "stress rel diff", "serum base differences",
     "p95 displ, bases agree (not gated)", "RMSD (not gated)",
@@ -281,6 +282,10 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
         _check("sera jaccard", s["jaccard"], ">=", lim.sera_jaccard_min),
         _check("clade ARI", a["clade"]["adjusted_rand"], ">=", lim.clade_ari_min),
         _check("p95 displacement", p.get("p95", nan), "<=", lim.p95_displacement_max),
+        # Reported for every round and NOT gated: Sarah sets a limit once Feb has shown the
+        # distribution (Q389 a, 28 Nov 2026). No default here, so nothing invents one. The point
+        # it belongs to is in the detail and printed as a note (maps.max_point_text).
+        _check("max displacement (not gated)", p.get("max", nan), "<=", None),
         _check("frac moved > 1", p.get("frac_gt_1", nan), "<=", lim.frac_moved_gt_1_max),
         _check("clade centroid max diff", c.get("max_abs_diff", nan), "<=", lim.centroid_diff_max),
         _rotation_check(p, rotation, lim.rotation_deg_max),
@@ -319,8 +324,8 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
     return checks
 
 
-DISPLACEMENT_CHECKS = ("p95 displacement", "frac moved > 1", "clade centroid max diff",
-                       "p95 displ, bases agree (not gated)")  # fmt: skip
+DISPLACEMENT_CHECKS = ("p95 displacement", "max displacement (not gated)", "frac moved > 1",
+                       "clade centroid max diff", "p95 displ, bases agree (not gated)")  # fmt: skip
 
 
 def apply_expected(slot: str, checks: list[dict[str, Any]], expected: list[Expected]) -> None:
@@ -750,6 +755,8 @@ def markdown(
             notes += [f"- {row['slot']}: {w}" for w in row.get("warnings", [])]
             if orientation := maps.orientation_text(row["detail"].get("procrustes", {})):
                 notes.append(f"- {row['slot']}: {orientation}")
+            if worst := maps.max_point_text(row["detail"].get("procrustes", {})):
+                notes.append(f"- {row['slot']}: {worst}")
             if stress := maps.stress_text(row["detail"].get("stress", {})):
                 notes.append(f"- {row['slot']}: {stress}")
             if bases := maps.column_base_text(row["detail"].get("column_bases", {})):
