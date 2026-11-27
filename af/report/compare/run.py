@@ -32,7 +32,7 @@ from typing import Any
 
 from af.report.compare import ae_hash, geo, maps, sidebyside, trees
 from af.report.howmade import figure_warnings
-from af.store import Store
+from af.store import Store, StoreRef
 from af.store.work import PathsConfig
 from af.tables.labs import Lab, read_labs
 from af.util.config import ConfigError, load_config
@@ -61,7 +61,11 @@ class MapLimits:
 
 @dataclass(frozen=True)
 class TreeLimits:
-    rf_normalised_max: float | None = None  # tree store vs tree store (compare.trees.compare)
+    # Topology (compare.trees.topology): the worst transfer support of the reference's large
+    # splits, the reference collapsed at collapse_mutations and the new tree at zero length.
+    # Raw RF (rf_normalised_max) was withdrawn on 25 Sep 2026: it measured CMAPLE's seed.
+    large_split_transfer_min: float | None = None
+    collapse_mutations: int = 1  # measured basis: notes O-5.7 (11 Oct) and 27 Nov 2026
     clade_ari_min: float | None = None
     # tree figures (I7), reported and not gated until limits are agreed:
     leaves_jaccard_min: float | None = None
@@ -480,8 +484,10 @@ def compare_report(
         elif new["kind"] == "tree":
             clade_set = clade_set_for(new, clades, clade_cache) if clades else None
             hashes, source = ae_hash.figure_hashes(store, new)
-            res = trees.compare_figures(json.loads(ref_path.read_text()), new, clade_set, hashes)
+            ref_doc = json.loads(ref_path.read_text())
+            res = trees.compare_figures(ref_doc, new, clade_set, hashes)
             res["matching"].update(source)
+            res["topology"] = tree_topology(ref_doc, new, store, limits.tree.collapse_mutations)
             checks = tree_checks(res, limits.tree)
             apply_expected(slot, checks, limits.expected)
             status = slot_status(checks)
@@ -527,7 +533,8 @@ def geo_checks(res: dict[str, Any], lim: GeoLimits) -> list[dict[str, Any]]:
 
 
 TREE_CHECKS = ("leaves jaccard", "order spearman", "clade ARI (tree)", "section min jaccard",
-               "time series same", "sections resolved", "depth scale (not gated)",
+               "time series same", "sections resolved", "large split transfer min",
+               "large split exact recovery (not gated)", "depth scale (not gated)",
                "depth p95 abs diff (not gated)",
                "depth p95 abs diff scaled (not gated)")  # fmt: skip
 
@@ -551,8 +558,109 @@ def tree_checks(res: dict[str, Any], lim: TreeLimits) -> list[dict[str, Any]]:
             ">=",
             1.0,
         ),  # fmt: skip
+        *_topology_checks(res.get("topology", {"tested": False, "why": "not compared"}), lim),
         *_depth_checks(res.get("depth", {"tested": False, "reason": "not compared"})),
     ]
+
+
+def _topology_checks(topo: dict[str, Any], lim: TreeLimits) -> list[dict[str, Any]]:
+    """The topology gate, and exact recovery reported beside it.
+
+    A limit that is set but could not be tested FAILS, naming why: a slot whose trees cannot be
+    found must not pass a topology gate by default.
+    """
+    if not topo.get("tested"):
+        why = topo.get("why") or "topology not compared"
+        gate = {"check": "large split transfer min", "value": float("nan"),
+                "limit": lim.large_split_transfer_min,
+                "ok": None if lim.large_split_transfer_min is None else False,
+                "not_tested": why}  # fmt: skip
+        exact = {"check": "large split exact recovery (not gated)", "value": float("nan"),
+                 "limit": None, "ok": None, "not_tested": why}  # fmt: skip
+        return [gate, exact]
+    return [
+        _check(
+            "large split transfer min",
+            topo["large_split_transfer_min"],
+            ">=",
+            lim.large_split_transfer_min,
+        ),  # fmt: skip
+        _check("large split exact recovery (not gated)", topo["large_split_recovery"], ">=", None),
+    ]
+
+
+def tree_topology(
+    ref_doc: dict[str, Any], new_doc: dict[str, Any], store: Store | None, mutations: int
+) -> dict[str, Any]:
+    """Topology of the two trees behind a pair of tree figures (:func:`trees.topology`).
+
+    The reference I7 names its ae tree file and its sha256 (``reference_ae``); the af figure
+    names its tree version (``store_refs``). A file that does not match its recorded hash is
+    fatal. Anything else missing makes the result "not tested", with the reason.
+    """
+    prov = ref_doc.get("provenance", {})
+    if not prov.get("tree") or not prov.get("tree_sha256"):
+        return {"tested": False, "why": "reference figure records no tree file and sha256"}
+    tjz = Path(prov["tree"])
+    if not tjz.is_file():
+        return {"tested": False, "why": f"reference tree file not found: {tjz}"}
+    if (found := trees.sha256_file(tjz)) != prov["tree_sha256"]:
+        raise ValueError(f"{tjz}: sha256 {found} is not the recorded {prov['tree_sha256']}")
+    store_refs = new_doc.get("provenance", {}).get("store_refs", [])
+    refs = [r for r in store_refs if r.get("kind") == "trees"]
+    if len(refs) != 1:
+        return {"tested": False, "why": f"af figure names {len(refs)} tree versions, not 1"}
+    if store is None:
+        return {"tested": False, "why": "no --store: cannot read the af tree version"}
+    tree_ref = StoreRef.from_json(refs[0])
+    try:
+        new_tree, new_unit = trees.read_af_tree(store.version_dir(tree_ref))
+        ref_tree = trees.read_ae_tjz(tjz)
+        ref_unit = trees.mutation_unit(ref_tree)
+    except ValueError as error:  # lengths that are not mutation counts: say so, do not guess
+        return {"tested": False, "why": str(error)}
+    ref_keyed, ref_keys = trees.rekey(ref_tree, _reference_keys(ref_tree))
+    new_keys_map, new_source = _af_keys(store, tree_ref, new_tree)
+    new_keyed, new_keys = trees.rekey(new_tree, new_keys_map)
+    result = trees.topology(ref_keyed, new_keyed, ref_unit["unit"], new_unit, mutations)
+    result.update(tested=True, reference_tree=str(tjz), new_tree=str(tree_ref),
+                  keys={"ref": ref_keys, "new": {**new_keys, **new_source}},
+                  ref_unit=ref_unit)  # fmt: skip
+    return result
+
+
+def _reference_keys(tree: trees.Tree) -> dict[str, str]:
+    """ae leaf name -> the sequence hash it ends in."""
+    return {n: h for n in tree.leaf_name.values() if (h := ae_hash.reference_hash(n))}
+
+
+def _af_keys(
+    store: Store, tree_ref: StoreRef, tree: trees.Tree
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """af leaf id -> ae sequence hash, from the one sequences version the tree was built from.
+
+    A tree imported from ae has synthetic leaf ids; its nodes.parquet keeps each leaf's ae name,
+    which ends in the hash already.
+    """
+    names = list(tree.leaf_name.values())
+    if not any(ae_hash.leaf_key(n) for n in names):
+        import pyarrow.parquet as pq
+
+        nodes = pq.read_table(
+            store.version_dir(tree_ref) / "nodes.parquet", columns=["leaf_id", "name", "is_leaf"]
+        ).to_pydict()
+        by_id = {
+            leaf: h
+            for leaf, name, is_leaf in zip(nodes["leaf_id"], nodes["name"], nodes["is_leaf"],
+                                           strict=True)
+            if is_leaf and leaf and name and (h := ae_hash.reference_hash(name))
+        }  # fmt: skip
+        return by_id, {"keyed_by": "ae leaf name (nodes.parquet)"}
+    sequences = ae_hash.sequences_under(store, tree_ref)
+    if len(sequences) != 1:
+        raise ValueError(f"{tree_ref} rests on {len(sequences)} sequences versions, not 1")
+    hashes, without = ae_hash.leaf_hashes(store, sequences[0], names)
+    return hashes, {"keyed_by": f"sequence {sequences[0]}", "without_sequence": without}
 
 
 def _depth_checks(depth: dict[str, Any]) -> list[dict[str, Any]]:
