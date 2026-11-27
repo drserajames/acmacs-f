@@ -45,6 +45,11 @@ GROUPS = 8  # groups described, largest first (all are counted)
 FAR = 5.0  # every point further apart than this is listed with its group
 BASIN_METHOD = "random+map-fitted"  # recorded with each check; "random" before 12 Oct 2026
 BASIN_PROJECTION = None  # seeded_relax: random from #0, map-fitted from the lowest stress
+# THIS map's projection, the one measured: #0, the map a chain draws and continues (the engine
+# starts the next step from merged.projections[0]). Not best(): after an adopt, #0 is the adopted
+# map by decision and the target's own basins follow it, sometimes lower; a check of best() would
+# measure a map nobody draws.
+DRAWN = 0
 CHOOSE = ("stress", "fidelity")  # seeded_relax: how the kept placement is chosen
 LABS = r"^(NIID|VIDRL|CDC|CNIC|CRICK)\s+"  # af keeps the lab's serum-id prefix; others may not
 
@@ -230,7 +235,7 @@ def seeded_relax(
         seed_projection(ref, projection)  # refuses one the reference does not hold
     from af.map.optimise import MapProblem, relax, stress
 
-    proj = chart.best()
+    proj = seed_projection(chart, DRAWN)  # this map as drawn: its problem, own stress and layout
     arrays = chart.optimiser_arrays(proj.minimum_column_basis, projection=proj)
     problem = MapProblem(
         titre_value=arrays["titre_value"],
@@ -449,8 +454,8 @@ def shipped(chart: Chart, ref: Chart, pairs: tuple[dict[int, int], dict[int, int
     ag, sr = pairs
     mine = [*ag, *(chart.n_antigens + i for i in sr)]
     theirs = [*ag.values(), *(ref.n_antigens + j for j in sr.values())]
-    a = np.asarray(chart.best().layout)[mine]
-    b = np.asarray(ref.projections[0].layout)[theirs]
+    a = np.asarray(seed_projection(chart, DRAWN).layout)[mine]  # both maps as drawn
+    b = np.asarray(seed_projection(ref, 0).layout)[theirs]
     fit = procrustes(a, b)
     return {"rmsd": float(fit.rmsd), **moved_groups(chart, np.asarray(mine), a, fit.apply(b))}
 

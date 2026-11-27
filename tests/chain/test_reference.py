@@ -14,7 +14,7 @@ from af.chain.config import ChainConfigError, MapOptions, Reference
 from af.chain.reference import BASIN_METHOD, composition, reference_check, sentences
 from af.chain.review import build_review
 from af.chart.ace import read_chart, write_chart
-from af.chart.model import Antigen, Chart, Serum, Titres, empty_table
+from af.chart.model import Antigen, Chart, Projection, Serum, Titres, empty_table
 from af.map.optimise import NUMERICS
 
 from .test_engine import config, run, tables  # noqa: F401  (tables is a fixture)
@@ -357,3 +357,40 @@ def test_equal_groups_are_listed_furthest_moved_first():
     m = moved_groups(chart, np.arange(40), layout, other)
     assert m["group_sizes"] == [1, 1, 1]
     assert [round(g["mean_shift"], 6) for g in m["groups"]] == [7.0, 4.0, 2.0]
+
+
+# ---- which projection: the reference's rule, and THIS map as drawn (00-v22, 27 Nov 2026) -------
+
+
+@pytest.mark.parametrize(
+    "stresses",
+    [[3.0, 3.0], [5.0, 3.0, 3.0], [None, 4.0, 4.0], [2.0, None, 2.0], [7.0, 1.0, 1.0, 0.5]],
+)
+def test_the_basin_rule_picks_what_best_picked_even_on_a_tie(stresses):
+    """basin's map-fitted placement moved from `p is ref.best()` to af.chain.seed's
+    lowest_stress_index: both take the FIRST of equal lowest stresses, and skip a projection
+    with no stress, so every recorded check is reproduced."""
+    from af.chain.seed import lowest_stress_index
+
+    from .test_seed import chart_with, layout
+
+    chart = chart_with([Projection(layout(5, k), stress=s) for k, s in enumerate(stresses)])
+    best = next(n for n, p in enumerate(chart.projections) if p is chart.best())
+    assert lowest_stress_index(chart) == best
+
+
+def test_the_map_measured_is_the_one_drawn_not_its_lowest(tables, tmp_path):  # noqa: F811
+    """After an adopt, #0 is the adopted map and the target's own basins follow it, sometimes
+    lower. The check measures #0: against the map's own former layout it now sees the move."""
+    _, _, chosen = _merged_map(tables, tmp_path / "s")
+    chart = read_chart(chosen)
+    own = chart.best()
+    rng = np.random.default_rng(2)
+    moved = own.layout + rng.normal(scale=0.3, size=own.layout.shape)
+    drawn = dataclasses.replace(own, layout=moved, stress=own.stress_value + 100.0)  # hand-moved
+    adopted = dataclasses.replace(chart, projections=[drawn, own])  # #0 drawn, own basin lower
+    assert adopted.best() is own
+    check = reference_check(adopted, chart, starts=2, seed=1, numerics=NUMERICS)
+    assert check["shipped"]["rmsd"] > 0.05  # best() would have compared the reference with itself
+    plain = reference_check(chart, chart, starts=2, seed=1, numerics=NUMERICS)
+    assert check["basin"]["map_stress"] > plain["basin"]["map_stress"]  # #0's stress, not own's
