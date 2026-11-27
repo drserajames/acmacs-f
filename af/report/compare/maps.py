@@ -10,7 +10,9 @@ says which one it is:
 - geometry: per-point displacement after a Procrustes fit (rotation, reflection and
   translation, no scaling, because map units are log2 fold). The rotation and reflection are
   reported separately, since a reader sees a turned map as different. Orientation comes from
-  the bulk (points moved more than 1 unit left out; see :func:`bulk_orientation`);
+  the bulk (points moved more than 1 unit left out; see :func:`bulk_orientation`). The
+  **largest single move is reported with the point it belongs to** (:func:`_worst_point`),
+  because one point far out passes every other check, a mean included;
 - relationships: the change in clade-to-clade centroid distances. This catches a whole clade
   moving, which a point percentile misses when the clade is small;
 - column bases: per **serum**, the base each side optimised with
@@ -279,6 +281,42 @@ def _pair_none_class(rk: list[tuple[str, Point]], nk: list[tuple[str, Point]]) -
         rk[ri[0]], nk[ni[0]] = (shared, r), (shared, n)
         paired += 1
     return paired
+
+
+def _worst_point(
+    pairs: list[tuple[str, Point, Point]], distances: Sequence[float], n_antigens: int
+) -> dict[str, Any]:
+    """The point that moved furthest, with its identity, so the move can be chased.
+
+    Why the identity and not just the number: one point a long way out passes every gated check
+    there is. A single antigen 4.0 units from its reference position among ~2,200 points moves
+    ``frac moved > 1`` by 1/2,200 = 0.0005 (limits are set near 0.02), leaves p95 untouched
+    altogether, and shifts a clade centroid by about a tenth of a unit against a limit of 1. Nor
+    would a mean catch it: that point adds 4.0/2,200 = 0.002 u to a mean displacement, taking a
+    mean of 0.017 u to 0.019 u, which is inside the spread between two rebuilds of one map. The
+    max is the only statistic that sees it, and a max without a name cannot be looked into.
+
+    ``kind`` says antigen or serum because the two sides' pairs are concatenated, antigens first.
+    The label is the reference's own spelling of the point, as the one-sided listings use.
+    """
+    worst = max(range(len(distances)), key=lambda i: distances[i])
+    return {
+        "key": _label(pairs[worst][1]),
+        "distance": distances[worst],
+        "kind": "antigen" if worst < n_antigens else "serum",
+    }
+
+
+def max_point_text(p: dict[str, Any]) -> str:
+    """The largest single move and whose it is, for a reader; "" when there is nothing to chase
+    (no fit, or af drawing the reference's own layout, where every displacement is ~0)."""
+    point = p.get("max_point")
+    if not point or p.get("identical_layout"):
+        return ""
+    return (
+        f"largest single move {point['distance']:.3f} u, {point['kind']} {point['key']} "
+        f"(reported, not gated: no limit is set)"
+    )
 
 
 @dataclass(frozen=True)
@@ -727,6 +765,8 @@ def compare(ref: dict[str, Any], new: dict[str, Any], how: str = "name") -> dict
                             "window_antigens": _window_orientation(ag_pairs)},  # fmt: skip
             "rotation_deg_all_points": fit.rotation_deg,
             "median": _percentile(d, 50), "p95": _percentile(d, 95), "max": max(d),
+            # The largest single move WITH the point it belongs to (:func:`_worst_point`).
+            "max_point": _worst_point(pairs, d, n_ag),
             "frac_gt_1": sum(x > 1 for x in d) / len(d),
             "frac_gt_2": sum(x > 2 for x in d) / len(d),
             "moved_gt_2": [

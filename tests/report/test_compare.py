@@ -1316,3 +1316,69 @@ def test_an_identical_layout_still_gates_the_column_bases() -> None:
     assert slot_status(list(checks.values())) == "FAIL"
     text = maps.column_base_text(res["column_bases"])
     assert "bases from: new projection forced / ref table" in text
+
+
+def test_the_largest_single_move_is_reported_with_the_point_it_belongs_to() -> None:
+    """Q389 (a), Sarah, 28 Nov 2026: reported for every round, never gated, and with the point's
+    identity, because a number alone cannot be chased."""
+    a = _cloud(40, 31)
+    moved = [*a]
+    moved[7] = (a[7][0] + 4.0, a[7][1])
+    ref_doc, new_doc = _map(a, ["X"] * 40), _map(moved, ["X"] * 40)
+    # the moved point's own invented name, read from the document, never spelled out here
+    expected = f"{ref_doc['map']['antigens'][7]['name']}|cell"
+    res = maps.compare(ref_doc, new_doc)
+    worst = res["procrustes"]["max_point"]
+    assert worst["key"] == expected and worst["kind"] == "antigen"
+    # a shade under 4: the fit's translation absorbs 4/40 of a move made by one point of 40
+    assert worst["distance"] == res["procrustes"]["max"] > 3.7
+    check = next(c for c in map_checks(res, MapLimits()) if
+                 c["check"] == "max displacement (not gated)")  # fmt: skip
+    assert check["value"] == res["procrustes"]["max"]
+    assert check["limit"] is None and check["ok"] is None  # no limit invented
+    text = maps.max_point_text(res["procrustes"])
+    assert text.startswith("largest single move ") and f"antigen {expected}" in text
+    assert "not gated" in text
+
+
+def test_one_point_far_out_passes_every_gated_check_which_is_why_the_max_is_reported() -> None:
+    """The Feb h3-hint case in miniature: a single antigen 4 u out, with limits in force. Every
+    gated check passes; only the max and its note show it."""
+    a = _cloud(300, 32)
+    moved = [*a]
+    moved[11] = (a[11][0] + 4.0, a[11][1])
+    ref_doc = _map(a, ["X"] * 300)
+    res = maps.compare(ref_doc, _map(moved, ["X"] * 300))
+    limits = MapLimits(
+        antigens_jaccard_min=0.99, clade_ari_min=0.9, p95_displacement_max=0.5,
+        frac_moved_gt_1_max=0.02, centroid_diff_max=1.0, rotation_deg_max=5.0,
+    )  # fmt: skip
+    checks = {c["check"]: c for c in map_checks(res, limits)}
+    assert slot_status(list(checks.values())) == "ok"  # nothing gated notices
+    assert checks["frac moved > 1"]["value"] <= 1 / 300 < 0.02
+    assert checks["p95 displacement"]["value"] < 0.5
+    assert checks["max displacement (not gated)"]["value"] > 3.8
+    # Nor would a mean: 4 u spread over 300 points is 0.013 u on a mean (the arithmetic for the
+    # real case, one point among ~2,200, is in _worst_point's docstring). The max, with the
+    # point's name, is the only thing here that shows it.
+    assert ref_doc["map"]["antigens"][11]["name"] in maps.max_point_text(res["procrustes"])
+
+
+def test_an_identical_layout_reports_no_worst_point_to_chase() -> None:
+    a = _cloud(20, 33)
+    res = maps.compare(_map(a, ["X"] * 20), _map(a, ["X"] * 20))
+    assert res["procrustes"]["identical_layout"]
+    assert maps.max_point_text(res["procrustes"]) == ""
+    check = next(c for c in map_checks(res, MapLimits()) if
+                 c["check"] == "max displacement (not gated)")  # fmt: skip
+    assert check["ok"] is None and check["not_tested"] == "identical layout on both sides"
+
+
+def test_the_worst_point_can_be_a_serum_and_says_so() -> None:
+    a = _cloud(20, 34)
+    sera_ref = [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0)]
+    sera_new = [_serum("SERUM/1", "S1", (0.0, 6.0), 7.0)]
+    res = maps.compare(_map_with_sera(a, sera_ref), _map_with_sera(a, sera_new))
+    worst = res["procrustes"]["max_point"]
+    assert worst["kind"] == "serum" and worst["key"] == "SERUM/1|S1"
+    assert "serum SERUM/1|S1" in maps.max_point_text(res["procrustes"])
