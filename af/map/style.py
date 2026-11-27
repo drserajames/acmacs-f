@@ -115,6 +115,10 @@ class PointIn:
     # several preparations of one virus with the same date (11-reports' point matching).
     passage: str | None = None
     hide: str | None = None  # a named hide rule that selected this point
+    # The serum's column base, in log2 units (sera only): the quantity every table distance to
+    # this serum is measured from, so two maps whose bases differ did not solve the same problem.
+    # It is the base the map was OPTIMISED with, forced overrides included (Chart.column_bases).
+    column_base: float | None = None
     # The marker shape, chosen when the scene is built (af side: af.map.vaccines.marker_for);
     # None draws the plain shape for the kind. The renderer draws what it is given.
     marker: Marker | None = None
@@ -143,6 +147,7 @@ class ScenePoint:
     marker: Marker = "circle"
     passage: str | None = None  # the full passage string (PointIn.passage)
     sequence: SequenceLink | None = None  # PointIn.sequence
+    column_base: float | None = None  # sera only (PointIn.column_base)
 
     @property
     def vaccine(self) -> str | None:
@@ -287,6 +292,7 @@ def style_points(
                 serum_id=p.serum_id,
                 passage=p.passage,
                 sequence=p.sequence,
+                column_base=p.column_base,
                 mark=vaccines.get(p.id),
                 marker=p.marker or PLAIN_MARKER[p.kind],
             )

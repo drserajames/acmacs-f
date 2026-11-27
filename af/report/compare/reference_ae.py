@@ -38,6 +38,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from af.chart.ace import read_chart
 from af.map.vaccines import passage_class as af_passage_class
 from af.report.i7 import I7_VERSION
 from af.util.artefacts import sha256_path
@@ -171,6 +172,22 @@ def map_i7(
     """The I7 document for one shipped map: ``chart_file`` rendered with named ``style``."""
     import ae_backend.chart_v3 as chart_v3  # the reference tool only; see module docstring
 
+    # The sera's column bases, read with af's own chart model rather than re-deriving ae's
+    # precedence here: a projection's forced bases win over the chart's, and the minimum column
+    # basis applies to the chart's and the computed ones (Chart.column_bases, which cites ae).
+    # Measured on the 18 shipped Sep 2026 charts: evaluating af's stress on ae's own layout with
+    # these bases reproduces ae's stored stress to 3.9e-14 relative, so they are ae's bases.
+    af_chart = read_chart(chart_file)
+    af_projection = af_chart.projections[projection]
+    column_bases = af_chart.column_bases(af_projection.minimum_column_basis, af_projection)
+    column_base_source = (
+        "projection forced"
+        if af_projection.forced_column_bases is not None
+        else "chart forced"
+        if af_chart.forced_column_bases is not None
+        else "table"
+    )
+
     chart = chart_v3.Chart(str(chart_file))
     styles = json.loads(chart.export())["c"].get("R", {})
     if style not in styles:
@@ -204,6 +221,7 @@ def map_i7(
         }  # fmt: skip
         if serum:
             rec["serum_id"] = entry.get("I")
+            rec["column_base"] = float(column_bases[i - n_antigens])
         return rec
 
     antigens = [point(i, a, False) for i, a in enumerate(c["a"])]
@@ -231,6 +249,10 @@ def map_i7(
             "style": style,
             "projection": projection,
             "stress": proj.get("s"),
+            "column_bases": {
+                "source": column_base_source,
+                "minimum_column_basis": af_projection.minimum_column_basis,
+            },
         },  # fmt: skip
         "map": {
             "chart": chart_label,

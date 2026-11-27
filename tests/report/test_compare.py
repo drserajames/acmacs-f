@@ -1170,3 +1170,149 @@ def test_an_identical_layout_still_compares_stress() -> None:
                if c["check"] == "p95 displacement")  # fmt: skip
     assert p95["ok"] is None and p95["not_tested"] == "identical layout on both sides"
     assert _stress_cell(res, 0.05)["ok"] is False
+
+
+def _serum(name: str, serum_id: str, xy: tuple[float, float], base: float | None) -> dict[str, Any]:
+    d: dict[str, Any] = {
+        "id": f"{name} {serum_id}", "name": name, "passage_class": None, "serum_id": serum_id,
+        "xy": list(xy), "shown": True, "in_viewport": True, "clade": None,
+        "colour": "transparent", "greyed": False,
+    }  # fmt: skip
+    if base is not None:
+        d["column_base"] = base
+    return d
+
+
+def _map_with_sera(
+    points: list[tuple[float, float]],
+    sera: list[dict[str, Any]],
+    *,
+    source: str = "table",
+    lab: str | None = None,
+) -> dict[str, Any]:
+    doc = _map(points, ["X"] * len(points))
+    doc["map"]["sera"] = sera
+    doc["provenance"] = {"column_bases": {"source": source, "minimum_column_basis": "none"}}
+    if lab:  # how the comparison learns the map's lab, to drop it from the serum ids
+        doc["provenance"]["inputs"] = {"chain": {"dataset": f"{lab}/group/merged"}}
+    return doc
+
+
+def _base_cell(res: dict[str, Any], limit: float | None = 0.0) -> dict[str, Any]:
+    checks = map_checks(res, MapLimits(serum_base_differences_max=limit))
+    return next(c for c in checks if c["check"] == "serum base differences")
+
+
+def test_a_matched_serum_whose_column_base_differs_is_gated_and_listed() -> None:
+    """00-v23's ruling, 27 Nov 2026: gate per serum. A base difference means the two sides did
+    not solve the same problem for that serum, and shows up otherwise only as displacement."""
+    a = _cloud(20, 21)
+    sera = [(f"SERUM/{i}", f"S{i}", (float(i), 0.0)) for i in range(4)]
+    ref = _map_with_sera(a, [_serum(n, i, p, 7.0) for n, i, p in sera])
+    # one serum's base two log2 higher on af's side: the "+2 base fakes a result" trap
+    new = _map_with_sera(a, [_serum(n, i, p, 9.0 if n.endswith("2") else 7.0) for n, i, p in sera])
+    cb = maps.compare(ref, new)["column_bases"]
+    assert cb["sera"] == 4 and cb["compared"] == 4 and cb["agree"] == 3 and cb["differ"] == 1
+    assert cb["unknown"] == 0 and cb["max_abs_diff"] == 2.0
+    assert cb["differing"] == [{"serum": "SERUM/2|S2", "ref": 7.0, "new": 9.0, "diff": 2.0}]
+    res = maps.compare(ref, new)
+    assert _base_cell(res)["ok"] is False
+    assert _base_cell(res, None)["ok"] is None  # no limit: reported, not gated
+    assert "column bases differ on 1 of 4 matched sera: SERUM/2|S2 7 -> 9" in maps.column_base_text(
+        res["column_bases"]
+    )
+    # An approved [[expected]] row covers it, and goes stale by itself when it stops being true.
+    checks = map_checks(res, MapLimits(serum_base_differences_max=0.0))
+    apply_expected("map/x/all", checks, [Expected(
+        "map/x/all", "serum base differences", "the lab lowered one base by hand", "Sarah",
+        dt.date(2026, 11, 27))])  # fmt: skip
+    assert next(c for c in checks if c["check"] == "serum base differences")["ok"] == "expected"
+    assert slot_status(checks) == "ok (expected differences)"
+
+
+def test_bases_are_compared_after_matching_not_before_it() -> None:
+    """(a) of the ruling: af prefixes serum ids with the lab where the round does not, so the
+    matcher resolves `LABX S1` to `S1`. That is a matching difference, not a base difference."""
+    a = _cloud(20, 22)
+    ref = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0),
+                             _serum("SERUM/2", "S2", (1.0, 0.0), 7.0)])  # fmt: skip
+    new = _map_with_sera(
+        a,
+        [_serum("SERUM/1", "LABX S1", (0.0, 0.0), 7.0),
+         _serum("SERUM/2", "LABX S2", (1.0, 0.0), 8.0)],
+        lab="labx",
+    )  # fmt: skip
+    res = maps.compare(ref, new)
+    assert res["sera"]["common"] == 2 and res["sera"]["only_ref"] == 0
+    cb = res["column_bases"]
+    assert cb["compared"] == 2 and cb["differ"] == 1 and cb["agree"] == 1
+    # Listed under the reference's own spelling of the id, the side af is being compared to.
+    assert cb["differing"][0]["serum"] == "SERUM/2|S2"
+
+
+def test_a_serum_on_one_side_only_is_not_a_base_difference_and_is_still_counted() -> None:
+    """(c): unmatched sera are counted and listed as one-sided points; they have no base to
+    compare, so they must not swell or shrink the base counts."""
+    a = _cloud(20, 23)
+    ref = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0),
+                             _serum("SERUM/9", "S9", (2.0, 0.0), 7.0)])  # fmt: skip
+    new = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0)])
+    res = maps.compare(ref, new)
+    assert res["sera"]["only_ref"] == 1 and res["sera"]["only_ref_keys"] == ["SERUM/9|S9"]
+    cb = res["column_bases"]
+    assert cb["sera"] == 1 and cb["compared"] == 1 and cb["differ"] == 0 and cb["unknown"] == 0
+
+
+def test_a_matched_serum_with_no_recorded_base_is_unknown_not_agreement() -> None:
+    a = _cloud(20, 24)
+    ref = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0),
+                             _serum("SERUM/2", "S2", (1.0, 0.0), None)])  # fmt: skip
+    new = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0),
+                             _serum("SERUM/2", "S2", (1.0, 0.0), 7.0)])  # fmt: skip
+    res = maps.compare(ref, new)
+    cb = res["column_bases"]
+    assert cb["sera"] == 2 and cb["compared"] == 1 and cb["agree"] == 1 and cb["unknown"] == 1
+    assert cb["differ"] == 0 and _base_cell(res)["ok"] is True  # no DIFFERENCE was found
+    assert "1 matched sera record no base on one or both sides" in maps.column_base_text(cb)
+
+
+def test_displacement_is_reported_twice_with_the_differing_sera_left_out() -> None:
+    """(d): over all matched points, and over the points whose sera agree on base, so a base
+    difference can neither pass as agreement nor discredit the sera that do agree."""
+    a = _cloud(20, 25)
+    agreeing = [_serum(f"SERUM/{i}", f"S{i}", (float(i), 0.0), 7.0) for i in range(3)]
+    ref = _map_with_sera(a, [*agreeing, _serum("SERUM/9", "S9", (0.0, 0.0), 7.0)])
+    # the base-differing serum is also the one drawn a long way off
+    new = _map_with_sera(a, [*agreeing, _serum("SERUM/9", "S9", (0.0, 9.0), 9.0)])
+    res = maps.compare(ref, new)
+    full, agree = res["procrustes"], res["procrustes_bases_agree"]
+    assert agree["excluded_sera"] == 1 and not agree["same_as_full_fit"]
+    assert agree["points"] == full["points"] - 1
+    assert agree["max"] < full["max"]  # the moved serum is the one left out
+    reported = {c["check"]: c for c in map_checks(res, MapLimits())}
+    assert reported["p95 displ, bases agree (not gated)"]["value"] == agree["p95"]
+    # Nothing differing: the second fit IS the full fit, and says so rather than going missing.
+    same = maps.compare(ref, _map_with_sera(a, [*agreeing, _serum("SERUM/9", "S9", (0.0, 0.0),
+                                                                 7.0)]))  # fmt: skip
+    assert same["procrustes_bases_agree"]["same_as_full_fit"]
+    assert same["procrustes_bases_agree"]["points"] == same["procrustes"]["points"]
+    assert maps.column_base_text(same["column_bases"]) == ""
+
+
+def test_an_identical_layout_still_gates_the_column_bases() -> None:
+    """The case the gate exists for: af's layout IS the reference's, so every displacement check
+    reads n/t, and a base difference would otherwise pass as perfect agreement."""
+    a = _cloud(20, 26)
+    sera = [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0)]
+    ref = _map_with_sera(a, sera, source="table")
+    new = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 9.0)], source="projection forced")
+    res = maps.compare(ref, new)
+    checks = {c["check"]: c for c in map_checks(res, MapLimits(
+        p95_displacement_max=0.1, serum_base_differences_max=0.0))}  # fmt: skip
+    assert res["procrustes"]["identical_layout"]
+    assert checks["p95 displacement"]["ok"] is None
+    assert checks["p95 displ, bases agree (not gated)"]["ok"] is None
+    assert checks["serum base differences"]["ok"] is False
+    assert slot_status(list(checks.values())) == "FAIL"
+    text = maps.column_base_text(res["column_bases"])
+    assert "bases from: new projection forced / ref table" in text

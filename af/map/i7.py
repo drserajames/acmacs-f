@@ -100,6 +100,10 @@ def i7_document(
             d["hidden_reason"] = p.hidden_reason
         if p.kind == "serum":
             d["serum_id"] = p.serum_id
+            # The base this map was optimised with (af.map.style.ScenePoint.column_base): the
+            # comparison gates on it per serum, because a base difference means the two sides
+            # did not solve the same problem, and it shows up otherwise only as displacement.
+            d["column_base"] = p.column_base
         if p.id in labels:
             d["label"] = labels[p.id].text
             if labels[p.id].hand:
