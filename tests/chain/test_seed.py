@@ -418,18 +418,24 @@ def test_step0_refuses_a_seed_whose_stress_does_not_reproduce(seed_with_orientat
         run_chain(seeded_config(tmp_path, refs), tmp_path / "s", StubOptimiser())
 
 
-def test_a_first_map_chain_without_seed_chart_is_unchanged(seed_with_orientation):
+def test_a_first_map_chain_without_seed_chart_copies_the_seed_and_records_its_drawn_stress(
+    seed_with_orientation,
+):
     """No [seed_chart] table: step 0 copies the seed as it stands, as it did before -- which is
-    what the three settings are for. Without them the orientation is left behind and the stress
-    recorded is the lowest-stress projection's, not the drawn one's."""
+    what the three settings are for: without them the orientation is left behind. The stress
+    recorded is projection 0's, the one the chain continues, not the lowest-stress one's (which
+    it recorded until 27 Nov 2026), and the record says which it is."""
     tmp_path, refs, seed = seed_with_orientation
     cfg = ChainConfig(GROUP, refs, OPTS, seed=3, first_map=tmp_path / "seed.ace")
     results = run_chain(cfg, tmp_path / "s", StubOptimiser())
     chosen = read_chart(results[0].directory / CHOSEN)
     assert chosen.projections[0].layout.tobytes() == seed.projections[0].layout.tobytes()
     assert chosen.projections[0].transformation is not None
-    assert results[0].record["stress"] == {"seed": seed.projections[1].stress_value}
-    assert "seed_projection" not in results[0].record
+    assert results[0].record["stress"] == {"seed": seed.projections[0].stress_value}
+    assert seed.projections[1].stress_value < seed.projections[0].stress_value  # #0 not lowest
+    which = results[0].record["seed_projection"]
+    assert which["index"] == 0 and which["default"] is True
+    assert which["lowest_stress_index"] == 1 and which["is_lowest_stress"] is False
 
 
 def test_a_point_with_no_coordinates_is_left_out_and_counted():
@@ -473,3 +479,17 @@ def test_stress_check_refuses_a_stress_that_is_not_a_number():
             seed_stress_check(chart, chart.projections[0], 1e-6)
         with pytest.raises(SeedError, match="cannot compute the seed's stress"):
             seed_stress_check(chart, chart.projections[0], 1.0)
+
+
+def test_a_seed_without_seed_chart_whose_projection_0_stores_no_stress_is_refused(
+    seed_with_orientation,
+):
+    """Projection 0 is what the chain continues; with no stress stored and no [seed_chart] to
+    recompute one, step 0 refuses rather than record another projection's stress or none."""
+    tmp_path, refs, seed = seed_with_orientation
+    unstressed = dataclasses.replace(seed.projections[0], stress=None)
+    write_chart(dataclasses.replace(seed, projections=[unstressed, *seed.projections[1:]]),
+                tmp_path / "seed.ace")  # fmt: skip
+    cfg = ChainConfig(GROUP, refs, OPTS, seed=3, first_map=tmp_path / "seed.ace")
+    with pytest.raises(SeedError, match="projection 0 stores no stress"):
+        run_chain(cfg, tmp_path / "s", StubOptimiser())
