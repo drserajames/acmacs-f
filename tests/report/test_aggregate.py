@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from af.report.compare import aggregate
+from af.report.compare import aggregate, provenance, run
 from af.report.compare.aggregate import (
     ABSENT,
     EXCUSED,
@@ -16,7 +16,7 @@ from af.report.compare.aggregate import (
     Count,
     cell_state,
 )
-from af.report.compare.run import GEO_CHECKS, MAP_CHECKS, TREE_CHECKS
+from af.report.compare.run import MAP_CHECKS, STAT_CHECKS, TREE_CHECKS
 
 NAN = float("nan")
 
@@ -54,18 +54,38 @@ def _round(tmp_path: Path, label: str, rows: list[dict[str, Any]]) -> Path:
     limits = base / "limits.toml"
     limits.write_text('[adoption]\nstatus = "provisional"\n')
     (out / aggregate.COMPARISON_FILE).write_text(json.dumps(rows))
-    prov = aggregate.provenance(
+    prov = provenance.provenance(
         out / aggregate.COMPARISON_FILE, record_path, record, ref, limits, "provisional",
         "identity", {"version": "0", "commit": "b" * 40, "dirty": False, "release": None},
     )  # fmt: skip
-    aggregate.write_provenance(out, prov)
+    provenance.write_provenance(out, prov)
     return out
 
 
+def _run_check_lists() -> dict[str, tuple[str, ...]]:
+    """Every module-level ``*_CHECKS`` tuple of names in run.py, found, not listed: a seat that
+    adds a check list or a check fails this test on its own branch, not at the merge."""
+    return {
+        name: value
+        for name, value in vars(run).items()
+        if name.endswith("_CHECKS")
+        and isinstance(value, tuple)
+        and all(isinstance(v, str) for v in value)
+    }
+
+
 def test_every_run_check_has_a_unit_and_a_tier() -> None:
-    for name in (*MAP_CHECKS, *TREE_CHECKS, *GEO_CHECKS):
-        unit, tier = aggregate.CHECK_META[name]
+    lists = _run_check_lists()
+    assert {"MAP_CHECKS", "TREE_CHECKS", "GEO_CHECKS", "STAT_CHECKS"} <= set(lists)
+    missing = sorted({c for checks in lists.values() for c in checks} - set(aggregate.CHECK_META))
+    assert not missing, f"give these a unit and tier in aggregate.CHECK_META: {missing}"
+    for unit, tier in aggregate.CHECK_META.values():
         assert unit and tier in ("T1", "T2", "T3")
+
+
+def test_every_figure_kind_in_run_is_known_for_slots_without_checks() -> None:
+    kinds = {n.removesuffix("_CHECKS").lower() for n in _run_check_lists()} - {"displacement"}
+    assert kinds <= set(aggregate.KIND_CHECKS), kinds - set(aggregate.KIND_CHECKS)
 
 
 @pytest.mark.parametrize(
@@ -74,6 +94,7 @@ def test_every_run_check_has_a_unit_and_a_tier() -> None:
         (0.1, True, "pass"),
         (2.0, "expected", "expected"),
         (2.0, False, "failing"),
+        (NAN, False, "failing"),  # a gated check that could not be made fails (tree topology)
         (0.1, "stale", "failing"),  # a known difference that changed is a failure
         (0.1, None, "UNMEASURED"),  # no limit
         (NAN, True, "UNMEASURED"),  # no value is never a pass, whatever ok says
@@ -162,7 +183,7 @@ def test_a_missing_or_stale_sidecar_is_refused(tmp_path: Path) -> None:
     (out / aggregate.COMPARISON_FILE).write_text(json.dumps([]))  # rerun without a new sidecar
     with pytest.raises(AggregateError, match="stale or swapped sidecar"):
         aggregate.read_round("R", out)
-    (out / aggregate.PROVENANCE_FILE).unlink()
+    (out / provenance.PROVENANCE_FILE).unlink()
     with pytest.raises(AggregateError, match="missing"):
         aggregate.read_round("R", out)
 
@@ -180,3 +201,25 @@ def test_main_writes_both_files_and_returns_2_on_refusal(tmp_path: Path) -> None
     assert json.loads((dest / "CROSS-ROUND.json").read_text())["rounds"][0]["label"] == "R"
     assert (dest / "CROSS-ROUND.md").read_text().startswith("# Cross-round comparison")
     assert aggregate.main(["--round", f"R={out}", "--round", f"R={out}", "--out", str(dest)]) == 2
+
+
+def test_stat_rows_and_any_kind_checks_list_are_read(tmp_path: Path) -> None:
+    stat = {"slot": "stat/zeta", "status": "ok",
+            "stat_checks": [_check(n, 0.01, True) for n in STAT_CHECKS]}  # fmt: skip
+    view = aggregate.aggregate([aggregate.read_round("R", _round(tmp_path, "a", [stat]))])
+    assert {c["check"] for c in view["cells"]} == set(STAT_CHECKS)
+    later = {"slot": "table/eta", "status": "ok", "table_checks": [_check("cells blue", 1.0, True)]}
+    with pytest.raises(AggregateError, match="unknown check 'cells blue'"):
+        aggregate.aggregate([aggregate.read_round("R", _round(tmp_path, "b", [later]))])
+
+
+def test_an_untested_topology_gate_stays_a_failure(tmp_path: Path) -> None:
+    checks = [_check(n, 0.9, True) for n in TREE_CHECKS]
+    gate = next(c for c in checks if c["check"] == "large split transfer min")
+    gate.update(value=NAN, ok=False, not_tested="trees not found")
+    row = {"slot": "tree/theta", "status": "FAIL", "tree_checks": checks}
+    view = aggregate.aggregate([aggregate.read_round("R", _round(tmp_path, "r", [row]))])
+    cell = next(c for c in view["cells"] if c["check"] == "large split transfer min")["rounds"]["R"]
+    assert (
+        cell["state"] == "failing" and cell["value"] is None and cell["note"] == "trees not found"
+    )

@@ -24,7 +24,6 @@ or swapped sidecar is refused rather than misattributed.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import sys
@@ -32,16 +31,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from af.report.compare.run import GEO_CHECKS, MAP_CHECKS, TREE_CHECKS
+from af.report.compare.provenance import PROVENANCE_FILE, PROVENANCE_FORMAT, sha256_file
+from af.report.compare.run import GEO_CHECKS, MAP_CHECKS, STAT_CHECKS, TREE_CHECKS
 
-PROVENANCE_FILE = "COMPARISON.provenance.json"
 COMPARISON_FILE = "COMPARISON.json"
-PROVENANCE_FORMAT = 1
 OUT_FORMAT = 1
 
 STATES = ("pass", "expected", "failing", "UNMEASURED")
 ABSENT = "absent"  # the slot is not in this round's report at all: not a measurement
-CHECK_LISTS = ("checks", "tree_checks", "geo_checks")
 EXCUSED = "excused points"
 
 # FIDELITY-PLAN §1: T1 = numerically identical within a calibrated floor; T2 = equivalent on an
@@ -56,6 +53,7 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "sera jaccard": ("Jaccard index over sera", "T2"),
     "clade ARI": ("adjusted Rand index over antigens", "T2"),
     "p95 displacement": (ANTIGENIC, "T2"),
+    "max displacement (not gated)": (ANTIGENIC, "T2"),
     "frac moved > 1": ("fraction of common points", "T2"),
     "clade centroid max diff": (ANTIGENIC, "T2"),
     "rotation deg": ("degrees", "T2"),
@@ -73,6 +71,8 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "section min jaccard": ("Jaccard index over leaves, worst section", "T2"),
     "time series same": (FLAG, "T2"),
     "sections resolved": (FLAG, "T2"),
+    "large split transfer min": ("transfer support, worst large split", "T2"),
+    "large split exact recovery (not gated)": ("fraction of large splits recovered exactly", "T2"),
     "depth scale (not gated)": ("ratio of tree depths, new / reference", "T1"),
     "depth p95 abs diff (not gated)": ("tree depth units", "T1"),
     "depth p95 abs diff scaled (not gated)": ("reference tree depth units", "T1"),
@@ -80,15 +80,19 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "dots by location, frac diff": ("fraction of dots", "T2"),
     "dots by clade, frac diff": ("fraction of dots", "T2"),
     "same month": (FLAG, "T2"),
+    # stat
+    "same window": (FLAG, "T2"),
+    "antigens by lab and month, frac diff": ("fraction of antigens, by lab and month", "T2"),
+    "antigens by month, frac diff": ("fraction of antigens, by month", "T2"),
+    "antigens window total, rel diff": ("relative difference in antigens", "T2"),
+    "antigens by region, frac diff": ("fraction of antigens, by region", "T2"),
+    "sera (legacy rule), frac diff": ("fraction of sera", "T2"),
     # not a check in run.py: a slot's [[excused]] points, so a stale excuse (which fails the figure
     # with every check passing) shows in the cross-round view (Sep report B: bvic-vidrl, 27 Nov)
     EXCUSED: ("excused points no longer one-sided (stale)", "T3"),
 }
-KIND_CHECKS = {"map": MAP_CHECKS, "tree": TREE_CHECKS, "geo": GEO_CHECKS}
-
-_missing = sorted({*MAP_CHECKS, *TREE_CHECKS, *GEO_CHECKS} - set(CHECK_META))
-if _missing:  # a new check in run.py must be given its unit and tier here before anything runs
-    raise RuntimeError(f"aggregate.CHECK_META lacks {_missing}")
+# For a slot with no checks at all (no reference, placeholder): which checks it would have had.
+KIND_CHECKS = {"map": MAP_CHECKS, "tree": TREE_CHECKS, "geo": GEO_CHECKS, "stat": STAT_CHECKS}
 
 
 class AggregateError(ValueError):
@@ -117,95 +121,22 @@ FIGURES = "figures"
 CHECK_RESULTS = "check results"
 
 
-def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def sha256_tree(root: Path) -> str:
-    """One hash for every file under ``root``: relative path and content, in parsed path order.
-
-    A reference snapshot is a directory, so hashing it file by file pins exactly what was compared
-    against, whether or not it carries its own SHA256SUMS.
-    """
-    files = sorted(
-        (p for p in root.rglob("*") if p.is_file()), key=lambda p: p.relative_to(root).parts
-    )
-    if not files:
-        raise AggregateError(f"{root}: no files to hash")
-    digest = hashlib.sha256()
-    for p in files:
-        digest.update("/".join(p.relative_to(root).parts).encode() + b"\0")
-        digest.update(sha256_file(p).encode() + b"\n")
-    return digest.hexdigest()
-
-
-def provenance(
-    comparison: Path,
-    record_path: Path,
-    record: dict[str, Any],
-    reference: Path,
-    limits_path: Path,
-    adoption_status: str,
-    match: str,
-    compared_by: dict[str, Any],
-) -> dict[str, Any]:
-    """What a round's number came from: reference, build, limits and the comparing af.
-
-    ``SHA256SUMS`` beside or above the reference (the freeze's own manifest) is recorded too, so the
-    snapshot can be traced to the freeze that made it.
-    """
-    sums = next(
-        (d / "SHA256SUMS" for d in (reference, reference.parent) if (d / "SHA256SUMS").is_file()),
-        None,
-    )
-    return {
-        "format": PROVENANCE_FORMAT,
-        "comparison_sha256": sha256_file(comparison),
-        "reference": {
-            "path": str(reference),
-            "tree_sha256": sha256_tree(reference),
-            "sha256sums": str(sums) if sums else None,
-            "sha256sums_sha256": sha256_file(sums) if sums else None,
-        },
-        "build": {
-            "record": str(record_path),
-            "sha256": sha256_file(record_path),
-            "report": record.get("report"),
-            "built": record.get("built"),
-            "af_commit": (record.get("af") or {}).get("commit"),
-            "af_dirty": (record.get("af") or {}).get("dirty"),
-            "af_release": ((record.get("af") or {}).get("release") or {}).get("commit"),
-        },
-        "limits": {
-            "path": str(limits_path),
-            "sha256": sha256_file(limits_path),
-            "adoption_status": adoption_status,
-        },
-        "match": match,
-        "compared_by": {k: compared_by.get(k) for k in ("version", "commit", "dirty", "release")},
-    }
-
-
-def write_provenance(out: Path, prov: dict[str, Any]) -> Path:
-    path = out / PROVENANCE_FILE
-    path.write_text(json.dumps(prov, indent=1) + "\n")
-    return path
-
-
 def cell_state(check: dict[str, Any]) -> str:
-    """One check result as one of :data:`STATES`."""
+    """One check result as one of :data:`STATES`.
+
+    A failure needs no value: run.py fails a gated check it could not make (a tree topology whose
+    trees cannot be found), and that must stay a failure. Only a pass needs a value.
+    """
     ok, value = check.get("ok"), check.get("value")
-    if value is None or (isinstance(value, float) and math.isnan(value)):
-        return "UNMEASURED"  # no value is never a pass, whatever ``ok`` says
-    if ok is True:
-        return "pass"
-    if ok == "expected":
-        return "expected"
     if ok is False or ok == "stale":
         return "failing"
-    if ok is None:
-        return "UNMEASURED"
-    raise AggregateError(f"check {check.get('check')!r}: unknown ok value {ok!r}")
+    if ok == "expected":
+        return "expected"
+    if ok not in (True, None):
+        raise AggregateError(f"check {check.get('check')!r}: unknown ok value {ok!r}")
+    if ok is None or value is None or (isinstance(value, float) and math.isnan(value)):
+        return "UNMEASURED"  # no value is never a pass, whatever ``ok`` says
+    return "pass"
 
 
 def slot_kind(slot: str) -> str:
@@ -247,6 +178,18 @@ def read_round(label: str, directory: Path) -> Round:
     return Round(label, directory, prov, rows)
 
 
+def row_checks(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every check of a row, from ``checks`` and every ``<kind>_checks`` list, so a new kind of
+    figure in run.py is read without a change here; its check names still need
+    :data:`CHECK_META`."""
+    return [
+        c
+        for key, value in row.items()
+        if (key == "checks" or key.endswith("_checks")) and isinstance(value, list)
+        for c in value
+    ]
+
+
 def round_cells(rnd: Round) -> dict[tuple[str, str], dict[str, Any]]:
     """Every (slot, check) of one round, as a cell; a slot with no checks gets UNMEASURED cells
     for every check of its kind, so its absence of numbers shows rather than vanishes."""
@@ -257,7 +200,7 @@ def round_cells(rnd: Round) -> dict[tuple[str, str], dict[str, Any]]:
         if slot in seen:
             raise AggregateError(f"round {rnd.label}: slot {slot!r} twice in COMPARISON.json")
         seen.add(slot)
-        checks = [c for key in CHECK_LISTS for c in row.get(key, [])]
+        checks = row_checks(row)
         if not checks:
             for name in KIND_CHECKS[slot_kind(slot)]:
                 cells[(slot, name)] = {
@@ -268,7 +211,6 @@ def round_cells(rnd: Round) -> dict[tuple[str, str], dict[str, Any]]:
                     "note": row["status"],
                 }
             continue
-        slot_kind(slot)
         for check in checks:
             name = check["check"]
             if name not in CHECK_META:
