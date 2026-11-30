@@ -100,17 +100,24 @@ def match_rows(
 KeysFn = Callable[[Any], list[tuple]]
 
 
+def lab_tokens(lab: str) -> set[str]:
+    """The lab names a chart's lab field holds, upper-cased: a merged chart may join the
+    spellings of its tables with ``+`` (``LAB+Lab``)."""
+    return {x.strip().upper() for x in lab.split("+") if x.strip()}
+
+
 def _without_lab(annotations: Sequence[str], lab: str) -> tuple[str, ...]:
     """Annotations less one that is the map's own lab name (af marks a lab's sera with it, ae
     does not); every other annotation kept raw, so bracket and spelling faults still separate."""
-    return tuple(x for x in annotations if not lab or x.upper() != lab.upper())
+    labs = lab_tokens(lab)
+    return tuple(x for x in annotations if x.upper() not in labs)
 
 
 def _id_without_lab(serum_id: str, lab: str) -> str:
     """A serum id less a leading token that is the map's lab (``NIID CELL NO.4`` -> ``CELL NO.4``),
     as :func:`af.report.compare.maps.drop_lab_token` does for figures."""
     head, _, rest = serum_id.partition(" ")
-    return rest if lab and rest and head.upper() == lab.upper() else serum_id
+    return rest if rest and head.upper() in lab_tokens(lab) else serum_id
 
 
 def _base(p: Antigen | Serum, lab: str) -> tuple:
@@ -366,6 +373,19 @@ def compare_layers(
                 trace[(ia[i2], isr[j2])].add(f"{k[0]}: new_only")
         layers[k[0] if k[1] == 0 else f"{k[0]}#{k[1]}"] = {x: c[x] for x in sorted(c)}
         total.update(c)
+    # a layer one side has and the other lacks: each of its readings in matched rows is a
+    # reading the other side does not have
+    one_side: Counter[str] = Counter()
+    for k in set(r_at) - set(n_at):
+        for i, j in rl[r_at[k]]:
+            if i in agm and j in srm:
+                one_side["ref"] += 1
+                trace[(i, j)].add(f"{k[0]}: ref-only layer")
+    for k in set(n_at) - set(r_at):
+        for i2, j2 in nl[n_at[k]]:
+            if i2 in ia and j2 in isr:
+                one_side["new"] += 1
+                trace[(ia[i2], isr[j2])].add(f"{k[0]}: new-only layer")
     traced: Counter[str] = Counter()
     rt, nt = ref.titres.table, new.titres.table
     for i, i2 in ag["pairs"]:
@@ -379,6 +399,8 @@ def compare_layers(
         "paired_layers": len(set(r_at) & set(n_at)),
         "ref_only_layers": sorted(k[0] for k in set(r_at) - set(n_at)),
         "new_only_layers": sorted(k[0] for k in set(n_at) - set(r_at)),
+        # readings in matched rows from the layers on one side only
+        "one_side_layer_readings": {"ref": one_side["ref"], "new": one_side["new"]},
         "total": {x: total[x] for x in sorted(total)},
         # layers where a reading of matched rows differs or is on one side only; readings in
         # unmatched rows are a membership difference, counted in every layer's own entry

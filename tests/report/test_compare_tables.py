@@ -236,3 +236,22 @@ def test_layers_same_readings_merged_differently():
     res = compare_layers(ref, new, ["d1", "d2"], ["d1", "d2"])
     assert res["differing_layers"] == {}
     assert res["merged_cells_traced"] == {"numeric: same readings": 1}
+
+
+def test_layer_on_one_side_only_is_traced():
+    a, s = [ag(1)], [sr(1)]
+    ref = layered(a, s, [{(0, 0): "40"}])
+    new = layered(a, s, [{(0, 0): "40"}, {(0, 0): "160"}])
+    new.titres.table[0][0] = Titre.parse("80")
+    res = compare_layers(ref, new, ["d1"], ["d1", "d2"])
+    assert res["new_only_layers"] == ["d2"]
+    assert res["one_side_layer_readings"] == {"ref": 0, "new": 1}
+    assert res["merged_cells_traced"] == {"numeric: readings differ": 1}
+
+
+def test_merged_lab_field_with_two_spellings():
+    """A merged chart's lab field may read 'LAB+Lab': either spelling is the lab token."""
+    ref = chart([ag(1)], [Serum(f"{TOWN}/1/2020", "F1/20")], [["40"]])
+    ref.info["l"] = "LAB+Lab"
+    new = chart([ag(1)], [Serum(f"{TOWN}/1/2020", "LAB F1/20", annotations=("LAB",))], [["40"]])
+    assert compare(ref, new)["sera"]["matched_by"] == {"serum_id": 1}
