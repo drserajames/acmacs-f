@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol, TypeVar
 
 from af.map.new_antigens import NewAntigenTier
 from af.map.pins import PinnedChart
@@ -516,10 +518,11 @@ class MapsConfig:
         return m.colouring or self.colouring.source
 
     def frame_size(self, subtype: str, assay: str) -> float:
-        """Most specific frame rule wins: subtype+assay, then subtype alone."""
-        for f in self.frames:
-            if f.subtype == subtype and f.assay == assay:
-                return f.size
+        """Most specific frame rule wins: subtype+assay (a merged assay through its parts, see
+        :func:`by_assay`), then subtype alone."""
+        rule = by_assay(self.frames, subtype, assay, lambda f: f.size, "frame size")
+        if rule is not None:
+            return rule.size
         for f in self.frames:
             if f.subtype == subtype and f.assay is None:
                 return f.size
@@ -527,13 +530,50 @@ class MapsConfig:
 
     def legend(self, subtype: str, assay: str) -> LegendConfig | None:
         """Most specific legend rule wins, as for frames; None keeps the default legend."""
-        for g in self.legends:
-            if g.subtype == subtype and g.assay == assay:
-                return g
+        rule = by_assay(self.legends, subtype, assay, lambda g: g, "legend")
+        if rule is not None:
+            return rule
         for g in self.legends:
             if g.subtype == subtype and g.assay is None:
                 return g
         return None
+
+
+class _AssayRule(Protocol):
+    @property
+    def subtype(self) -> str: ...
+
+    @property
+    def assay(self) -> str | None: ...
+
+
+R = TypeVar("R", bound=_AssayRule)
+
+
+def by_assay(
+    rules: Sequence[R], subtype: str, assay: str, value: Callable[[R], object], what: str
+) -> R | None:
+    """The rule for ``subtype`` and exactly ``assay``, else for a merged assay's parts.
+
+    A merged chart's assay field may join its source tables' spellings with '+'
+    ("FOCUS REDUCTION+FRA"), as its lab field does: each part is one spelling of the chart's
+    assay. A rule naming the whole field wins; otherwise the parts' rules are used if they agree,
+    and parts that resolve to different values are an error, since nothing says which part the
+    chart is (design rule 1). None when no rule names the assay or any of its parts.
+    """
+    for r in rules:
+        if r.subtype == subtype and r.assay == assay:
+            return r
+    parts = [p for p in assay.split("+") if p] if "+" in assay else []
+    matched = [r for p in parts for r in rules if r.subtype == subtype and r.assay == p]
+    if not matched:
+        return None
+    if len({repr(value(r)) for r in matched}) > 1:
+        raise ValueError(
+            f"{what}: subtype {subtype!r} merged assay {assay!r}: its parts have different rules "
+            f"({', '.join(sorted({str(r.assay) for r in matched}))}); configure the whole field"
+        )
+    return matched[0]
 
 
 @dataclass
