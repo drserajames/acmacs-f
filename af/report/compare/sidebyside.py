@@ -35,7 +35,14 @@ from typing import Any
 
 from af.report.build import af_source, tex_escape
 from af.report.compare import arrows, pixels
-from af.report.compare.pages import GAP, Document, page_sizes, side_by_side, text_block
+from af.report.compare.pages import (
+    GAP,
+    Document,
+    page_sizes,
+    side_by_side,
+    tex_text,
+    text_block,
+)
 from af.util.artefacts import sha256_path
 
 SBS = "sbs"
@@ -332,12 +339,10 @@ def numbers_page(slot: str, rows: list[dict[str, Any]], sides: tuple[str, str]) 
         lines.append(rf"{PIXELS_ARE_NOT_POSITIONS}.")
     vaccines = row["vaccines"]
     lines.append(r"\medskip\textbf{Vaccines} (units moved): " + (
-        "; ".join(rf"{tex_escape(v['label'])} {v['distance']:.2f}" for v in vaccines)
+        "; ".join(rf"{tex_text(v['label'])} {v['distance']:.2f}" for v in vaccines)
         if vaccines else "none matched in both maps"))  # fmt: skip
     lines.append(rf"\medskip\textbf{{Largest {len(row['largest'])} moves}} (units):")
-    lines += [
-        rf"{tex_escape(m['label'])} ({m['kind']}) {m['distance']:.2f}" for m in row["largest"]
-    ]
+    lines += [rf"{tex_text(m['label'])} ({m['kind']}) {m['distance']:.2f}" for m in row["largest"]]
     return text_block(760.0, lines, r"\normalsize")
 
 
