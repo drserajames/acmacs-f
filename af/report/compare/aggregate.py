@@ -55,7 +55,7 @@ CHECK_META: dict[str, tuple[str, str]] = {
     # added with the check itself (08, Q391); same quantity and tier as the other displacements
     "median displacement (not gated)": (ANTIGENIC, "T2"),
     "p95 displacement": (ANTIGENIC, "T2"),
-    "max displacement (not gated)": (ANTIGENIC, "T2"),
+    "max displacement": (ANTIGENIC, "T2"),
     "frac moved > 1": ("fraction of common points", "T2"),
     "clade centroid max diff": (ANTIGENIC, "T2"),
     "rotation deg": ("degrees", "T2"),
@@ -75,7 +75,12 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "sections resolved": (FLAG, "T2"),
     "large split transfer min": ("transfer support, worst large split", "T2"),
     "large split exact recovery (not gated)": ("fraction of large splits recovered exactly", "T2"),
-    "depth scale (not gated)": ("ratio of tree depths, new / reference", "T1"),
+    # reference / new, NOT new / reference: the factor that maps the new depths onto the
+    # reference's, which is the direction compare_depths fits and subtracts. The label said the
+    # other way round until 30 Nov 2026, and Feb's B/Vic 0.449 was read as af's depths being half
+    # the shipped tree's when they are 1/0.449 = 2.2x it (05; the sign of the per-leaf difference
+    # is the independent check). Below 1 means af is DEEPER.
+    "depth scale (not gated)": ("ratio of tree depths, reference / new", "T1"),
     "depth p95 abs diff (not gated)": ("tree depth units", "T1"),
     "depth p95 abs diff scaled (not gated)": ("reference tree depth units", "T1"),
     # geo
@@ -101,6 +106,20 @@ CHECK_META: dict[str, tuple[str, str]] = {
     # with every check passing) shows in the cross-round view (Sep report B: bvic-vidrl, 27 Nov)
     EXCUSED: ("excused points no longer one-sided (stale)", "T3"),
 }
+# A check's name is stored in every COMPARISON.json, so renaming a check leaves the records
+# written before the rename naming something this module no longer knows. They are read under the
+# new name, NOT given a second CHECK_META entry: cells are keyed (slot, check), so two names for
+# one quantity would put two half-empty rows in the cross-round table and read as two different
+# measurements. "max displacement" was "max displacement (not gated)" until a round could gate it
+# (Q398 a, 30 Nov 2026). Add a line here, never a rename in place, when a check is renamed.
+LEGACY_CHECK_NAMES = {"max displacement (not gated)": "max displacement"}
+
+
+def check_name(stored: str) -> str:
+    """The current name of a check as a record stores it; see :data:`LEGACY_CHECK_NAMES`."""
+    return LEGACY_CHECK_NAMES.get(stored, stored)
+
+
 # For a slot with no checks at all (no reference, placeholder): which checks it would have had.
 KIND_CHECKS = {
     "map": MAP_CHECKS, "tree": TREE_CHECKS, "geo": GEO_CHECKS, "stat": STAT_CHECKS,
@@ -265,7 +284,7 @@ def round_cells(rnd: Round) -> dict[tuple[str, str], dict[str, Any]]:
                 }
             continue
         for check in checks:
-            name = check["check"]
+            name = check_name(check["check"])
             if name not in CHECK_META:
                 raise AggregateError(
                     f"round {rnd.name}, {slot}: unknown check {name!r} "

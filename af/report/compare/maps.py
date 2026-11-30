@@ -310,15 +310,22 @@ def _worst_point(
     }
 
 
-def max_point_text(p: dict[str, Any]) -> str:
-    """The largest single move and whose it is, for a reader; "" when there is nothing to chase
-    (no fit, or af drawing the reference's own layout, where every displacement is ~0)."""
+def max_point_text(p: dict[str, Any], check: dict[str, Any] | None = None) -> str:
+    """The largest single move and whose it is, for a reader; "" when there is nothing to chase.
+
+    ``check`` is the slot's own "max displacement" check, so the note states the limit the check
+    actually used rather than a second copy of the round's value, and so a FAILING max always names
+    its point. On an identical layout (every point inside maps.IDENTICAL_MAX) there is nothing to
+    chase and the note is left out -- unless the check failed anyway, which a round gating below
+    the floor can do, and then the point is named because that is the whole purpose of the check."""
     point = p.get("max_point")
-    if not point or p.get("identical_layout"):
+    limit = (check or {}).get("limit")
+    failed = (check or {}).get("ok") is False
+    if not point or (p.get("identical_layout") and not failed):
         return ""
+    tested = "reported, not gated: no limit is set" if limit is None else f"limit {limit:g} u"
     return (
-        f"largest single move {point['distance']:.3f} u, {point['kind']} {point['key']} "
-        f"(reported, not gated: no limit is set)"
+        f"largest single move {point['distance']:.3f} u, {point['kind']} {point['key']} ({tested})"
     )
 
 

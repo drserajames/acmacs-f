@@ -86,11 +86,16 @@ def _context(row: dict[str, Any], check: str) -> str:
         if rules := maps.serum_rules_text(g):
             text += f"; serum ids matched {rules}"
         return text
-    if check in ("p95 displacement", "frac moved > 1", "rotation deg"):
+    # "max displacement" is in this group because it is gated wherever a round sets a limit
+    # (Q398 a), and a gated check that fails needs its evidence drafted like any other. The max
+    # and the point it belongs to are named, because a failing max is one point, not a trend.
+    if check in ("p95 displacement", "max displacement", "frac moved > 1", "rotation deg"):
         p = d.get("procrustes", {})
         if p:
             turn = maps.orientation_text(p) or f"rotation {_fmt(p['rotation_deg'])} deg"
-            return (f"p95 {_fmt(p['p95'])} u, {_fmt(100 * p['frac_gt_1'])}% > 1 u, "
+            mx = next((c for c in _checks(row) if c["check"] == "max displacement"), None)
+            worst = maps.max_point_text(p, mx) or f"max {_fmt(p['max'])} u"
+            return (f"p95 {_fmt(p['p95'])} u, {worst}, {_fmt(100 * p['frac_gt_1'])}% > 1 u, "
                     f"{turn}, RMSD {_fmt(p['rmsd'])}")  # fmt: skip
     if check == "clade ARI":
         c = d.get("antigens", {}).get("clade", {})
