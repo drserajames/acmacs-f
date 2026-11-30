@@ -533,7 +533,7 @@ def compare_report(
                          "flags": list(new["map"].get("flags", [])),
                          "warnings": figure_warnings(new)})  # fmt: skip
             if tables:
-                rows.append(table_row(slot, new, ref, store, limits.expected))
+                rows.append(table_row(slot, new, ref, store, limits.expected, reference))
                 failed += rows[-1]["status"] == "FAIL"
         elif new["kind"] == "geo":
             res = geo_month(json.loads(ref_path.read_text()), new)
@@ -563,16 +563,19 @@ def compare_report(
 
 def table_row(
     slot: str, new: dict[str, Any], ref: dict[str, Any], store: Store | None,
-    expected: list[Expected],
+    expected: list[Expected], reference: Path,
 ) -> dict[str, Any]:  # fmt: skip
     """A map figure's titre-table row; no limits are set yet, so its checks are reported, not
-    gated (FIDELITY-PLAN §6.1 item 6: Sarah sets them once Feb is measured)."""
+    gated (FIDELITY-PLAN §6.1 item 6: Sarah sets them once Feb is measured). The row names the
+    reference directory and both charts: one round may have several reference directories with
+    the same slots, which must never be read as one."""
     row_slot = table_slot(slot)
     try:
-        ref_chart, new_chart = figure_charts(new, ref, store)
+        ref_chart, new_chart, charts = figure_charts(new, ref, store)
     except ValueError as exc:
-        return {"slot": row_slot, "status": f"not compared: {exc}"}
+        return {"slot": row_slot, "status": f"not compared: {exc}", "reference_dir": str(reference)}
     res = compare_figure(ref_chart, new_chart)
+    res["charts"] = {"reference_dir": str(reference), **charts}
     checks = table_checks(res, {})
     apply_expected(row_slot, checks, expected)
     return {"slot": row_slot, "status": slot_status(checks), "table_checks": checks, "detail": res}

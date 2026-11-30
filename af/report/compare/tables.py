@@ -606,10 +606,11 @@ def table_slot(map_slot: str) -> str:
 
 def figure_charts(
     new_i7: dict[str, Any], ref_i7: dict[str, Any], store: Store | None
-) -> tuple[Chart, Chart]:
+) -> tuple[Chart, Chart, dict[str, Any]]:
     """The two charts behind a map figure: the shipped one the reference I7 names, and the chain
-    chart af drew, read back by its recorded store version and hash. Raises ValueError with the
-    reason when either cannot be had (af drew a stand-in chart, or no store was given)."""
+    chart af drew, read back by its recorded store version and hash; and a record of which they
+    were. Raises ValueError with the reason when either cannot be had (af drew a stand-in chart,
+    or no store was given)."""
     chain = new_i7.get("provenance", {}).get("inputs", {}).get("chain")
     if chain is None:
         raise ValueError("af drew a stand-in chart, not a chain: no table of its own")
@@ -618,8 +619,17 @@ def figure_charts(
     ref_path = ref_i7.get("provenance", {}).get("chart")
     if not ref_path or not Path(ref_path).is_file():
         raise ValueError(f"reference chart not found: {ref_path!r}")
-    new_chart, _ = chain_input_chart(store, chain)
-    return read_chart(Path(ref_path)), new_chart
+    new_chart, ace = chain_input_chart(store, chain)
+    charts = {
+        "reference": str(ref_path),
+        "af": {
+            "chain": f"{chain['kind']}/{chain['dataset']}@{chain['version']}",
+            "until_table": chain.get("until_table"),
+            "chart": str(ace),
+            "sha256": chain["sha256"],
+        },
+    }
+    return read_chart(Path(ref_path)), new_chart, charts
 
 
 def compare_figure(ref: Chart, new: Chart) -> dict[str, Any]:
