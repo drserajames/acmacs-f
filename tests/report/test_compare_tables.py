@@ -359,8 +359,12 @@ def test_table_row_for_a_map_figure(tmp_path: Path) -> None:
     ref = chart([ag(1), ag(2)], [sr(1)], [["40"], ["80"]])
     new = chart([ag(1), ag(2)], [sr(1)], [["40"], ["160"]])
     new_i7, ref_i7, store = _figures(tmp_path, ref, new)
-    row = table_row("map/x", new_i7, ref_i7, store, [])
+    row = table_row("map/x", new_i7, ref_i7, store, [], tmp_path / "refs")
     assert row["slot"] == "table/x" and row["status"] == "ok"
+    charts = row["detail"]["charts"]
+    assert charts["reference_dir"] == str(tmp_path / "refs")
+    assert charts["reference"] == str(tmp_path / "shipped.ace")
+    assert charts["af"]["chain"] == "chains/lab/x/main@" + "0" * 16
     checks = {c["check"]: c for c in row["table_checks"]}
     assert set(checks) == set(TABLE_CHECKS)
     assert checks["cells numeric"]["value"] == 1.0 and checks["cells numeric"]["ok"] is None
@@ -369,16 +373,16 @@ def test_table_row_for_a_map_figure(tmp_path: Path) -> None:
 
 
 def test_table_row_not_compared_for_a_stand_in(tmp_path: Path) -> None:
-    row = table_row("map/x", {"provenance": {"inputs": {"chart": {}}}}, {}, None, [])
-    assert row == {"slot": "table/x", "status": "not compared: af drew a stand-in chart, "
-                   "not a chain: no table of its own"}  # fmt: skip
+    row = table_row("map/x", {"provenance": {"inputs": {"chart": {}}}}, {}, None, [], Path("r"))
+    assert row == {"slot": "table/x", "reference_dir": "r", "status": "not compared: af drew a "
+                   "stand-in chart, not a chain: no table of its own"}  # fmt: skip
 
 
 def test_table_rows_aggregate_with_a_unit_and_tier(tmp_path: Path) -> None:
     ref = chart([ag(1)], [sr(1)], [["40"]])
     new_i7, ref_i7, store = _figures(tmp_path, ref, ref)
     rows = [
-        table_row("map/x", new_i7, ref_i7, store, []),
+        table_row("map/x", new_i7, ref_i7, store, [], tmp_path),
         {"slot": "table/y", "status": "not compared: no store given (--store)"},
     ]
     cells = round_cells(Round("r", tmp_path, {}, rows))
