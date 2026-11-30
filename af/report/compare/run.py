@@ -30,13 +30,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.report.compare import ae_hash, geo, maps, sidebyside, trees
+from af.report.compare import ae_hash, geo, maps, provenance, sidebyside, trees
 from af.report.compare import stat as stat_compare
 from af.report.howmade import figure_warnings
 from af.store import Store, StoreRef
 from af.store.work import PathsConfig
 from af.tables.labs import Lab, read_labs
 from af.util.config import ConfigError, load_config
+from af.util.running import running_af
 
 
 @dataclass(frozen=True)
@@ -1133,6 +1134,13 @@ def main(argv: list[str] | None = None) -> int:
     rows, failed = compare_report(manifest, args.reference, limits, args.match, clades, store, stat)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "COMPARISON.json").write_text(json.dumps(rows, indent=1))
+    # What these numbers came from (reference, build, limits, comparing af), beside the unchanged
+    # COMPARISON.json, so several rounds can be set side by side without misattribution
+    # (FIDELITY-PLAN §6.1 item 7).
+    provenance.write_provenance(args.out, provenance.provenance(
+        args.out / "COMPARISON.json", args.record, manifest, args.reference, args.limits,
+        limits.adoption.status, args.match, running_af(),
+    ))  # fmt: skip
     sides = sides_from(args, manifest)
     labs = {lab.code: lab for lab in read_labs(args.labs)}
     report_md = markdown(manifest, rows, args.limits.name, args.match, limits.adoption, sides, labs)
