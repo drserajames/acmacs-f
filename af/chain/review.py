@@ -179,7 +179,7 @@ def _stress_points(steps: list[Step]) -> list[tuple[int, float, float, str, str]
         # a finished or an adopted map has one stress of its own
         one = st.get("scratch", st.get("seed", st.get("finished", st.get("adopted"))))
         inc = st.get("incremental", one)
-        scr = one
+        scr = inc if one is None else one  # a round merge's incremental relax has no scratch
         pts.append((s["index"], inc / terms, scr / terms, s["table_id"], r["chosen"]))
     return pts
 
@@ -440,7 +440,12 @@ def _reference_section(doc: dict) -> str:
 def _page(doc: dict, steps: list[Step]) -> str:
     name = doc["config"]["name"]
     # a merge_all map is one merge mapped from scratch, not a chain: the page must not read as one
-    kind = "one-step merge, mapped from scratch" if doc.get("mode") == "merge_all" else "chain"
+    kinds = {
+        "merge_all": "one-step merge, mapped from scratch",
+        # af.chain.roundmerge: a round's listed sources merged at once onto an optional previous map
+        "round_merge": "round merge",
+    }
+    kind = kinds.get(doc.get("mode", "chain"), "chain")
     flagged = [(s, r) for s, r, _ in steps if r["flags"]]
     summary = "".join(
         f'<li><a href="#step-{s["index"]}">step {s["index"]} · {_e(s["table_id"])}</a>: '
