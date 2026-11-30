@@ -1427,3 +1427,61 @@ def test_one_known_base_is_enough_to_measure_the_check() -> None:
     cb = res["column_bases"]
     assert cb["compared"] == 1 and cb["differ"] == 1 and cb["unknown"] == 1
     assert _base_cell(res, 0.0)["ok"] is False  # measured, and it fails
+
+
+def test_median_displacement_is_reported_ungated_and_separates_the_two_failures() -> None:
+    """Q391 (Sarah, 30 Nov 2026): the median is the statistic for many points drifting slightly,
+    the opposite failure to the max. A mean was refused: RMSD is already a column and dominates
+    it. This pins that the median reads the drift the max misses, and vice versa."""
+    a = _cloud(200, 51)
+    # (a) broad drift: every point moved a little, INDEPENDENTLY. A uniform shift would be pure
+    # translation, which the Procrustes fit removes entirely, so no statistic could see it.
+    rng = random.Random(51)
+    drift = [(x + rng.gauss(0, 0.3), y + rng.gauss(0, 0.3)) for x, y in a]
+    res_drift = maps.compare(_map(a, ["X"] * 200), _map(drift, ["X"] * 200))
+    # (b) one point far out, the rest identical
+    spike = [*a]
+    spike[3] = (a[3][0] + 4.0, a[3][1])
+    res_spike = maps.compare(_map(a, ["X"] * 200), _map(spike, ["X"] * 200))
+
+    def cells(res: dict[str, Any]) -> dict[str, Any]:
+        return {c["check"]: c for c in map_checks(res, MapLimits())}
+
+    drift_cells, spike_cells = cells(res_drift), cells(res_spike)
+    median, mx = "median displacement (not gated)", "max displacement (not gated)"
+    # ungated, and no limit invented
+    for name in (median, mx):
+        assert drift_cells[name]["limit"] is None and drift_cells[name]["ok"] is None
+    assert drift_cells[median]["value"] == res_drift["procrustes"]["median"]
+    # The median sees the broad drift: half the points moved at least this far.
+    assert drift_cells[median]["value"] > 0.25
+    # On the single spike the median stays small -- but NOT zero: the fit absorbs one far point by
+    # shifting the whole map a little, leaving every other point a small residual. That is the
+    # shape of the real Feb case (one point 4.034 u, the rest about 0.017 u).
+    assert spike_cells[median]["value"] < 0.05
+    # and the max is the other way round: it sees the spike the median misses
+    assert spike_cells[mx]["value"] > 3.8
+    assert spike_cells[mx]["value"] > 100 * spike_cells[median]["value"]
+    assert drift_cells[mx]["value"] < spike_cells[mx]["value"]
+    # RMSD, already a column, responds to both -- which is why a mean would add nothing
+    assert spike_cells["RMSD (not gated)"]["value"] > spike_cells[median]["value"]
+
+
+def test_median_displacement_is_not_tested_on_an_identical_layout() -> None:
+    a = _cloud(20, 52)
+    res = maps.compare(_map(a, ["X"] * 20), _map(a, ["X"] * 20))
+    cell = next(c for c in map_checks(res, MapLimits())
+                if c["check"] == "median displacement (not gated)")  # fmt: skip
+    assert cell["ok"] is None and cell["not_tested"] == "identical layout on both sides"
+
+
+def test_every_map_check_has_a_unit_and_tier() -> None:
+    """01's coverage rule, asserted here too so this seat's branch cannot add an unregistered
+    check: a new check name without a unit and tier in CHECK_META is a table that sets two
+    quantities side by side as one."""
+    from af.report.compare.aggregate import CHECK_META
+    from af.report.compare.run import MAP_CHECKS
+
+    missing = [name for name in MAP_CHECKS if name not in CHECK_META]
+    assert not missing, f"give these a unit and tier in aggregate.CHECK_META: {missing}"
+    assert CHECK_META["median displacement (not gated)"] == CHECK_META["p95 displacement"]

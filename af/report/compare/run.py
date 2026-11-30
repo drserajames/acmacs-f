@@ -253,8 +253,8 @@ class Limits:
 ONE_SIDED_LISTED = 25  # per slot, group and side, in COMPARISON.md; the JSON has them all
 
 MAP_CHECKS = (
-    "antigens jaccard", "sera jaccard", "clade ARI", "p95 displacement",
-    "max displacement (not gated)", "frac moved > 1",
+    "antigens jaccard", "sera jaccard", "clade ARI", "median displacement (not gated)",
+    "p95 displacement", "max displacement (not gated)", "frac moved > 1",
     "clade centroid max diff", "rotation deg", "reflected", "vaccine marks differ",
     "colour loss", "stress rel diff", "serum base differences",
     "p95 displ, bases agree (not gated)", "RMSD (not gated)",
@@ -317,6 +317,15 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
         _check("antigens jaccard", a["jaccard"], ">=", lim.antigens_jaccard_min),
         _check("sera jaccard", s["jaccard"], ">=", lim.sera_jaccard_min),
         _check("clade ARI", a["clade"]["adjusted_rand"], ">=", lim.clade_ari_min),
+        # The typical move, reported and NOT gated (Q391, Sarah, 30 Nov 2026). It is the
+        # statistic for the opposite failure to the max: many points drifting slightly. A MEAN was
+        # considered and refused, because RMSD is already a column and dominates it -- RMSD >= mean
+        # always, equal only when every distance is equal. Measured on synthetic 2,184-point
+        # cases: a uniform 0.30 u drift gives mean 0.3003 against RMSD 0.3045, while one point at
+        # 4.034 u gives mean 0.0189 against RMSD 0.0881, so the mean is the weaker detector of
+        # both failures. The median separates them instead -- 0.3013 against 0.0171 -- in map
+        # units, where RMSD confuses a broad drift with a few big movers.
+        _check("median displacement (not gated)", p.get("median", nan), "<=", None),
         _check("p95 displacement", p.get("p95", nan), "<=", lim.p95_displacement_max),
         # Reported for every round and NOT gated: Sarah sets a limit once Feb has shown the
         # distribution (Q389 a, 27 Nov 2026). No default here, so nothing invents one. The point
@@ -374,7 +383,8 @@ def recorded_orientation_why(recorded: dict[str, Any]) -> str:
     )
 
 
-DISPLACEMENT_CHECKS = ("p95 displacement", "max displacement (not gated)", "frac moved > 1",
+DISPLACEMENT_CHECKS = ("median displacement (not gated)", "p95 displacement",
+                       "max displacement (not gated)", "frac moved > 1",
                        "clade centroid max diff", "p95 displ, bases agree (not gated)")  # fmt: skip
 
 
