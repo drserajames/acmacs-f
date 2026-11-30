@@ -157,3 +157,41 @@ def test_numeric_max_abs_log2():
     c = compare(ref, new)["cells"]
     assert c["numeric_log2_steps"] == {"0": 1}
     assert 0.05 < c["numeric_max_abs_log2"] < 0.06  # log2(113/109) = 0.052
+
+
+def test_cells_split_by_tier_and_passage_differs():
+    """A fallback pair with another passage has its cells reported apart, so agreeing cells show
+    the passage difference is labelling and disagreeing ones flag a possibly wrong pair."""
+    ref = chart(
+        [ag(1), Antigen(f"{TOWN}/2/2020", "E1", date="2020-01-02")], [sr(1)], [["40"], ["80"]]
+    )
+    new = chart(
+        [ag(1), Antigen(f"{TOWN}/2/2020", "MDCK1", date="2020-01-02")], [sr(1)], [["40"], ["160"]]
+    )
+    c = compare(ref, new)["cells"]
+    assert c["by_tier"]["antigen exact, serum exact"]["equal"] == 1
+    assert c["by_tier"]["antigen date, serum exact"]["numeric"] == 1
+    assert c["fallback_passage_differs"]["antigen"] == {
+        "compared": 1, "equal": 0, "numeric": 1, "threshold": 0, "ref_only": 0, "new_only": 0
+    }  # fmt: skip
+    assert c["fallback_passage_differs"]["serum"]["compared"] == 0
+
+
+def test_ambiguous_rows_go_on_to_the_next_tier():
+    """Two rows share a lab id with one shipped row: ambiguous there, then paired by date."""
+    ref = chart([Antigen(f"{TOWN}/1/2020", "P1", date="2020-01-01", lab_ids=("L#1",))], [sr(1)],
+                [["40"]])  # fmt: skip
+    new = chart(
+        [
+            Antigen(f"{TOWN}/1/2020", "Q1", date="2020-01-01", lab_ids=("L#1",)),
+            Antigen(f"{TOWN}/1/2020", "Q2", date="2020-01-05", lab_ids=("L#1",)),
+        ],
+        [sr(1)],
+        [["40"], ["80"]],
+    )
+    a = compare(ref, new)["antigens"]
+    assert a["matched_by"] == {"date": 1}
+    out = a["ambiguous_outcome"]["lab_id"]
+    assert (out["ref"], out["new"]) == (1, 2)
+    assert (out["ref_paired_by_later_tier"], out["new_paired_by_later_tier"]) == (1, 1)
+    assert (out["ref_unmatched"], out["new_unmatched"]) == (0, 1)
