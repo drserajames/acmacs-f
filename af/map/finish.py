@@ -38,10 +38,12 @@ from af.map.viewport import (
     Box,
     Frame,
     FrameChoice,
+    FrameError,
     Priority,
     View,
     choose_frame,
     hidden_counts,
+    hidden_mask,
 )
 
 
@@ -53,6 +55,8 @@ class FinishedMap:
     pdf: Path
     i7: Path
     recent_hidden: int
+    # point ids of the required group that a given frame hid with may_hide's leave
+    may_hidden: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -219,6 +223,7 @@ def finish_map(
     hand: HandLabels | None = None,
     editor: EditorRequest | None = None,
     note: Sequence[str] = (),
+    may_hide: frozenset[str] = frozenset(),
 ) -> FinishedMap:
     """Produce ``out_pdf`` and its I7 for one chart and window.
 
@@ -242,6 +247,9 @@ def finish_map(
     priority has hidden.
     ``hand``: the map's labels placed or hidden by hand (af.map.hand), on every window page.
     ``editor``: also write the map's label editor (af.map.editor) from this page.
+    ``may_hide``: point ids of the first, required group (the recent antigens) that a given
+    ``frame`` may hide (af.map.config.FrameShiftConfig.may_hide); any other hidden one is still a
+    ``FrameError``. The ones hidden are recorded in the I7 under decisions.frame_shift.
     ``note``: a map's short note (Q323), printed where ``caption`` is, at the legend's text size
     (Q326), and recorded in the I7 as
     its caption, but furniture: the frame and the labels keep clear of it. Not with a caption,
@@ -256,15 +264,39 @@ def finish_map(
         raise ValueError(f"a map note needs a square frame, got aspect {frame.aspect}")
     pg = _page(points, scheme, window, title, must_show_since, vaccine_labels, look, styles, note)
     scene, xy, furniture = pg.scene, pg.scene.xy(), pg.furniture
+    may_hidden: tuple[str, ...] = ()
     shown = np.array([p.shown for p in scene.points])
     if frame is None:
         choice = choose_frame(
             pg.xy, pg.priorities, size=frame_size, furniture=furniture, radii=pg.radii
         )
     else:
+        if require_shown:
+            required = pg.priorities[0]
+            rows_hidden = np.flatnonzero(hidden_mask(frame.page(pg.xy), furniture) & required.mask)
+            ids_hidden = [scene.points[i].id for i in rows_hidden]
+            if extra := [i for i in ids_hidden if i not in may_hide]:
+                raise FrameError(
+                    f"{chart}: the given frame hides {len(extra)} point(s) of {required.name!r}"
+                    + (" not listed in may_hide" if may_hide else "")
+                    + f", e.g. {extra[0]}"
+                )
+            may_hidden = tuple(sorted(ids_hidden))
         choice = hidden_counts(
-            frame, pg.xy, pg.priorities, furniture, pg.radii, strict=require_shown
-        )
+            frame, pg.xy, pg.priorities, furniture, pg.radii,
+            strict=require_shown and not may_hidden,
+        )  # fmt: skip
+        if may_hidden:
+            decisions = dict(provenance.get("decisions") or {})
+            decisions["frame_shift"] = {
+                **(decisions.get("frame_shift") or {}),
+                "hidden_on_page": [
+                    {"id": i, "name": next(p.name for p in scene.points if p.id == i)}
+                    for i in may_hidden
+                ],
+                "hidden_on_page_count": len(may_hidden),
+            }
+            provenance = {**provenance, "decisions": decisions}
     frame = choice.frame
     page = frame.page(xy)
     rows = [i for i, p in enumerate(scene.points) if p.mark is not None and p.shown]
@@ -320,4 +352,5 @@ def finish_map(
         out_pdf,
         i7,
         recent_hidden(scene, frame, furniture, must_show_since),
+        may_hidden,
     )
