@@ -7,7 +7,13 @@ Each chart is a few rows, so every count can be checked by hand; rows are given 
 from af.chart.merge import antigen_key
 from af.chart.model import Antigen, Chart, Serum, Titres
 from af.chart.titre import Titre
-from af.report.compare.tables import cell_class, compare, match_rows, table_checks
+from af.report.compare.tables import (
+    cell_class,
+    compare,
+    compare_layers,
+    match_rows,
+    table_checks,
+)
 
 TOWN = "A(H3N2)/EXAMPLETOWN"
 
@@ -195,3 +201,38 @@ def test_ambiguous_rows_go_on_to_the_next_tier():
     assert (out["ref"], out["new"]) == (1, 2)
     assert (out["ref_paired_by_later_tier"], out["new_paired_by_later_tier"]) == (1, 1)
     assert (out["ref_unmatched"], out["new_unmatched"]) == (0, 1)
+
+
+def layered(antigens: list[Antigen], sera: list[Serum], layers: list[dict]) -> Chart:
+    """A merged chart from sparse layers {(antigen, serum): titre}; its table holds each
+    position's first reading (enough here: only the layers are compared)."""
+    table = [[Titre.parse("*") for _ in sera] for _ in antigens]
+    lays = [{k: Titre.parse(v) for k, v in lay.items()} for lay in layers]
+    for lay in reversed(lays):
+        for (i, j), t in lay.items():
+            table[i][j] = t
+    return Chart(info={}, antigens=antigens, sera=sera, titres=Titres(table, lays))
+
+
+def test_layers_paired_by_id_and_differences_traced():
+    """The new chart has a reading the reference lacks in one layer: the layer is named and the
+    merged cell it moves is traced to differing readings, not to the merge method."""
+    a, s = [ag(1), ag(2)], [sr(1)]
+    ref = layered(a, s, [{(0, 0): "40"}, {(1, 0): "80"}])
+    new = layered(a[::-1], s, [{(0, 0): "80"}, {(1, 0): "40", (0, 0): "160"}])  # rows swapped
+    new.titres.table[0][0] = Titre.parse("113")  # merged 80 and 160
+    res = compare_layers(ref, new, ["d1", "d2"], ["d2", "d1"])
+    assert res["paired_layers"] == 2
+    assert res["total"] == {"equal": 2, "new_only": 1}
+    assert res["differing_layers"] == {"d1": {"equal": 1, "new_only": 1}}
+    assert res["merged_cells_traced"] == {"numeric: readings differ": 1}
+
+
+def test_layers_same_readings_merged_differently():
+    a, s = [ag(1)], [sr(1)]
+    ref = layered(a, s, [{(0, 0): "40"}, {(0, 0): "80"}])
+    new = layered(a, s, [{(0, 0): "40"}, {(0, 0): "80"}])
+    ref.titres.table[0][0], new.titres.table[0][0] = Titre.parse("57"), Titre.parse("56")
+    res = compare_layers(ref, new, ["d1", "d2"], ["d1", "d2"])
+    assert res["differing_layers"] == {}
+    assert res["merged_cells_traced"] == {"numeric: same readings": 1}

@@ -48,7 +48,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from af.chart.merge import antigen_key, serum_key
+from af.chart.merge import antigen_key, chart_layers, serum_key
 from af.chart.model import Antigen, Chart, Serum
 from af.chart.titre import Titre, TitreType
 from af.report.compare.maps import spelling_key
@@ -230,13 +230,8 @@ def chart_lab(chart: Chart) -> str:
     return str(chart.info.get("l") or "")
 
 
-def compare(ref: Chart, new: Chart, lab: str | None = None) -> dict[str, Any]:
-    """Compare the merged titre tables of two charts of one map (ref: shipped, new: af).
-
-    ``lab`` is the map's lab, for the fallback tiers; by default the shipped chart's own. Returns
-    a JSON-ready record. Counts of rows are antigens or sera; counts of cells are (antigen, serum)
-    positions; see the module docstring for the classes."""
-    lab = chart_lab(ref) if lab is None else lab
+def match_charts(ref: Chart, new: Chart, lab: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Antigen and serum matches (:func:`match_tiered`) with this module's declared tiers."""
     ag = match_tiered(
         ref.antigens,
         new.antigens,
@@ -244,6 +239,17 @@ def compare(ref: Chart, new: Chart, lab: str | None = None) -> dict[str, Any]:
         [("lab_id", lab_id_keys(lab)), ("date", date_keys(lab))],
     )
     sr = match_tiered(ref.sera, new.sera, serum_key, [("serum_id", serum_id_keys(lab))])
+    return ag, sr
+
+
+def compare(ref: Chart, new: Chart, lab: str | None = None) -> dict[str, Any]:
+    """Compare the merged titre tables of two charts of one map (ref: shipped, new: af).
+
+    ``lab`` is the map's lab, for the fallback tiers; by default the shipped chart's own. Returns
+    a JSON-ready record. Counts of rows are antigens or sera; counts of cells are (antigen, serum)
+    positions; see the module docstring for the classes."""
+    lab = chart_lab(ref) if lab is None else lab
+    ag, sr = match_charts(ref, new, lab)
     counts: Counter[str] = Counter()
     listed: dict[str, list[dict[str, str]]] = defaultdict(list)
     log2_steps: Counter[int] = Counter()
@@ -304,6 +310,87 @@ def compare(ref: Chart, new: Chart, lab: str | None = None) -> dict[str, Any]:
         },
         "layers": {"ref": len(ref.titres.layers), "new": len(new.titres.layers)},
     }
+
+
+def compare_layers(
+    ref: Chart,
+    new: Chart,
+    ref_ids: Sequence[str],
+    new_ids: Sequence[str],
+    lab: str | None = None,
+) -> dict[str, Any]:
+    """Compare the two charts' layers (one per source table), paired by source id.
+
+    ``ref_ids`` / ``new_ids`` name each chart's layers in order (normally the source table's
+    date); a repeated id pairs by rank, as rows do. Rows are matched as in :func:`compare`. The
+    unit is the **reading**: one titre of one layer, at one (antigen, serum) position. A merged
+    cell that differs is traced to its readings: the same readings merged differently is a method
+    difference; a reading one side has and the other lacks, or a reading that differs, is a data
+    difference, and the layer is named."""
+    lab = chart_lab(ref) if lab is None else lab
+    ag, sr = match_charts(ref, new, lab)
+    agm, srm = dict(ag["pairs"]), dict(sr["pairs"])
+    ia, isr = _inverse(agm), _inverse(srm)
+    rl, nl = chart_layers(ref), chart_layers(new)
+    if len(rl) != len(ref_ids) or len(nl) != len(new_ids):
+        raise ValueError(
+            f"layer ids do not fit: ref {len(rl)} layers, {len(ref_ids)} ids; "
+            f"new {len(nl)} layers, {len(new_ids)} ids"
+        )
+    r_at = {k: n for n, k in enumerate(occurrence_keys(ref_ids, lambda x: (x,)))}
+    n_at = {k: n for n, k in enumerate(occurrence_keys(new_ids, lambda x: (x,)))}
+    layers: dict[str, dict[str, int]] = {}
+    total: Counter[str] = Counter()
+    # readings per merged cell (ref position), for tracing the merged differences
+    trace: dict[tuple[int, int], set[str]] = defaultdict(set)
+    for k in sorted(set(r_at) & set(n_at), key=lambda k: r_at[k]):
+        R, N = rl[r_at[k]], nl[n_at[k]]
+        c: Counter[str] = Counter()
+        mapped = {}
+        for i, j in R:
+            if i in agm and j in srm:
+                mapped[(agm[i], srm[j])] = (i, j)
+            else:
+                c["ref_unmatched_rows"] += 1
+        for (i2, j2), (i, j) in mapped.items():
+            cls = cell_class(R[(i, j)], N.get((i2, j2), Titre.parse("*")))
+            if cls:
+                c[cls] += 1
+                if cls != "equal":
+                    trace[(i, j)].add(f"{k[0]}: {cls}")
+        for i2, j2 in N:
+            if i2 not in ia or j2 not in isr:
+                c["new_unmatched_rows"] += 1
+            elif (i2, j2) not in mapped:
+                c["new_only"] += 1
+                trace[(ia[i2], isr[j2])].add(f"{k[0]}: new_only")
+        layers[k[0] if k[1] == 0 else f"{k[0]}#{k[1]}"] = {x: c[x] for x in sorted(c)}
+        total.update(c)
+    traced: Counter[str] = Counter()
+    rt, nt = ref.titres.table, new.titres.table
+    for i, i2 in ag["pairs"]:
+        for j, j2 in sr["pairs"]:
+            cls = cell_class(rt[i][j], nt[i2][j2])
+            if cls in (None, "equal"):
+                continue
+            traced[f"{cls}: {'readings differ' if trace.get((i, j)) else 'same readings'}"] += 1
+    return {
+        "unit": "readings: one titre of one layer at one (antigen, serum) position",
+        "paired_layers": len(set(r_at) & set(n_at)),
+        "ref_only_layers": sorted(k[0] for k in set(r_at) - set(n_at)),
+        "new_only_layers": sorted(k[0] for k in set(n_at) - set(r_at)),
+        "total": {x: total[x] for x in sorted(total)},
+        # layers where a reading of matched rows differs or is on one side only; readings in
+        # unmatched rows are a membership difference, counted in every layer's own entry
+        "differing_layers": {k: v for k, v in layers.items() if set(v) & set(CELL_CLASSES[1:])},
+        "layers": layers,
+        # each merged cell that differs (in matched rows), by whether its readings differ
+        "merged_cells_traced": dict(sorted(traced.items())),
+    }
+
+
+def _inverse(pairs: dict[int, int]) -> dict[int, int]:
+    return {v: k for k, v in pairs.items()}
 
 
 def _classes(c: Counter[str]) -> dict[str, int]:
