@@ -37,13 +37,17 @@ class PixelError(RuntimeError):
 
 @dataclass(frozen=True)
 class PixelDiff:
-    """Two pages compared at :data:`DPI`. Sizes are (width, height) in pixels."""
+    """Two pages compared at :data:`DPI`. Sizes are (width, height) in pixels. ``box`` is the
+    smallest rectangle holding every differing pixel, (x0, y0, x1, y1) inclusive from the top-left
+    of the canvas, or None when no pixel differs: it says WHERE a page differs, which a count
+    cannot (a changed footer and a changed map can count the same)."""
 
     differing: int
     canvas: int
     mean_abs: float
     size_a: tuple[int, int]
     size_b: tuple[int, int]
+    box: tuple[int, int, int, int] | None = None
 
     @property
     def share(self) -> float:
@@ -127,12 +131,16 @@ def compare_arrays(a: np.ndarray, b: np.ndarray, threshold: int = THRESHOLD) -> 
         return canvas
 
     diff = np.abs(padded(a) - padded(b))
+    differs = diff.max(axis=2) > threshold
+    ys, xs = np.nonzero(differs)
+    box = (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())) if len(xs) else None
     return PixelDiff(
-        differing=int((diff.max(axis=2) > threshold).sum()),
+        differing=int(differs.sum()),
         canvas=height * width,
         mean_abs=float(diff.mean()),
         size_a=(a.shape[1], a.shape[0]),
         size_b=(b.shape[1], b.shape[0]),
+        box=box,
     )
 
 
