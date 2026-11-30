@@ -203,7 +203,7 @@ def test_rotation_and_reflection_are_unmeasured_when_the_orientation_is_recorded
     lim = run.MapLimits(rotation_deg_max=1.0)
     checks = {c["check"]: c for c in run.map_checks(res, lim)}
     for name in ("rotation deg", "reflected"):
-        assert checks[name]["ok"] is None and math.isnan(checks[name]["value"])
+        assert checks[name]["ok"] is None and checks[name]["value"] == 0.0  # the fit, kept
         assert "not evidence" in checks[name]["not_tested"]
         assert aggregate.cell_state(checks[name]) == "UNMEASURED"
     res["procrustes"]["orientation"]["recorded"] = None  # fitted: gated as before
