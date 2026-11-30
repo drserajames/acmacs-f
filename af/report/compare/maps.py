@@ -310,15 +310,19 @@ def _worst_point(
     }
 
 
-def max_point_text(p: dict[str, Any]) -> str:
+def max_point_text(p: dict[str, Any], limit: float | None = None) -> str:
     """The largest single move and whose it is, for a reader; "" when there is nothing to chase
-    (no fit, or af drawing the reference's own layout, where every displacement is ~0)."""
+    (no fit, or af drawing the reference's own layout, where every displacement is ~0).
+
+    ``limit`` is the round's gated maximum, so the note says whether the number was tested. It is
+    the limit the check itself used, read back from the check (:func:`af.report.compare.run.
+    map_checks`), rather than a second copy of the round's value."""
     point = p.get("max_point")
     if not point or p.get("identical_layout"):
         return ""
+    tested = "reported, not gated: no limit is set" if limit is None else f"limit {limit:g} u"
     return (
-        f"largest single move {point['distance']:.3f} u, {point['kind']} {point['key']} "
-        f"(reported, not gated: no limit is set)"
+        f"largest single move {point['distance']:.3f} u, {point['kind']} {point['key']} ({tested})"
     )
 
 

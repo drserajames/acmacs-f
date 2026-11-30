@@ -25,6 +25,7 @@ from af.report.compare.run import (
     MapLimits,
     apply_expected,
     compare_report,
+    load_limits,
     map_checks,
     slot_status,
 )
@@ -1333,7 +1334,7 @@ def test_the_largest_single_move_is_reported_with_the_point_it_belongs_to() -> N
     # a shade under 4: the fit's translation absorbs 4/40 of a move made by one point of 40
     assert worst["distance"] == res["procrustes"]["max"] > 3.7
     check = next(c for c in map_checks(res, MapLimits()) if
-                 c["check"] == "max displacement (not gated)")  # fmt: skip
+                 c["check"] == "max displacement")  # fmt: skip
     assert check["value"] == res["procrustes"]["max"]
     assert check["limit"] is None and check["ok"] is None  # no limit invented
     text = maps.max_point_text(res["procrustes"])
@@ -1357,11 +1358,83 @@ def test_one_point_far_out_passes_every_gated_check_which_is_why_the_max_is_repo
     assert slot_status(list(checks.values())) == "ok"  # nothing gated notices
     assert checks["frac moved > 1"]["value"] <= 1 / 300 < 0.02
     assert checks["p95 displacement"]["value"] < 0.5
-    assert checks["max displacement (not gated)"]["value"] > 3.8
+    assert checks["max displacement"]["value"] > 3.8
     # Nor would a mean: 4 u spread over 300 points is 0.013 u on a mean (the arithmetic for the
     # real case, one point among ~2,200, is in _worst_point's docstring). The max, with the
     # point's name, is the only thing here that shows it.
     assert ref_doc["map"]["antigens"][11]["name"] in maps.max_point_text(res["procrustes"])
+
+
+def test_a_gated_max_catches_the_point_every_other_limit_lets_through() -> None:
+    """The same case with ``max_displacement_max`` set (Q398 a, Sarah, 30 Nov 2026): the one
+    point that passed every other gated check above now fails, and the slot fails with it."""
+    a = _cloud(300, 32)
+    moved = [*a]
+    moved[11] = (a[11][0] + 4.0, a[11][1])
+    res = maps.compare(_map(a, ["X"] * 300), _map(moved, ["X"] * 300))
+    gated = MapLimits(
+        antigens_jaccard_min=0.99, clade_ari_min=0.9, p95_displacement_max=0.5,
+        frac_moved_gt_1_max=0.02, centroid_diff_max=1.0, rotation_deg_max=5.0,
+        max_displacement_max=1e-3,
+    )  # fmt: skip
+    checks = {c["check"]: c for c in map_checks(res, gated)}
+    assert checks["max displacement"]["ok"] is False
+    assert checks["max displacement"]["limit"] == 1e-3
+    assert slot_status(list(checks.values())) == "FAIL"
+    # and it is the ONLY check that fails: the others are what let the point through
+    assert [c["check"] for c in checks.values() if c["ok"] is False] == ["max displacement"]
+    # the note now says the limit instead of claiming nothing was gated
+    text = maps.max_point_text(res["procrustes"], gated.max_displacement_max)
+    assert "limit 0.001 u" in text and "not gated" not in text
+
+
+def test_a_max_limit_at_the_identical_floor_reads_unmeasured_rather_than_passing() -> None:
+    """What a limit AT ``IDENTICAL_MAX`` can and cannot say, which is not obvious: a layout whose
+    worst point is inside the floor is declared identical, and every displacement check -- the max
+    among them -- is then UNMEASURED, not a pass. So a max gated at 1e-3 reads n/t or FAIL and
+    never "ok". That is consistent (inside the floor the two layouts count as the same map), but
+    it means adopting the limit does not turn any current n/t into a pass. Raised with 00 as a
+    question rather than changed here: the identical-layout rule is not this seat's to alter."""
+    a = _cloud(60, 36)
+    inside = [*a]
+    inside[3] = (a[3][0] + 5e-4, a[3][1])  # one point moved, but under the floor
+    res_in = maps.compare(_map(a, ["X"] * 60), _map(inside, ["X"] * 60))
+    assert res_in["procrustes"]["max"] < maps.IDENTICAL_MAX
+    assert res_in["procrustes"]["identical_layout"]
+    cell = next(c for c in map_checks(res_in, MapLimits(max_displacement_max=1e-3))
+                if c["check"] == "max displacement")  # fmt: skip
+    assert cell["ok"] is None and cell["not_tested"] == "identical layout on both sides"
+
+    outside = [*a]
+    outside[3] = (a[3][0] + 0.05, a[3][1])  # over the floor, under every other limit
+    res_out = maps.compare(_map(a, ["X"] * 60), _map(outside, ["X"] * 60))
+    assert not res_out["procrustes"]["identical_layout"]
+    gated = next(c for c in map_checks(res_out, MapLimits(max_displacement_max=1e-3))
+                 if c["check"] == "max displacement")  # fmt: skip
+    assert gated["ok"] is False  # 0.05 u: well inside p95 0.5 and frac > 1 u, and still caught
+
+    # A round that adopts no value keeps reporting the max ungated, so other rounds are unaffected.
+    assert MapLimits().max_displacement_max is None
+    ungated = next(c for c in map_checks(res_out, MapLimits())
+                   if c["check"] == "max displacement")  # fmt: skip
+    assert ungated["limit"] is None and ungated["ok"] is None  # nothing invented
+    assert ungated["value"] == res_out["procrustes"]["max"]  # and still measured and reported
+
+
+def test_a_round_can_adopt_a_max_displacement_in_its_limits_file(tmp_path: Path) -> None:
+    """A round sets the value in its own limits file, which is the only place it may come from.
+    The second half is why the field had to be added at all: config keys are checked, so a
+    limits file naming a limit the dataclass lacks does not load."""
+    head = ('[adoption]\nstatus = "provisional"\nadopted_by = "a reviewer"\n'
+            'adopted = 2026-11-30\nreview = "when af rebuilds the maps"\n\n[map]\n')  # fmt: skip
+    path = tmp_path / "limits.toml"
+    path.write_text(head + "max_displacement_max = 1e-3\n")
+    assert load_limits(path).map.max_displacement_max == 1e-3
+    path.write_text(head + "antigens_jaccard_min = 1.0\n")  # a round that adopts no value
+    assert load_limits(path).map.max_displacement_max is None
+    path.write_text(head + "max_displacement = 1e-3\n")  # the field's name, misspelt
+    with pytest.raises(ConfigError, match="unknown key"):
+        load_limits(path)
 
 
 def test_an_identical_layout_reports_no_worst_point_to_chase() -> None:
@@ -1370,7 +1443,7 @@ def test_an_identical_layout_reports_no_worst_point_to_chase() -> None:
     assert res["procrustes"]["identical_layout"]
     assert maps.max_point_text(res["procrustes"]) == ""
     check = next(c for c in map_checks(res, MapLimits()) if
-                 c["check"] == "max displacement (not gated)")  # fmt: skip
+                 c["check"] == "max displacement")  # fmt: skip
     assert check["ok"] is None and check["not_tested"] == "identical layout on both sides"
 
 
@@ -1448,7 +1521,7 @@ def test_median_displacement_is_reported_ungated_and_separates_the_two_failures(
         return {c["check"]: c for c in map_checks(res, MapLimits())}
 
     drift_cells, spike_cells = cells(res_drift), cells(res_spike)
-    median, mx = "median displacement (not gated)", "max displacement (not gated)"
+    median, mx = "median displacement (not gated)", "max displacement"
     # ungated, and no limit invented
     for name in (median, mx):
         assert drift_cells[name]["limit"] is None and drift_cells[name]["ok"] is None

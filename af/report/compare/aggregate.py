@@ -55,7 +55,7 @@ CHECK_META: dict[str, tuple[str, str]] = {
     # added with the check itself (08, Q391); same quantity and tier as the other displacements
     "median displacement (not gated)": (ANTIGENIC, "T2"),
     "p95 displacement": (ANTIGENIC, "T2"),
-    "max displacement (not gated)": (ANTIGENIC, "T2"),
+    "max displacement": (ANTIGENIC, "T2"),
     "frac moved > 1": ("fraction of common points", "T2"),
     "clade centroid max diff": (ANTIGENIC, "T2"),
     "rotation deg": ("degrees", "T2"),

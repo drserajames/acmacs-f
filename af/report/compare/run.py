@@ -54,6 +54,18 @@ class MapLimits:
     sera_jaccard_min: float | None = None
     clade_ari_min: float | None = None
     p95_displacement_max: float | None = None
+    # The worst single point, gated (Q398 a, Sarah, 30 Nov 2026). It catches the one failure a
+    # p95 cannot: with p95 <= 1e-3 and frac > 1 u = 0, a single point moved 0.5 u passes every
+    # other gated check. The default stays unset, so a round that has not adopted a value keeps
+    # reporting the max and gating nothing -- the limit is per round, like every other one here.
+    #
+    # A value at or below maps.IDENTICAL_MAX (1e-3) can only read UNMEASURED or FAIL, never "ok":
+    # a layout whose worst point is inside that floor is declared identical and every
+    # displacement check is then not tested (DISPLACEMENT_CHECKS, below). Consistent -- inside the
+    # floor the two layouts count as the same map -- but it means a limit of 1e-3 turns no
+    # existing n/t into a pass; it guards against a future move past the floor. A looser value
+    # (0.5, say) passes and fails normally.
+    max_displacement_max: float | None = None
     frac_moved_gt_1_max: float | None = None
     centroid_diff_max: float | None = None
     rotation_deg_max: float | None = None
@@ -254,7 +266,7 @@ ONE_SIDED_LISTED = 25  # per slot, group and side, in COMPARISON.md; the JSON ha
 
 MAP_CHECKS = (
     "antigens jaccard", "sera jaccard", "clade ARI", "median displacement (not gated)",
-    "p95 displacement", "max displacement (not gated)", "frac moved > 1",
+    "p95 displacement", "max displacement", "frac moved > 1",
     "clade centroid max diff", "rotation deg", "reflected", "vaccine marks differ",
     "colour loss", "stress rel diff", "serum base differences",
     "p95 displ, bases agree (not gated)", "RMSD (not gated)",
@@ -327,10 +339,11 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
         # units, where RMSD confuses a broad drift with a few big movers.
         _check("median displacement (not gated)", p.get("median", nan), "<=", None),
         _check("p95 displacement", p.get("p95", nan), "<=", lim.p95_displacement_max),
-        # Reported for every round and NOT gated: Sarah sets a limit once Feb has shown the
-        # distribution (Q389 a, 27 Nov 2026). No default here, so nothing invents one. The point
-        # it belongs to is in the detail and printed as a note (maps.max_point_text).
-        _check("max displacement (not gated)", p.get("max", nan), "<=", None),
+        # Gated where a round sets a limit, reported everywhere else (Q389 a reserved the value to
+        # Sarah "once Feb shows the distribution"; Q398 a, 30 Nov 2026, set it for Feb at 1e-3,
+        # measured against all 76 of its pages lying between 6.5e-05 and 7.3e-05 u). The point it
+        # belongs to is in the detail and printed as a note (maps.max_point_text).
+        _check("max displacement", p.get("max", nan), "<=", lim.max_displacement_max),
         _check("frac moved > 1", p.get("frac_gt_1", nan), "<=", lim.frac_moved_gt_1_max),
         _check("clade centroid max diff", c.get("max_abs_diff", nan), "<=", lim.centroid_diff_max),
         _rotation_check(p, rotation, lim.rotation_deg_max),
@@ -386,7 +399,7 @@ def recorded_orientation_why(recorded: dict[str, Any]) -> str:
 
 
 DISPLACEMENT_CHECKS = ("median displacement (not gated)", "p95 displacement",
-                       "max displacement (not gated)", "frac moved > 1",
+                       "max displacement", "frac moved > 1",
                        "clade centroid max diff", "p95 displ, bases agree (not gated)")  # fmt: skip
 
 
@@ -959,7 +972,11 @@ def markdown(
             notes += [f"- {row['slot']}: {w}" for w in row.get("warnings", [])]
             if orientation := maps.orientation_text(row["detail"].get("procrustes", {})):
                 notes.append(f"- {row['slot']}: {orientation}")
-            if worst := maps.max_point_text(row["detail"].get("procrustes", {})):
+            # the limit the check itself used, so the note cannot disagree with the table
+            max_limit = next(
+                (c["limit"] for c in row["checks"] if c["check"] == "max displacement"), None
+            )
+            if worst := maps.max_point_text(row["detail"].get("procrustes", {}), max_limit):
                 notes.append(f"- {row['slot']}: {worst}")
             if stress := maps.stress_text(row["detail"].get("stress", {})):
                 notes.append(f"- {row['slot']}: {stress}")
