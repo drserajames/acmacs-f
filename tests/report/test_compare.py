@@ -1382,3 +1382,48 @@ def test_the_worst_point_can_be_a_serum_and_says_so() -> None:
     worst = res["procrustes"]["max_point"]
     assert worst["kind"] == "serum" and worst["key"] == "SERUM/1|S1"
     assert "serum SERUM/1|S1" in maps.max_point_text(res["procrustes"])
+
+
+def test_a_reference_with_no_column_bases_is_unmeasured_not_a_pass() -> None:
+    """00-v25, 30 Nov 2026, and design rule 1: `differ` is 0 both when every base agrees and
+    when no base was compared at all, so gating on the count alone turns a reference extracted
+    before the field existed into a clean map. Every snapshot in
+    notes/reports/reference/ was such a reference when this was written."""
+    a = _cloud(20, 41)
+    # the reference side records no base for any serum, as an older extraction does
+    old = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), None),
+                             _serum("SERUM/2", "S2", (1.0, 0.0), None)])  # fmt: skip
+    new = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0),
+                             _serum("SERUM/2", "S2", (1.0, 0.0), 9.0)])  # fmt: skip
+    res = maps.compare(old, new)
+    cb = res["column_bases"]
+    assert cb["sera"] == 2 and cb["compared"] == 0 and cb["unknown"] == 2 and cb["differ"] == 0
+    check = _base_cell(res, 0.0)  # the strictest limit there is
+    assert check["ok"] is None, "an unmeasured base must never read as a pass"
+    assert "no column base was compared" in check["not_tested"]
+    assert "2 matched sera, 2 with no base" in check["not_tested"]
+    # and it does not make the slot fail either: it is unmeasured, not wrong
+    assert slot_status(map_checks(res, MapLimits(serum_base_differences_max=0.0))) == "ok"
+
+
+def test_no_sera_in_common_leaves_the_base_check_unmeasured() -> None:
+    """The same rule when the two sides share no serum at all: nothing was compared."""
+    a = _cloud(20, 42)
+    ref = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0)])
+    new = _map_with_sera(a, [_serum("SERUM/9", "S9", (0.0, 0.0), 7.0)])
+    res = maps.compare(ref, new)
+    assert res["column_bases"]["sera"] == 0 and res["column_bases"]["compared"] == 0
+    assert _base_cell(res, 0.0)["ok"] is None
+
+
+def test_one_known_base_is_enough_to_measure_the_check() -> None:
+    """Not over-strict: a single comparable serum is a measurement, with the rest counted."""
+    a = _cloud(20, 43)
+    ref = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 7.0),
+                             _serum("SERUM/2", "S2", (1.0, 0.0), None)])  # fmt: skip
+    new = _map_with_sera(a, [_serum("SERUM/1", "S1", (0.0, 0.0), 9.0),
+                             _serum("SERUM/2", "S2", (1.0, 0.0), 7.0)])  # fmt: skip
+    res = maps.compare(ref, new)
+    cb = res["column_bases"]
+    assert cb["compared"] == 1 and cb["differ"] == 1 and cb["unknown"] == 1
+    assert _base_cell(res, 0.0)["ok"] is False  # measured, and it fails

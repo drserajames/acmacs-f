@@ -279,6 +279,26 @@ def _stress_check(st: dict[str, Any], limit: float | None) -> dict[str, Any]:
     return _check("stress rel diff", abs(rel), "<=", limit)
 
 
+def _base_check(cb: dict[str, Any], limit: float | None) -> dict[str, Any]:
+    """The column-base check, or UNMEASURED with the reason when no matched serum has a base.
+
+    Design rule 1: a selector that matches nothing is an error, not a pass. ``differ`` is 0 both
+    when every matched serum's base agrees and when no base was compared at all -- which is what
+    a reference extracted before the bases existed gives -- so gating on the count alone turns an
+    unmeasured map into a clean one. Any reference I7 whose sera carry no base therefore reads
+    "unmeasured", whatever limit is set, and says how many sera that was.
+    """
+    compared = cb.get("compared")
+    if not cb or not compared:
+        sera, unknown = cb.get("sera", 0), cb.get("unknown", 0)
+        return {"check": "serum base differences", "value": float("nan"), "limit": limit,
+                "ok": None, "not_tested": (
+                    f"no column base was compared: {sera} matched sera, {unknown} with no base "
+                    "recorded on one or both sides (a reference extracted before the field "
+                    "existed records none)")}  # fmt: skip
+    return _check("serum base differences", float(cb.get("differ", float("nan"))), "<=", limit)
+
+
 def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
     nan = float("nan")
     a, s = res["antigens"], res["sera"]
@@ -309,12 +329,7 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
         ),  # fmt: skip
         _check("colour loss", a.get("colour", {}).get("lost_frac", nan), "<=", lim.colour_loss_max),
         _stress_check(res.get("stress", {}), lim.stress_rel_diff_max),
-        _check(
-            "serum base differences",
-            float(res.get("column_bases", {}).get("differ", nan)),
-            "<=",
-            lim.serum_base_differences_max,
-        ),
+        _base_check(res.get("column_bases", {}), lim.serum_base_differences_max),
         # The same displacement with the differing sera left out: reported beside the gated one,
         # so a base difference neither passes as agreement nor condemns the sera that agree.
         _check(
