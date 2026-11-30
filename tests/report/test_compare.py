@@ -349,6 +349,41 @@ def test_i7_rejects_a_drawn_point_without_colour() -> None:
         validate(doc)
 
 
+def test_the_passage_string_is_optional_so_the_frozen_references_stay_valid() -> None:
+    """Both writers emit "passage" -- af.map.i7 always has, reference_ae since 30 Nov 2026 -- but
+    it must NOT be required: the four frozen reference snapshots were extracted before it and are
+    hash-pinned, so requiring it would invalidate every one of them to make a point. A document
+    with it and a document without it both validate."""
+    from af.report.i7 import OPTIONAL_POINT, REQUIRED_POINT, validate
+
+    assert "passage" in OPTIONAL_POINT and "passage" not in REQUIRED_POINT
+
+    def doc_with(**extra: Any) -> dict[str, Any]:
+        point = {"id": "p", "name": "point one", "passage_class": "cell", "xy": [0.0, 0.0],
+                 "shown": True, "in_viewport": True, "clade": None, "colour": "green",
+                 **extra}  # fmt: skip
+        return {
+            "i7_version": 1, "kind": "map", "title": "t", "placeholder": False,
+            "figure": {"pdf": "figure.pdf", "sha256": "0", "pages": 1}, "provenance": {},
+            "map": {"chart": "c", "window": {"name": "all"}, "viewport": [0, 0, 1, 1],
+                    "clade_scheme": "s", "antigens": [point], "sera": [], "legend": []},
+        }  # fmt: skip
+
+    validate(doc_with())  # a reference frozen before the field existed
+    validate(doc_with(passage="SIAT4 (2021-11-20)"))  # and one written since
+
+    # and the point of the field: it separates preparations that every other I7 key shares. The
+    # name here is deliberately not strain-shaped; the real case is one isolate drawn three times,
+    # as three cell passages taken on different days.
+    group = [
+        {"name": "point one", "passage_class": "cell", "date": "2019-12-24",
+         "passage": f"SIAT4 (202{i}-01-01)"}
+        for i in range(3)
+    ]  # fmt: skip
+    assert len({(p["name"], p["passage_class"], p["date"]) for p in group}) == 1
+    assert len({p["passage"] for p in group}) == 3
+
+
 def test_amendments_are_printed_with_the_status(tmp_path: Path) -> None:
     from af.report.compare.run import markdown
 
