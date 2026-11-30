@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from af.geo.figures import clade_key, write_geo_figures
 from af.geo.render import Look
 from af.map.style import ColourRow, ColourScheme
-from af.report.i7 import validate
+from af.report.i7 import load_figure, validate
 
 from .test_render import _coastline as coastline_file  # the renderer tests' invented shapefile
 
@@ -53,6 +54,30 @@ def test_every_month_is_its_own_report_figure(tmp_path: Path) -> None:
         assert i7["provenance"]["serology"] == "v-test"
         assert i7["provenance"]["moved_inside_edge"] == {}  # counted every month, even at 0
         assert (folder / "figure.pdf").stat().st_size > 0
+
+
+def test_the_figure_loads_from_a_relative_figures_root_and_after_the_folder_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The I7 names its PDF by name, so :func:`af.report.i7.load_figure` finds it wherever the
+    figure folder is. A path built from ``figures`` would resolve only from the directory the
+    build ran in (a relative ``--figures``), and a copied folder would point at the original.
+    """
+    monkeypatch.chdir(tmp_path)
+    coastline = coastline_file(tmp_path)
+    write_geo_figures(
+        _doc(), "h3", lambda name: (10.0, 20.0), coastline, Path("figures"),
+        {"serology": "v-test"},
+    )  # fmt: skip
+    i7 = tmp_path / "figures" / "geo" / "h3" / "2021-01" / "af" / "figure.i7.json"
+    assert json.loads(i7.read_text())["figure"]["pdf"] == "figure.pdf"
+    monkeypatch.chdir(tmp_path.parent)  # the build's own directory is no longer the current one
+    assert load_figure(i7).pdf == (i7.parent / "figure.pdf").resolve()
+    moved = tmp_path / "elsewhere"
+    shutil.copytree(tmp_path / "figures", moved)
+    assert load_figure(moved / "geo/h3/2021-01/af/figure.i7.json").pdf.parent == moved.resolve() / (
+        "geo/h3/2021-01/af"
+    )
 
 
 def test_each_figure_says_how_much_of_it_neighbours_cover(tmp_path: Path) -> None:

@@ -150,7 +150,11 @@ def write_geo_figures(
             "kind": "geo",
             "title": f"{slot} {period.get('title', month)}",
             "placeholder": False,
-            "figure": {"pdf": str(pdf), "sha256": sha256_path(pdf), "pages": 1},
+            # the PDF's own name, as the maps record it (af.map.i7): af.report.i7.load_figure
+            # resolves it against the I7's directory, where the PDF always is. A path built from
+            # <figures> instead would only resolve from the directory the build ran in, and a
+            # copied figure directory would point back at the original.
+            "figure": {"pdf": pdf.name, "sha256": sha256_path(pdf), "pages": 1},
             "provenance": {
                 **provenance,
                 "producer": "af.geo.figures",
