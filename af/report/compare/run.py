@@ -311,7 +311,7 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
         _check("clade ARI", a["clade"]["adjusted_rand"], ">=", lim.clade_ari_min),
         _check("p95 displacement", p.get("p95", nan), "<=", lim.p95_displacement_max),
         # Reported for every round and NOT gated: Sarah sets a limit once Feb has shown the
-        # distribution (Q389 a, 28 Nov 2026). No default here, so nothing invents one. The point
+        # distribution (Q389 a, 27 Nov 2026). No default here, so nothing invents one. The point
         # it belongs to is in the detail and printed as a note (maps.max_point_text).
         _check("max displacement (not gated)", p.get("max", nan), "<=", None),
         _check("frac moved > 1", p.get("frac_gt_1", nan), "<=", lim.frac_moved_gt_1_max),
