@@ -26,6 +26,19 @@ class PagesError(RuntimeError):
     """The document could not be assembled."""
 
 
+# The last code point pdflatex's T1 fonts can set: Latin-1 plus Latin Extended-A.
+T1_LAST = 0x17F
+
+
+def tex_text(text: str) -> str:
+    """``tex_escape`` for text that may carry any script, as point names do: a character the
+    T1 fonts cannot set is written as its code point, ``[U+4E00]``, and NOT dropped. Without
+    this, one non-Latin strain name stopped pdflatex and lost the whole document (Feb 2026's
+    first baseline comparison, 30 Nov 2026). The name in the comparison's JSON is unchanged:
+    only what is printed differs, and the code point still identifies the character."""
+    return "".join(tex_escape(c) if ord(c) <= T1_LAST else f"[U+{ord(c):04X}]" for c in text)
+
+
 def page_sizes(pdf: Path) -> list[tuple[float, float]]:
     """Every page's size as displayed (width, height in pt): a page rotated by 90 or 270 is
     reported turned, as a reader and pdftoppm see it."""

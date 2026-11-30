@@ -317,3 +317,34 @@ def test_the_reference_is_on_the_left_or_above_and_the_newer_report_on_the_right
     words = _words(tmp_path / "p" / "r-procrustes-vs-older.pdf", 2)
     (rx, ry), (nx, ny) = words["reference:"], words["new:"]
     assert rx < nx and ry == ny
+
+
+def test_tex_text_writes_unsettable_characters_as_code_points() -> None:
+    """Latin text is escaped as before; a character pdflatex's T1 fonts cannot set is printed as
+    its code point, never dropped, so the printed name still identifies the point."""
+    from af.report.compare.pages import tex_text
+
+    town = chr(0x4E00) + chr(0x4E8C)  # invented, built at run time
+    assert tex_text("A_B 50%") == build.tex_escape("A_B 50%")
+    assert tex_text("Zürich Łódź") == "Zürich Łódź"
+    assert tex_text(f"X/{town}/1") == "X/[U+4E00][U+4E8C]/1"
+
+
+@pytest.mark.tool(build.LATEX)
+@pytest.mark.tool(pixels.PDFTOPPM)
+def test_a_non_latin_point_name_does_not_stop_the_arrows_document(tmp_path: Path) -> None:
+    """30 Nov 2026: one non-Latin strain name among a map's largest moves stopped pdflatex and lost
+    the whole Procrustes document. The moved point here is renamed into a non-Latin script."""
+    random.seed(0)
+    ref, new = _pair()
+    town = chr(0x4E00) + chr(0x4E8C)  # invented, built at run time
+    for doc in (ref, new):
+        point = doc["map"]["antigens"][3]
+        point["name"] = point["name"].replace("TESTTOWN", town)
+    a = _record(tmp_path, "r", {"map/x/all": new}, "c0")
+    b = _record(tmp_path, "r-older", {"map/x/all": ref}, "c0")
+    assert sidebyside.main([str(a), str(b)]) == 0
+    report = tmp_path / "r" / "report"
+    assert len(sidebyside.page_sizes(report / "r-procrustes-vs-older.pdf")) == 4
+    data = json.loads((report / "r-procrustes-vs-older.json").read_text())
+    assert any(town in m["label"] for m in data["maps"][0]["largest"])  # the JSON keeps the name
