@@ -49,7 +49,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from af.chart.merge import antigen_key, chart_layers, serum_key
-from af.chart.model import Antigen, Chart, Serum
+from af.chart.model import Antigen, Chart, Layer, Serum
 from af.chart.titre import Titre, TitreType
 from af.report.compare.maps import spelling_key
 
@@ -319,6 +319,48 @@ def compare(ref: Chart, new: Chart, lab: str | None = None) -> dict[str, Any]:
     }
 
 
+Contents = list[tuple[Layer, int]]  # distinct layer contents of one source id, with copy counts
+
+
+def distinct_layers(layers: Sequence[Layer], ids: Sequence[str]) -> dict[str, Contents]:
+    """Each source id's distinct layer contents, in first-seen order, with how many copies of
+    each the chart holds. An incremental merge that takes in a previous chart can hold one
+    table's layer many times over; the copies weigh in the merged value, so they are counted."""
+    out: dict[str, Contents] = defaultdict(list)
+    for layer, k in zip(layers, ids, strict=True):
+        for n, (seen, copies) in enumerate(out[k]):
+            if seen == layer:
+                out[k][n] = (seen, copies + 1)
+                break
+        else:
+            out[k].append((layer, 1))
+    return out
+
+
+def _pair_contents(
+    rc: Contents, nc: Contents, agm: dict[int, int], srm: dict[int, int]
+) -> list[tuple[int, int]]:
+    """One-to-one pairs (ref content, new content) of one id, the most agreeing first: the
+    pairing that takes each distinct table version to its counterpart, not to a rank."""
+
+    def agree(R: Layer, N: Layer) -> int:
+        return sum(
+            1 for (i, j), t in R.items() if i in agm and j in srm and N.get((agm[i], srm[j])) == t
+        )
+
+    scored = sorted(
+        ((agree(R, N), a, b) for a, (R, _) in enumerate(rc) for b, (N, _) in enumerate(nc)),
+        key=lambda x: (-x[0], x[1], x[2]),
+    )
+    pairs, used_r, used_n = [], set(), set()
+    for _, a, b in scored:
+        if a not in used_r and b not in used_n:
+            pairs.append((a, b))
+            used_r.add(a)
+            used_n.add(b)
+    return sorted(pairs)
+
+
 def compare_layers(
     ref: Chart,
     new: Chart,
@@ -329,11 +371,13 @@ def compare_layers(
     """Compare the two charts' layers (one per source table), paired by source id.
 
     ``ref_ids`` / ``new_ids`` name each chart's layers in order (normally the source table's
-    date); a repeated id pairs by rank, as rows do. Rows are matched as in :func:`compare`. The
-    unit is the **reading**: one titre of one layer, at one (antigen, serum) position. A merged
-    cell that differs is traced to its readings: the same readings merged differently is a method
-    difference; a reading one side has and the other lacks, or a reading that differs, is a data
-    difference, and the layer is named."""
+    date). Identical copies of a layer are collapsed and counted (:func:`distinct_layers`); an
+    id's distinct contents pair one-to-one, the most agreeing first. Rows are matched as in
+    :func:`compare`. The unit is the **reading**: one titre of one distinct layer, at one
+    (antigen, serum) position. A merged cell that differs is traced to its readings: a reading
+    one side has and the other lacks, or a reading that differs, is a data difference in a named
+    layer; the same readings held in different numbers of copies is a weighting difference; the
+    same readings, once each, merged differently is a method difference."""
     lab = chart_lab(ref) if lab is None else lab
     ag, sr = match_charts(ref, new, lab)
     agm, srm = dict(ag["pairs"]), dict(sr["pairs"])
@@ -344,48 +388,71 @@ def compare_layers(
             f"layer ids do not fit: ref {len(rl)} layers, {len(ref_ids)} ids; "
             f"new {len(nl)} layers, {len(new_ids)} ids"
         )
-    r_at = {k: n for n, k in enumerate(occurrence_keys(ref_ids, lambda x: (x,)))}
-    n_at = {k: n for n, k in enumerate(occurrence_keys(new_ids, lambda x: (x,)))}
+    rd, nd = distinct_layers(rl, ref_ids), distinct_layers(nl, new_ids)
     layers: dict[str, dict[str, int]] = {}
     total: Counter[str] = Counter()
-    # readings per merged cell (ref position), for tracing the merged differences
-    trace: dict[tuple[int, int], set[str]] = defaultdict(set)
-    for k in sorted(set(r_at) & set(n_at), key=lambda k: r_at[k]):
-        R, N = rl[r_at[k]], nl[n_at[k]]
-        c: Counter[str] = Counter()
-        mapped = {}
-        for i, j in R:
-            if i in agm and j in srm:
-                mapped[(agm[i], srm[j])] = (i, j)
-            else:
-                c["ref_unmatched_rows"] += 1
-        for (i2, j2), (i, j) in mapped.items():
-            cls = cell_class(R[(i, j)], N.get((i2, j2), Titre.parse("*")))
-            if cls:
-                c[cls] += 1
-                if cls != "equal":
-                    trace[(i, j)].add(f"{k[0]}: {cls}")
-        for i2, j2 in N:
-            if i2 not in ia or j2 not in isr:
-                c["new_unmatched_rows"] += 1
-            elif (i2, j2) not in mapped:
-                c["new_only"] += 1
-                trace[(ia[i2], isr[j2])].add(f"{k[0]}: new_only")
-        layers[k[0] if k[1] == 0 else f"{k[0]}#{k[1]}"] = {x: c[x] for x in sorted(c)}
-        total.update(c)
-    # a layer one side has and the other lacks: each of its readings in matched rows is a
-    # reading the other side does not have
     one_side: Counter[str] = Counter()
-    for k in set(r_at) - set(n_at):
-        for i, j in rl[r_at[k]]:
-            if i in agm and j in srm:
-                one_side["ref"] += 1
-                trace[(i, j)].add(f"{k[0]}: ref-only layer")
-    for k in set(n_at) - set(r_at):
-        for i2, j2 in nl[n_at[k]]:
-            if i2 in ia and j2 in isr:
-                one_side["new"] += 1
-                trace[(ia[i2], isr[j2])].add(f"{k[0]}: new-only layer")
+    ref_only_layers, new_only_layers = [], []
+    # tags per merged cell (ref position), for tracing the merged differences
+    trace: dict[tuple[int, int], set[str]] = defaultdict(set)
+    copies_differ: set[tuple[int, int]] = set()
+    for k in sorted(set(rd) | set(nd)):
+        rc, nc = rd.get(k, []), nd.get(k, [])
+        pairs = _pair_contents(rc, nc, agm, srm)
+        for a, b in pairs:
+            (R, r_copies), (N, n_copies) = rc[a], nc[b]
+            label = k if len(rc) == 1 and len(nc) == 1 else f"{k}#{a}"
+            c: Counter[str] = Counter()
+            mapped = {}
+            for i, j in R:
+                if i in agm and j in srm:
+                    mapped[(agm[i], srm[j])] = (i, j)
+                else:
+                    c["ref_unmatched_rows"] += 1
+            for (i2, j2), (i, j) in mapped.items():
+                cls = cell_class(R[(i, j)], N.get((i2, j2), Titre.parse("*")))
+                if cls:
+                    c[cls] += 1
+                    if cls != "equal":
+                        trace[(i, j)].add(f"{label}: {cls}")
+                    elif r_copies != n_copies:
+                        copies_differ.add((i, j))
+            for i2, j2 in N:
+                if i2 not in ia or j2 not in isr:
+                    c["new_unmatched_rows"] += 1
+                elif (i2, j2) not in mapped:
+                    c["new_only"] += 1
+                    trace[(ia[i2], isr[j2])].add(f"{label}: new_only")
+            entry = {x: c[x] for x in sorted(c)}
+            if r_copies != 1 or n_copies != 1:
+                entry["copies_ref"], entry["copies_new"] = r_copies, n_copies
+            layers[label] = entry
+            total.update(c)
+        # a layer one side has and the other lacks: a reading of it in matched rows that a
+        # paired layer of the same id and side also holds is a copy (an earlier version of the
+        # table, a subset of it); any other is a reading the other side does not have
+        r_paired = [rc[a][0] for a, _ in pairs]
+        n_paired = [nc[b][0] for _, b in pairs]
+        for a in sorted(set(range(len(rc))) - {a for a, _ in pairs}):
+            ref_only_layers.append(f"{k}#{a}" if len(rc) > 1 else k)
+            for (i, j), t in rc[a][0].items():
+                if i in agm and j in srm:
+                    if any(P.get((i, j)) == t for P in r_paired):
+                        one_side["ref_copies"] += 1
+                        copies_differ.add((i, j))
+                    else:
+                        one_side["ref"] += 1
+                        trace[(i, j)].add(f"{k}: ref-only layer")
+        for b in sorted(set(range(len(nc))) - {b for _, b in pairs}):
+            new_only_layers.append(f"{k}#{b}" if len(nc) > 1 else k)
+            for (i2, j2), t in nc[b][0].items():
+                if i2 in ia and j2 in isr:
+                    if any(P.get((i2, j2)) == t for P in n_paired):
+                        one_side["new_copies"] += 1
+                        copies_differ.add((ia[i2], isr[j2]))
+                    else:
+                        one_side["new"] += 1
+                        trace[(ia[i2], isr[j2])].add(f"{k}: new-only layer")
     traced: Counter[str] = Counter()
     rt, nt = ref.titres.table, new.titres.table
     for i, i2 in ag["pairs"]:
@@ -393,20 +460,34 @@ def compare_layers(
             cls = cell_class(rt[i][j], nt[i2][j2])
             if cls in (None, "equal"):
                 continue
-            traced[f"{cls}: {'readings differ' if trace.get((i, j)) else 'same readings'}"] += 1
+            if trace.get((i, j)):
+                why = "readings differ"
+            elif (i, j) in copies_differ:
+                why = "copies differ"
+            else:
+                why = "same readings"
+            traced[f"{cls}: {why}"] += 1
     return {
-        "unit": "readings: one titre of one layer at one (antigen, serum) position",
-        "paired_layers": len(set(r_at) & set(n_at)),
-        "ref_only_layers": sorted(k[0] for k in set(r_at) - set(n_at)),
-        "new_only_layers": sorted(k[0] for k in set(n_at) - set(r_at)),
-        # readings in matched rows from the layers on one side only
-        "one_side_layer_readings": {"ref": one_side["ref"], "new": one_side["new"]},
+        "unit": "readings: one titre of one distinct layer at one (antigen, serum) position",
+        "layers_held": {"ref": len(rl), "new": len(nl)},
+        "distinct_layers": {
+            "ref": sum(len(v) for v in rd.values()),
+            "new": sum(len(v) for v in nd.values()),
+        },
+        "paired_layers": len(layers),
+        "ref_only_layers": ref_only_layers,
+        "new_only_layers": new_only_layers,
+        # readings in matched rows from the layers on one side only: new data, or copies of a
+        # reading a paired layer of the same id holds
+        "one_side_layer_readings": {
+            x: one_side[x] for x in ("ref", "ref_copies", "new", "new_copies")
+        },
         "total": {x: total[x] for x in sorted(total)},
         # layers where a reading of matched rows differs or is on one side only; readings in
         # unmatched rows are a membership difference, counted in every layer's own entry
         "differing_layers": {k: v for k, v in layers.items() if set(v) & set(CELL_CLASSES[1:])},
         "layers": layers,
-        # each merged cell that differs (in matched rows), by whether its readings differ
+        # each merged cell that differs (in matched rows), by what its readings show
         "merged_cells_traced": dict(sorted(traced.items())),
     }
 

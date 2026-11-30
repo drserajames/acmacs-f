@@ -245,7 +245,7 @@ def test_layer_on_one_side_only_is_traced():
     new.titres.table[0][0] = Titre.parse("80")
     res = compare_layers(ref, new, ["d1"], ["d1", "d2"])
     assert res["new_only_layers"] == ["d2"]
-    assert res["one_side_layer_readings"] == {"ref": 0, "new": 1}
+    assert res["one_side_layer_readings"] == {"ref": 0, "ref_copies": 0, "new": 1, "new_copies": 0}
     assert res["merged_cells_traced"] == {"numeric: readings differ": 1}
 
 
@@ -255,3 +255,44 @@ def test_merged_lab_field_with_two_spellings():
     ref.info["l"] = "LAB+Lab"
     new = chart([ag(1)], [Serum(f"{TOWN}/1/2020", "LAB F1/20", annotations=("LAB",))], [["40"]])
     assert compare(ref, new)["sera"]["matched_by"] == {"serum_id": 1}
+
+
+def test_layer_copies_collapse_and_versions_pair_by_agreement():
+    """A chart that took in an earlier merge holds one table's layer three times, and two
+    versions of another table, the older first; copies are counted, not compared as extra
+    readings, and the current version pairs with the other side's table, whatever its rank."""
+    a, s = [ag(1), ag(2)], [sr(1)]
+    old, current = {(1, 0): "80"}, {(1, 0): "40"}
+    ref = layered(a, s, [{(0, 0): "40"}] * 3 + [old, current])
+    new = layered(a, s, [{(0, 0): "40"}, current])
+    ref.titres.table[1][0] = Titre.parse("57")  # merged 80 and 40
+    res = compare_layers(ref, new, ["d1", "d1", "d1", "d2", "d2"], ["d1", "d2"])
+    assert res["layers_held"] == {"ref": 5, "new": 2}
+    assert res["distinct_layers"] == {"ref": 3, "new": 2}
+    assert res["layers"]["d1"] == {"equal": 1, "copies_ref": 3, "copies_new": 1}
+    assert res["layers"]["d2#1"] == {"equal": 1}
+    assert res["ref_only_layers"] == ["d2#0"]
+    assert res["merged_cells_traced"] == {"numeric: readings differ": 1}
+
+
+def test_merged_difference_from_copies_alone():
+    a, s = [ag(1)], [sr(1)]
+    ref = layered(a, s, [{(0, 0): "40"}, {(0, 0): "40"}, {(0, 0): "80"}])
+    new = layered(a, s, [{(0, 0): "40"}, {(0, 0): "80"}])
+    ref.titres.table[0][0], new.titres.table[0][0] = Titre.parse("50"), Titre.parse("57")
+    res = compare_layers(ref, new, ["d1", "d1", "d2"], ["d1", "d2"])
+    assert res["merged_cells_traced"] == {"numeric: copies differ": 1}
+
+
+def test_unpaired_subset_version_counts_as_copies():
+    """An earlier version of a table that is a subset of the paired one: its readings are
+    copies, and a merged difference they cause is a weighting one."""
+    a, s = [ag(1), ag(2)], [sr(1)]
+    full, subset = {(0, 0): "40", (1, 0): "80"}, {(0, 0): "40"}
+    ref = layered(a, s, [full, subset])
+    new = layered(a, s, [full])
+    ref.titres.table[0][0] = Titre.parse("40")
+    res = compare_layers(ref, new, ["d1", "d1"], ["d1"])
+    assert res["ref_only_layers"] == ["d1#1"]
+    assert res["one_side_layer_readings"]["ref_copies"] == 1
+    assert res["merged_cells_traced"] == {}
