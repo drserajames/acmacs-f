@@ -1,0 +1,810 @@
+"""Round merge: one map per round, made the way the older pipeline made a round's local merge.
+
+    python -m af.chain.roundmerge <round.toml> <run.toml>
+
+Some of a round's maps were never chains: each round merged that folder's sources at once and
+relaxed the result. The sources are an optional previous round's map plus an EXPLICIT, ORDERED
+list of store table ids. Repeats are allowed and kept: the older pipeline appended tables the
+previous map already held, and the map it made depends on that, so af reproduces it bug for bug.
+The list is never a glob or a date range (design rules 2 and 6): what is merged is written down.
+
+Three shapes, each named in the file (`shape`), each deciding the merge and the relax:
+
+=====================  ========  ===========  =============================================
+shape                  previous  merge        relax (`starts` maps)
+=====================  ========  ===========  =============================================
+tables-scratch         no        simple       random starts
+previous-incremental   yes       incremental  incremental starts: the previous layout kept,
+                                              new points random
+previous-simple        yes       simple       random starts
+=====================  ========  ===========  =============================================
+
+Why a module of its own rather than a new kind of chain step: a chain's config is a date-ordered
+selection of distinct tables (ChainConfig refuses repeats and out-of-order lists) and its steps
+merge one table each; a round merge is neither. Rather than loosen those checks for every chain,
+this module has its own config and drives the chain ENGINE's parts unchanged: step 0 is the
+engine's own seed step (`_first_step`: the previous map bridged to the store's identities, its
+projection chosen and checked, exactly as a seeded chain's), and the one merge step uses the
+engine's Mapper, seeding, projections, basins and diagnostics, with `merge_many` doing the merge.
+Steps run through `af.pipeline`, so an unchanged round reruns nothing; the result is written as a
+chain.json (`mode = "round_merge"`) so the review page and `publish_chain` take it as they are.
+
+Acceptance (recorded, and fatal when it fails, before any relax is paid for): the merged chart's
+source list is the previous map's sources followed by each listed table's, in the listed order,
+one layer per source, and its length is `[acceptance] expected_sources`.
+
+Orientation is not baked: the previous map is recorded as the orientation reference, for the
+figure to orient to downstream.
+
+Example (`.../chains/<lab>/<group>/<variant>.toml`)::
+
+    name = "labx-h9-hi-round"
+    seed = 1
+    shape = "previous-incremental"
+    previous = "../../../references/<round>/<folder>/map.ace"
+
+    [previous_chart]              # as a chain's [seed_chart]
+    bridge = true
+    drop_serum_id_prefix = "LABX"
+
+    [tables]
+    dataset = "labx/h9-hi-turkey-labx"
+    sources = ["<table id>", "<table id>", "<table id>"]
+
+    [options]                     # af.chain.config.MapOptions, with `starts` for the one relax
+    starts = 1000
+    minimum_column_basis = "none"
+
+    [acceptance]
+    expected_sources = 12         # the previous map's sources + the listed ones
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import functools
+import json
+import logging
+import shutil
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from af.chain import bridge, select
+from af.chain.backend import Optimiser, default_optimiser
+from af.chain.config import (
+    ChainConfig,
+    ChainConfigError,
+    MapOptions,
+    SeedChart,
+    TableRef,
+    _require_explicit,
+    _sera_policy,
+    option_parameters,
+)
+from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
+from af.chain.engine import (
+    BRIDGE_RECORD,
+    CHAIN_RECORD,
+    CHOSEN,
+    STEP_RECORD,
+    Mapper,
+    SplitStarts,
+    StepResult,
+    _action,
+    _first_step,
+    _loop,
+    _map_chart,
+    _projections,
+    _search,
+    _sera_summary,
+    _step_seed,
+    _threads,
+    _write_step_record,
+    distinct_basins,
+    seed_split,
+    step_dir,
+)
+from af.chain.select import Selection, SeraPolicy
+from af.chart.ace import read_chart, read_json, write_chart
+from af.chart.merge import (
+    ColumnBasisConvention,
+    MergeOptions,
+    MergeReport,
+    MergeType,
+    chart_layers,
+    incremental_projection,
+    merge_many,
+)
+from af.chart.model import Chart
+from af.chart.sera import non_ferret
+from af.chart.titre import MergeSettings
+from af.pipeline import Pipeline, Step
+from af.run.job import Runner
+from af.run.local import LocalRunner
+from af.util.artefacts import Artefact, sha256_path
+from af.util.config import load_config, parse_config
+
+log = logging.getLogger(__name__)
+
+MODE = "round_merge"
+
+
+class RoundMergeError(RuntimeError):
+    """A round merge that ran but is not what its config says (acceptance)."""
+
+
+@dataclass(frozen=True)
+class Shape:
+    previous: bool  # merges a previous round's map first
+    merge: MergeType
+    relax: str  # "scratch" (random starts) or "incremental" (the merge's layout, new points random)
+
+
+SHAPES = {
+    "tables-scratch": Shape(False, MergeType.SIMPLE, "scratch"),
+    "previous-incremental": Shape(True, MergeType.INCREMENTAL, "incremental"),
+    "previous-simple": Shape(True, MergeType.SIMPLE, "scratch"),
+}
+
+# MapOptions keys a round file may not set: one relax, one merge, so `starts` replaces the chain's
+# two start counts, and the chain-only choices have no meaning here
+REFUSED_OPTIONS = ("scratch_starts", "incremental_starts", "merge_all", "step_choice")
+
+
+# ----------------------------------------------------------------------
+# config
+
+
+@dataclass(frozen=True)
+class RoundTables:
+    dataset: str
+    sources: list[str]  # ORDERED table ids, repeats allowed
+
+
+@dataclass(frozen=True)
+class Acceptance:
+    expected_sources: int  # the merged chart's source count: previous map's + listed
+
+
+@dataclass(frozen=True)
+class RoundSettings:
+    """The TOML schema. [options] is MapOptions plus `starts`, parsed in `_options`."""
+
+    name: str
+    seed: int
+    shape: str
+    tables: RoundTables
+    options: dict[str, Any]
+    acceptance: Acceptance
+    previous: Path | None = None
+    previous_chart: SeedChart | None = None
+    # only the ferret-only policy: point rules (remove, drop_cell, remove_by_sequence) are a
+    # chain's, and a round merge with them would need its own reading of rule 1 across repeats
+    select: Selection = field(default_factory=Selection)
+
+
+@dataclass
+class RoundMergeConfig:
+    """A resolved round merge: every listed id found, the previous map's sources counted."""
+
+    name: str
+    seed: int
+    shape: str
+    sources: list[TableRef]  # in the listed order, repeats kept
+    options: MapOptions  # the start count sits in the one relax's field, the other is 0
+    starts: int
+    expected_sources: int
+    tables_source: dict[str, str]
+    dataset: str
+    sera_policy: SeraPolicy = field(default_factory=SeraPolicy)
+    previous: Path | None = None
+    previous_chart: SeedChart | None = None
+    previous_sources: int = 0
+    # the store tables a bridge may pair with the previous map's layers: the dataset's tables
+    # dated from the previous map's first source on (none earlier can be in it)
+    bridge_tables: list[TableRef] = field(default_factory=list)
+
+    @property
+    def kind(self) -> Shape:
+        return SHAPES[self.shape]
+
+    @property
+    def bridged(self) -> bool:
+        return self.previous_chart is not None and self.previous_chart.bridge
+
+    def engine_view(self) -> ChainConfig:
+        """The chain engine's view of this round: the previous map as a seeded chain's seed, so
+        the engine's own step 0 and helpers serve unchanged. Its tables are the ones a bridge
+        pairs with (or, without a bridge, the distinct listed ones); it never steps them."""
+        distinct = {t.table_id: t for t in self.sources}
+        tables = (
+            self.bridge_tables
+            if self.bridged
+            else sorted(distinct.values(), key=lambda t: (t.date, t.suffix))
+        )
+        return ChainConfig(
+            self.name,
+            list(tables),
+            self.options,
+            self.seed,
+            first_map=self.previous,
+            sera_policy=self.sera_policy,
+            seed_chart=self.previous_chart,
+        )
+
+
+def _options(path: Path, raw: dict[str, Any], relax: str) -> tuple[MapOptions, int]:
+    """[options]: `starts` (required) and any MapOptions key but the chain-only ones."""
+    data = dict(raw)
+    refused = [k for k in REFUSED_OPTIONS if k in data]
+    if refused:
+        raise ChainConfigError(
+            f"{path}: [options] {', '.join(refused)} are a chain's; a round merge has one relax,"
+            " sized by `starts`"
+        )
+    if "starts" not in data:
+        raise ChainConfigError(f"{path}: [options] must state starts (the relax's map count)")
+    starts = data.pop("starts")
+    if isinstance(starts, bool) or not isinstance(starts, int) or starts < 1:
+        raise ChainConfigError(f"{path}: [options] starts must be a whole number above 0")
+    options = parse_config(data, MapOptions, base_dir=path.resolve().parent, source=path)
+    scratch, incremental = (starts, 0) if relax == "scratch" else (0, starts)
+    return dataclasses.replace(
+        options, scratch_starts=scratch, incremental_starts=incremental
+    ), starts
+
+
+def load_round_config(
+    path: Path, inputs_dir: Path, tables_store: Path, dataset: str | None = None
+) -> RoundMergeConfig:
+    """Read and resolve a round file, so that what can be found before any relax is found here:
+    an unknown shape, a previous map the shape does not take (or lacks), a listed id the store
+    does not have (all of them named, design rule 1), a source count that is not the expected one.
+
+    `dataset` is the variant's own `<lab>/<group>/<variant>` (from the file's path): `[tables]
+    dataset` must be its `<lab>/<group>`, one fact spelled twice."""
+    from af.chain.tables import tables_from_store
+
+    path = Path(path)
+    _require_explicit(path)  # minimum_column_basis stated, no renamed option
+    s = load_config(path, RoundSettings)
+    if s.shape not in SHAPES:
+        raise ChainConfigError(f"{path}: shape must be one of {sorted(SHAPES)}: {s.shape!r}")
+    shape = SHAPES[s.shape]
+    if shape.previous and s.previous is None:
+        raise ChainConfigError(f"{path}: shape {s.shape!r} needs `previous`, the previous map")
+    if not shape.previous and (s.previous is not None or s.previous_chart is not None):
+        raise ChainConfigError(f"{path}: shape {s.shape!r} takes no previous map")
+    if shape.previous and s.previous_chart is None:
+        raise ChainConfigError(
+            f"{path}: `previous` needs [previous_chart] (bridge = true or false, stated)"
+        )
+    if s.previous_chart is not None and s.previous_chart.af_only_tables != "leave-out":
+        raise ChainConfigError(
+            f"{path}: [previous_chart] af_only_tables is a chain's (a round merge steps nothing)"
+        )
+    sel = s.select
+    if sel.remove or sel.drop_cell or sel.remove_by_sequence:
+        raise ChainConfigError(
+            f"{path}: [select] in a round merge takes only the ferret-only policy"
+            " (non_ferret_sera, non_ferret_reason, non_ferret_markers)"
+        )
+    if dataset is not None and s.tables.dataset != dataset.rsplit("/", 1)[0]:
+        raise ChainConfigError(
+            f"{path}: [tables] dataset {s.tables.dataset!r} is not this variant's"
+            f" {dataset.rsplit('/', 1)[0]!r} (from its path)"
+        )
+    if not s.tables.sources:
+        raise ChainConfigError(f"{path}: [tables] sources lists no table")
+    options, starts = _options(path, s.options, shape.relax)
+
+    ref, tables = tables_from_store(tables_store, s.tables.dataset, inputs_dir, set())
+    by_id = {t.table_id: t for t in tables}
+    missing = [tid for tid in dict.fromkeys(s.tables.sources) if tid not in by_id]
+    if missing:
+        raise ChainConfigError(
+            f"{path}: {len(missing)} of {len(set(s.tables.sources))} listed table ids are not in"
+            f" {s.tables.dataset} ({ref.version}): {', '.join(missing)}"
+        )
+    sources = [by_id[tid] for tid in s.tables.sources]
+
+    previous_sources, bridge_tables = 0, []
+    if s.previous is not None:
+        assert s.previous_chart is not None
+        if not s.previous.is_file():
+            raise ChainConfigError(f"{path}: previous map missing: {s.previous}")
+        try:
+            dates = bridge.seed_layer_dates(
+                read_chart(s.previous), s.previous, s.previous_chart.source_dates_from
+            ).dates
+        except bridge.BridgeError as e:
+            raise ChainConfigError(f"{path}: the previous map's sources: {e}") from None
+        previous_sources = len(dates)
+        bridge_tables = [t for t in tables if t.date >= min(dates)]
+        if s.previous_chart.bridge and not bridge.seed_split(dates, bridge_tables).in_seed:
+            raise ChainConfigError(
+                f"{path}: the previous map shares no table with {s.tables.dataset}: nothing to"
+                " bridge its identities through"
+            )
+    total = previous_sources + len(sources)
+    if total != s.acceptance.expected_sources:
+        raise ChainConfigError(
+            f"{path}: [acceptance] expected_sources = {s.acceptance.expected_sources}, but the"
+            f" merge would have {total} ({previous_sources} from the previous map +"
+            f" {len(sources)} listed)"
+        )
+    return RoundMergeConfig(
+        name=s.name,
+        seed=s.seed,
+        shape=s.shape,
+        sources=sources,
+        options=options,
+        starts=starts,
+        expected_sources=s.acceptance.expected_sources,
+        tables_source=ref.to_json(),
+        dataset=s.tables.dataset,
+        sera_policy=_sera_policy(path, s.select),
+        previous=s.previous,
+        previous_chart=s.previous_chart,
+        previous_sources=previous_sources,
+        bridge_tables=bridge_tables,
+    )
+
+
+def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
+    """The round as chain.json's `config`: the keys a chain's review page and publish read
+    (name, options, tables, tables_source, first_map), plus the round's own."""
+    shape = cfg.kind
+    return {
+        "name": cfg.name,
+        "seed": cfg.seed,
+        "shape": cfg.shape,
+        "merge": shape.merge.value,
+        "relax": shape.relax,
+        "starts": cfg.starts,
+        "expected_sources": cfg.expected_sources,
+        # publish records it as an input, as it does a chain's seed
+        "first_map": None if cfg.previous is None else str(cfg.previous),
+        **({"previous_chart": cfg.previous_chart.to_json()} if cfg.previous_chart else {}),
+        # Orientation is a figure-time choice: the previous map is named, never baked in
+        "orientation_reference": None if cfg.previous is None else str(cfg.previous),
+        "tables_source": cfg.tables_source,
+        "selection": {"dataset": cfg.dataset, "sources": [t.table_id for t in cfg.sources]},
+        "options": option_parameters(cfg.options),
+        "non_ferret_sera": cfg.sera_policy.to_json(),
+        "tables": [
+            {
+                "position": k,
+                "table_id": t.table_id,
+                "path": str(t.path),
+                "date": t.date.isoformat(),
+                "suffix": t.suffix,
+                "warnings": list(t.warnings),
+                **({"repeat_drops": list(t.repeat_drops)} if t.repeat_drops else {}),
+                **({"distinct_marked": list(t.distinct_marked)} if t.distinct_marked else {}),
+            }
+            for k, t in enumerate(cfg.sources)
+        ],
+    }
+
+
+# ----------------------------------------------------------------------
+# acceptance
+
+
+def chart_sources(chart: Chart) -> list[dict[str, Any]]:
+    """A chart's source list as a merge builds it: its `S`, or the chart itself for one table."""
+    return [{k: v for k, v in s.items() if k != "S"} for s in (chart.info.get("S") or [chart.info])]
+
+
+def acceptance(
+    merged: Chart, previous: Chart | None, tables: list[Chart], ids: list[str], expected: int
+) -> dict[str, Any]:
+    """Whether the merged chart's sources are the previous map's followed by each listed table's,
+    in order, one layer each, `expected` in all. Every mismatch is listed, not just the first."""
+    want = (chart_sources(previous) if previous is not None else []) + [
+        s for t in tables for s in chart_sources(t)
+    ]
+    got = chart_sources(merged)
+    layers = len(chart_layers(merged))
+    first = len(want) - len(ids)
+    labels = ["previous"] * first + ids
+    wrong = [
+        {"position": k, "source": labels[k] if k < len(labels) else None,
+         "expected": want[k] if k < len(want) else None, "merged": got[k] if k < len(got) else None}
+        for k in range(max(len(want), len(got)))
+        if k >= len(want) or k >= len(got) or want[k] != got[k]
+    ]  # fmt: skip
+    problems = [f"{len(wrong)} source(s) differ from the configured list"] if wrong else []
+    if len(got) != expected:
+        problems.append(f"{len(got)} sources, expected {expected}")
+    if layers != len(got):
+        problems.append(f"{layers} titre layers for {len(got)} sources")
+    return {
+        "passed": not problems,
+        "expected_sources": expected,
+        "sources": len(got),
+        "layers": layers,
+        "previous_sources": first,
+        "listed": len(ids),
+        "repeats": {tid: n for tid, n in Counter(ids).items() if n > 1},
+        "problems": problems,
+        "differing": wrong,
+    }
+
+
+# ----------------------------------------------------------------------
+# steps
+
+
+def _merge_options(cfg: RoundMergeConfig) -> MergeOptions:
+    o = cfg.options
+    return MergeOptions(
+        merge_type=MergeType.SIMPLE,  # merge_many; an incremental shape adds the layout after
+        combine_copied_references=o.combine_copied_references,
+        titres=MergeSettings(sd_limit=o.sd_limit),
+        column_bases=ColumnBasisConvention(o.column_bases),
+    )
+
+
+def _merge_record(merged: Chart, report: MergeReport | None, labels: list[str]) -> dict:
+    """The merge's counts, and what each merged source did to the points (merge_many's steps:
+    one per source after the first)."""
+    out: dict[str, Any] = {
+        "antigens": merged.n_antigens,
+        "sera": merged.n_sera,
+        "layers": len(chart_layers(merged)),
+    }
+    if report is not None:
+        out["outcomes"] = {str(k): int(v) for k, v in sorted(report.outcomes.items())}
+        out["steps"] = [
+            {"source": label, **step.to_dict()}
+            for label, step in zip(labels[1:], report.steps, strict=True)
+        ]
+    return out
+
+
+def _round_merge_step(
+    cfg: RoundMergeConfig,
+    directory: Path,
+    runner: Runner,
+    *,
+    index: int,
+    mapper: Mapper,
+    previous_path: Path | None,
+) -> None:
+    """Merge the previous map (if any) and every listed table at once, check the sources, relax."""
+    o, shape, view = cfg.options, cfg.kind, cfg.engine_view()
+    previous = read_chart(previous_path) if previous_path is not None else None
+    tables, sera = [], {}
+    for t in cfg.sources:  # each occurrence read and filtered alike: repeats merge as listed
+        table, sera[t.table_id] = select.apply_sera_policy(cfg.sera_policy, read_chart(t.path))
+        tables.append(table)
+    charts = ([previous] if previous is not None else []) + tables
+    labels = (["previous"] if previous is not None else []) + [t.table_id for t in cfg.sources]
+    report: MergeReport | None = None
+    if len(charts) == 1:
+        merged = charts[0]
+    else:
+        merged, report = merge_many(charts, _merge_options(cfg))
+    merged.projections = []
+    if shape.merge == MergeType.INCREMENTAL:
+        assert previous is not None and cfg.previous_chart is not None
+        merged.projections = [
+            incremental_projection(previous, merged, cfg.previous_chart.projection)
+        ]
+    write_chart(merged, directory / "merge.ace")
+    ids = [t.table_id for t in cfg.sources]
+    accepted = acceptance(merged, previous, tables, ids, cfg.expected_sources)
+    if not accepted["passed"]:
+        (directory / "acceptance.json").write_text(json.dumps(accepted, indent=1, default=str))
+        raise RoundMergeError(
+            f"{cfg.name}: the merged sources are not the configured list:"
+            f" {'; '.join(accepted['problems'])} (see {directory / 'acceptance.json'})"
+        )
+
+    arrays = merged.optimiser_arrays(
+        o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
+    )
+    arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
+    inputs = ([previous_path] if previous_path is not None else []) + [t.path for t in cfg.sources]
+    seed = _step_seed(view, index, inputs)
+    start = None
+    if shape.relax == "incremental":
+        start = merged.projections[0].layout.copy()
+        start[arrays["disconnected"]] = np.nan
+    maps = mapper.make(
+        runner,
+        f"{cfg.name}/{index:04d}/{shape.relax}",
+        arrays,
+        cfg.starts,
+        o.dimensions,
+        seed,
+        start,
+        move_groups=o.move_groups,
+        resolve_best=o.resolve_best,
+        move_lower=o.move_lower,
+        move_lower_rule=o.move_lower_rule,
+    )
+    chart = _map_chart(
+        merged,
+        _projections(distinct_basins(maps, o.projections_to_keep), arrays, o.minimum_column_basis),
+    )
+    write_chart(chart, directory / f"{shape.relax}.ace")
+    shutil.copyfile(directory / f"{shape.relax}.ace", directory / CHOSEN)
+    record: dict[str, Any] = {
+        "index": index,
+        "table_id": ids[-1],
+        "round_merge": {
+            "shape": cfg.shape,
+            "merge": shape.merge.value,
+            "relax": shape.relax,
+            "starts": cfg.starts,
+        },
+        "sources": [
+            {"position": k, "table_id": t.table_id, "table_sha256": sha256_path(t.path)}
+            for k, t in enumerate(cfg.sources)
+        ],
+        **(
+            {
+                "previous": {
+                    "source": str(cfg.previous),
+                    "seeded_from_sha256": sha256_path(previous_path),
+                    "sources": cfg.previous_sources,
+                    "projection": cfg.previous_chart.projection if cfg.previous_chart else 0,
+                },
+                "orientation_reference": str(cfg.previous),
+            }
+            if previous_path is not None
+            else {}
+        ),
+        "optimiser": mapper.optimiser.name,
+        "chosen": shape.relax,
+        "stress": {shape.relax: maps[0]["stress"]},
+        "start_stresses": {shape.relax: [r["stress"] for r in maps]},
+        **_search(mapper.optimiser, {shape.relax: maps}),
+        "trapped_loop": {shape.relax: _loop(maps)},
+        "merge": _merge_record(merged, report, labels),
+        "non_ferret_sera": sera,
+        "acceptance": accepted,
+    }
+    diagnostics = step_diagnostics(
+        chart, previous, None, None, arrays, mapper.optimiser, view, report
+    )
+    # control_flags are the flags one step's own table newly completes; with every source merged
+    # at once they would be the last table's read as the whole map's (as for merge_all)
+    diagnostics.pop("control_flags", None)
+    diagnostics.update(run_threads({shape.relax: _threads(maps)}))
+    diagnostics.update(two_position_points(chart, maps))
+    if o.move_groups:
+        diagnostics["group_moves"] = group_moves(chart, _loop(maps).get("groups"))
+    record["diagnostics"] = diagnostics
+    _write_step_record(directory, record, mapper)
+
+
+def _ace(path: Path) -> object:
+    return read_json(path)
+
+
+def _json(path: Path) -> object:
+    return json.loads(path.read_text())
+
+
+def _removes_sera(cfg: RoundMergeConfig) -> bool:
+    """Whether the ferret-only policy takes any serum out of the listed tables. Only then is it a
+    step parameter: its markers file's path would otherwise remake an unchanged round moved to
+    another machine (engine._removes_sera, for the listed tables rather than a chain's)."""
+    if cfg.sera_policy.mode != "exclude":
+        return False
+    markers = list(cfg.sera_policy.markers)
+    distinct = {t.table_id: t.path for t in cfg.sources}
+    return any(non_ferret(read_chart(p), markers).non_ferret for p in distinct.values())
+
+
+def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]:
+    """Step 0 is the previous map as a seeded chain's step 0 (when the shape has one); the last
+    step merges and relaxes. Every source is an input of that step, repeats under their position."""
+    view = cfg.engine_view()
+    common: dict[str, Any] = {
+        "round_merge": cfg.name,
+        "shape": cfg.shape,
+        "options": option_parameters(cfg.options),
+        "starts": cfg.starts,
+        "optimiser": mapper.optimiser.name,
+        "seed": cfg.seed,
+    }
+    if _removes_sera(cfg):  # as a chain: the policy (with its markers' path) keys a step only
+        common["non_ferret_sera"] = cfg.sera_policy.to_json()  # when it removes a serum here
+    if mapper.optimiser.numerics is not None:
+        common["numerics"] = mapper.optimiser.numerics
+    if cfg.options.move_lower:
+        rule = mapper.optimiser.move_lower_rule(cfg.options.move_lower_rule)
+        if rule is None:
+            raise ChainConfigError(f"{cfg.name}: move_lower needs an optimiser with the rule")
+        common["move_lower_rule"] = rule
+    if cfg.previous_chart is not None:
+        common["previous_chart"] = cfg.previous_chart.to_json()
+    steps: list[Step] = []
+    previous_chosen: Path | None = None
+    if cfg.previous is not None:
+        d0 = step_dir(root, 0)
+        # which store tables the previous map holds: the engine's own split, as for a chain
+        split = seed_split(view) if cfg.bridged else None
+        outputs = [d0 / CHOSEN, d0 / STEP_RECORD] + ([d0 / BRIDGE_RECORD] if split else [])
+        inputs = {"source": cfg.previous}
+        if split is not None:  # the converted map follows the shared tables' content too
+            inputs |= {f"bridge {t.table_id}": t.path for t, _ in split.in_seed}
+        steps.append(
+            Step(
+                name="step-0000",
+                action=_action(
+                    functools.partial(_first_step, view, mapper=mapper, split=split), d0
+                ),
+                inputs=inputs,
+                outputs=[Artefact(p, parse=_ace if p.suffix == ".ace" else _json) for p in outputs],
+                parameters={**common, "index": 0, "source": cfg.previous.name},
+            )
+        )
+        previous_chosen = d0 / CHOSEN
+    index = len(steps)
+    d = step_dir(root, index)
+    inputs = {"previous": previous_chosen} if previous_chosen is not None else {}
+    inputs |= {f"source-{k:04d}": t.path for k, t in enumerate(cfg.sources)}
+    outputs = [d / n for n in ("merge.ace", f"{cfg.kind.relax}.ace", CHOSEN)]
+    steps.append(
+        Step(
+            name=f"step-{index:04d}",
+            action=_action(
+                functools.partial(
+                    _round_merge_step,
+                    cfg,
+                    index=index,
+                    mapper=mapper,
+                    previous_path=previous_chosen,
+                ),
+                d,
+            ),
+            inputs=inputs,
+            outputs=[Artefact(p, parse=_ace) for p in outputs]
+            + [Artefact(d / STEP_RECORD, parse=_json)],
+            parameters={
+                **common,
+                "index": index,
+                "sources": [t.table_id for t in cfg.sources],
+                "expected_sources": cfg.expected_sources,
+            },
+        )
+    )
+    return steps
+
+
+def run_round_merge(
+    cfg: RoundMergeConfig,
+    root: Path,
+    optimiser: Optimiser | None = None,
+    runner: Runner | None = None,
+    split: SplitStarts | None = None,
+    site: str | None = None,
+) -> list[StepResult]:
+    """Run or resume the round merge in `root` (af.store.Work: <work>/chains/<dataset>) and write
+    its chain.json; returns every step, skipped or remade."""
+    optimiser = optimiser or default_optimiser()
+    root = Path(root)
+    steps = round_steps(cfg, root, Mapper(optimiser, split, site))
+    pipeline = Pipeline(steps, state_dir=root / "state", runner=runner or LocalRunner(), root=root)
+    outcomes = pipeline.run()
+    results = [
+        StepResult(
+            i,
+            step_dir(root, i),
+            o.status == "skipped",
+            json.loads((step_dir(root, i) / STEP_RECORD).read_text()),
+        )
+        for i, o in enumerate(outcomes)
+    ]
+    _write_record(root, cfg, results, optimiser, n_steps=len(steps))
+    return results
+
+
+def _write_record(
+    root: Path, cfg: RoundMergeConfig, results: list[StepResult], optimiser: Optimiser, n_steps: int
+) -> None:
+    """chain.json, in the chain's layout (so the review page and publish read it) with the round's
+    mode, shape and acceptance at the top."""
+    last = results[-1].record if results else {}
+    doc: dict[str, Any] = {
+        "mode": MODE,
+        "config": config_to_json(cfg),
+        "optimiser": optimiser.name,
+        **({"numerics": optimiser.numerics} if optimiser.numerics is not None else {}),
+        **({"refine_best": optimiser.refine_best} if optimiser.refine_best is not None else {}),
+        "complete": len(results) == n_steps,
+        "acceptance": last.get("acceptance"),
+        "steps": [
+            {
+                "index": r.index,
+                "directory": str(r.directory.relative_to(root)),
+                "table_id": r.record["table_id"],
+                "chosen": r.record["chosen"],
+                "chosen_file": CHOSEN,
+                "reused": r.reused,
+            }
+            for r in results
+        ],
+        "non_ferret_sera": _sera_summary(cfg.engine_view(), results, root),
+        "stale_step_directories": sorted(
+            p.name
+            for p in (root / "steps").iterdir()
+            if p.is_dir() and not p.name.startswith(".") and int(p.name) >= n_steps
+        ),
+    }
+    tmp = root / (CHAIN_RECORD + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=1))
+    tmp.replace(root / CHAIN_RECORD)
+
+
+# ----------------------------------------------------------------------
+# command line
+
+
+def main(argv: list[str]) -> int:
+    from af.chain.__main__ import RunSettings, _optimiser, dataset_from_path
+    from af.chain.publish import publish_chain
+    from af.chain.review import build_review
+    from af.pipeline.config import make_runner
+    from af.run.runtime import release_info, require_python
+    from af.store.work import Work
+
+    parser = argparse.ArgumentParser(
+        prog="python -m af.chain.roundmerge", description=__doc__.split("\n")[0]
+    )
+    parser.add_argument("round", type=Path, help="round merge config (TOML)")
+    parser.add_argument("run", type=Path, help="run config (TOML), as for python -m af.chain")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+    dataset = dataset_from_path(args.round)
+    run = load_config(args.run, RunSettings)
+    if run.python is not None:
+        require_python(run.python)
+    release = release_info()
+    log.info(
+        "%s: af %s", dataset, release["commit"] if release else f"not a release ({sys.executable})"
+    )
+    work = Work.open(run.paths.work).dataset("chains", dataset)
+    cfg = load_round_config(
+        args.round, inputs_dir=work.root / "inputs", tables_store=run.paths.store, dataset=dataset
+    )
+    split = SplitStarts(run.split.chunks, work.tmp, run.split.threads) if run.split else None
+    results = run_round_merge(
+        cfg,
+        work.root,
+        optimiser=_optimiser(run),
+        runner=make_runner(run.runner, args.run, default_work_dir=work.root / "jobs"),
+        split=split,
+        site=run.site,
+    )
+    log.info(
+        "%s: %s, %d source(s) + %d from the previous map; acceptance passed; %d step(s) remade",
+        dataset,
+        cfg.shape,
+        len(cfg.sources),
+        cfg.previous_sources,
+        sum(1 for r in results if not r.reused),
+    )
+    log.info("review page: %s", build_review(work.root))
+    if run.publish:
+        log.info("published %s", publish_chain(run.paths.store, dataset, work.root))
+    return 0
+
+
+if __name__ == "__main__":
+    from af.run.job import run_main
+
+    run_main(lambda: main(sys.argv[1:]))  # Ctrl-C / SIGTERM stop it at once

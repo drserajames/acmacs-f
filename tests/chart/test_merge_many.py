@@ -11,7 +11,16 @@ import random
 import numpy as np
 import pytest
 
-from af.chart.merge import MergeError, MergeOptions, MergeStep, MergeType, merge, merge_many
+from af.chart.merge import (
+    MergeError,
+    MergeOptions,
+    MergeStep,
+    MergeType,
+    incremental_projection,
+    merge,
+    merge_many,
+)
+from af.chart.model import Projection
 
 from .test_merge import AG, SR, table
 
@@ -167,3 +176,26 @@ def test_report_to_dict_is_json_with_stable_keys():
     assert sum(d["outcomes"].values()) == len(
         {k for layer in merge_many(random_tables(5), SIMPLE)[0].titres.layers for k in layer}
     )
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_incremental_projection_after_merge_many_is_the_incremental_fold(seed):
+    """A round merge (af.chain.roundmerge) carries the previous map's layout with this: the same
+    start layout as folding incremental merges over the tables, NaN for every new point."""
+    first, *rest = random_tables(seed)
+    rng = np.random.default_rng(seed)
+    first.projections = [Projection(rng.normal(size=(first.n_points, 2)), stress=1.0)]
+    incremental = MergeOptions(merge_type=MergeType.INCREMENTAL, combine_copied_references=True)
+    by_fold = fold([first, *rest], incremental)[0].projections[0].layout
+    merged, _ = merge_many([first, *rest], SIMPLE)
+    carried = incremental_projection(first, merged).layout
+    np.testing.assert_array_equal(np.isnan(carried), np.isnan(by_fold))
+    np.testing.assert_array_equal(carried[~np.isnan(carried)], by_fold[~np.isnan(by_fold)])
+
+
+def test_incremental_projection_refuses_a_merge_that_moved_chart1s_points():
+    first, second = random_tables(3)[:2]
+    first.projections = [Projection(np.zeros((first.n_points, 2)), stress=1.0)]
+    merged, _ = merge_many([second, first], SIMPLE)
+    with pytest.raises(MergeError, match="first and in order"):
+        incremental_projection(first, merged)

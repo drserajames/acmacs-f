@@ -613,6 +613,24 @@ def _merge_info(chart1: Chart, chart2: Chart) -> dict:
     return info
 
 
+def incremental_projection(
+    chart1: Chart, merged: Chart, projection: int | None = None
+) -> Projection:
+    """chart1's layout carried into `merged`, new points NaN: what an incremental merge starts
+    from. `merged` must keep chart1's points first and in order, as `merge` does and as
+    `merge_many` does for its first chart. So a `merge_many` whose first chart is chart1, given
+    this projection, is the fold of incremental merges: each step of the fold copies the running
+    layout and adds NaN rows, which leaves chart1's layout on chart1's points and NaN elsewhere.
+    Checked here, because a merge that reordered points would carry a layout onto other points.
+    """
+    ag = [a.name for a in chart1.antigens], [a.name for a in merged.antigens[: chart1.n_antigens]]
+    sr = [s.name for s in chart1.sera], [s.name for s in merged.sera[: chart1.n_sera]]
+    for kind, (ours, theirs) in (("antigen", ag), ("serum", sr)):
+        if ours != theirs:
+            raise MergeError(f"the merge does not keep chart1's {kind}s first and in order")
+    return _incremental_projection(chart1, merged, projection)
+
+
 def _incremental_projection(
     chart1: Chart, merged: Chart, projection: int | None = None
 ) -> Projection:
