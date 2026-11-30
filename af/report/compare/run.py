@@ -398,8 +398,15 @@ def recorded_orientation_why(recorded: dict[str, Any]) -> str:
     )
 
 
+# Set to UNMEASURED when both sides hold the same layout (maps.IDENTICAL_MAX). "max displacement"
+# is deliberately NOT here: 00-v26 ruled (30 Nov 2026) that an identical layout must report the
+# maximum and PASS rather than read UNMEASURED, because a check that can never read ok is a clean
+# pass over nothing in a new costume. NB the value it reports is NOT 0: "identical" means every
+# point is inside the floor, and on Feb the measured maxima are 6.5e-05 to 7.3e-05 u, which pass
+# 1e-3 with two orders to spare. A real move past the floor leaves the identical-layout state
+# altogether and is gated either way, so this changes which word is printed, not what is caught.
 DISPLACEMENT_CHECKS = ("median displacement (not gated)", "p95 displacement",
-                       "max displacement", "frac moved > 1",
+                       "frac moved > 1",
                        "clade centroid max diff", "p95 displ, bases agree (not gated)")  # fmt: skip
 
 
@@ -877,9 +884,26 @@ def _depth_checks(depth: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def depth_scale_text(scale: float) -> str:
+    """The depth scale with its direction spelled out, because a bare ratio was read backwards.
+
+    ``scale`` is reference / new (compare_depths fits the factor that maps the new depths onto the
+    reference's). Feb's B/Vic scale of 0.449 was taken to mean af's depths were half the shipped
+    tree's; they are 2.2x it. The direction is therefore stated in words wherever the number is
+    printed, and never left to the reader (05 and 00-v26, 30 Nov 2026)."""
+    if math.isnan(scale) or scale <= 0:
+        return f"depth scale {scale:.4f} (reference / new)"
+    side = "deeper" if scale < 1 else "shallower"
+    return (f"depth scale {scale:.4f} = reference / new, so af's depths are {1 / scale:.4g}x the "
+            f"reference's: af is {side}")  # fmt: skip
+
+
 def _depth_notes(slot: str, dep: dict[str, Any]) -> list[str]:
-    """What a reader needs beside the depth columns: units, how many leaves moved, and which."""
+    """What a reader needs beside the depth columns: the scale's direction, units, how many leaves
+    moved, and which."""
     out = []
+    if dep.get("tested"):
+        out.append(f"- {slot}: {depth_scale_text(dep['scale'])}")
     unit = dep.get("unit", {})
     ru, nu = unit.get("ref"), unit.get("new")
     if ru and nu and ru != nu:
@@ -972,11 +996,9 @@ def markdown(
             notes += [f"- {row['slot']}: {w}" for w in row.get("warnings", [])]
             if orientation := maps.orientation_text(row["detail"].get("procrustes", {})):
                 notes.append(f"- {row['slot']}: {orientation}")
-            # the limit the check itself used, so the note cannot disagree with the table
-            max_limit = next(
-                (c["limit"] for c in row["checks"] if c["check"] == "max displacement"), None
-            )
-            if worst := maps.max_point_text(row["detail"].get("procrustes", {}), max_limit):
+            # the slot's own check, so the note cannot disagree with the table
+            max_check = next((c for c in row["checks"] if c["check"] == "max displacement"), None)
+            if worst := maps.max_point_text(row["detail"].get("procrustes", {}), max_check):
                 notes.append(f"- {row['slot']}: {worst}")
             if stress := maps.stress_text(row["detail"].get("stress", {})):
                 notes.append(f"- {row['slot']}: {stress}")

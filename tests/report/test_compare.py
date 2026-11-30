@@ -742,6 +742,42 @@ def test_tree_depth_tells_a_rescale_from_a_local_change() -> None:
     assert {m["name"] for m in res["movers"][:5]} <= {f"leaf{i}" for i in range(10)}
 
 
+def test_the_depth_scale_says_which_tree_is_deeper() -> None:
+    """The direction, pinned both ways and in words. Feb's B/Vic scale of 0.449 was read as af's
+    depths being half the shipped tree's; it is reference / new, so af was 2.2x as deep. A bare
+    ratio is not reported on its own any more (05 and 00-v26, 30 Nov 2026)."""
+    from af.report.compare.run import depth_scale_text
+
+    names = [f"leaf{i}" for i in range(40)]
+    clades, sections = ["P"] * 40, [("P", 0, 39)]
+    depths = [0.001 * (i + 1) for i in range(40)]
+    ref = _with_depths(_tree_doc(names, clades, sections), depths)
+
+    # the real shape: the new tree is DEEPER, which gives a scale BELOW 1
+    deeper = _with_depths(_tree_doc(names, clades, sections), [d * 2.227 for d in depths])
+    res = trees.compare_figures(ref, deeper)["depth"]
+    assert res["scale"] == pytest.approx(1 / 2.227)
+    assert res["scale"] < 1
+    text = depth_scale_text(res["scale"])
+    assert "reference / new" in text and "2.227x the reference's" in text and "af is deeper" in text
+
+    # and the other way, so a sign error cannot pass: shallower gives a scale above 1
+    shallower = _with_depths(_tree_doc(names, clades, sections), [d * 0.5 for d in depths])
+    res = trees.compare_figures(ref, shallower)["depth"]
+    assert res["scale"] == pytest.approx(2.0) and res["scale"] > 1
+    assert "af is shallower" in depth_scale_text(res["scale"])
+    assert "0.5x the reference's" in depth_scale_text(res["scale"])
+
+    # the cross-round table's unit names the same direction as the number
+    assert aggregate_meta("depth scale (not gated)") == "ratio of tree depths, reference / new"
+
+
+def aggregate_meta(check: str) -> str:
+    from af.report.compare.aggregate import CHECK_META
+
+    return CHECK_META[check][0]
+
+
 def test_tree_depth_not_tested_without_the_field() -> None:
     from af.report.compare.run import TreeLimits, tree_checks
 
@@ -1384,26 +1420,35 @@ def test_a_gated_max_catches_the_point_every_other_limit_lets_through() -> None:
     # and it is the ONLY check that fails: the others are what let the point through
     assert [c["check"] for c in checks.values() if c["ok"] is False] == ["max displacement"]
     # the note now says the limit instead of claiming nothing was gated
-    text = maps.max_point_text(res["procrustes"], gated.max_displacement_max)
+    text = maps.max_point_text(res["procrustes"], checks["max displacement"])
     assert "limit 0.001 u" in text and "not gated" not in text
 
 
-def test_a_max_limit_at_the_identical_floor_reads_unmeasured_rather_than_passing() -> None:
-    """What a limit AT ``IDENTICAL_MAX`` can and cannot say, which is not obvious: a layout whose
-    worst point is inside the floor is declared identical, and every displacement check -- the max
-    among them -- is then UNMEASURED, not a pass. So a max gated at 1e-3 reads n/t or FAIL and
-    never "ok". That is consistent (inside the floor the two layouts count as the same map), but
-    it means adopting the limit does not turn any current n/t into a pass. Raised with 00 as a
-    question rather than changed here: the identical-layout rule is not this seat's to alter."""
+def test_an_identical_layout_still_reports_and_gates_the_max(tmp_path: Path) -> None:
+    """00-v26's ruling (30 Nov 2026): an identical layout must report the maximum and PASS, not
+    read UNMEASURED, because a check that can never read ok is a clean pass over nothing. Note the
+    value is NOT 0 -- "identical" means every point is inside IDENTICAL_MAX, and the number
+    reported is the real measured max. The other displacement checks are still UNMEASURED there."""
     a = _cloud(60, 36)
     inside = [*a]
     inside[3] = (a[3][0] + 5e-4, a[3][1])  # one point moved, but under the floor
     res_in = maps.compare(_map(a, ["X"] * 60), _map(inside, ["X"] * 60))
-    assert res_in["procrustes"]["max"] < maps.IDENTICAL_MAX
     assert res_in["procrustes"]["identical_layout"]
-    cell = next(c for c in map_checks(res_in, MapLimits(max_displacement_max=1e-3))
-                if c["check"] == "max displacement")  # fmt: skip
-    assert cell["ok"] is None and cell["not_tested"] == "identical layout on both sides"
+    measured = res_in["procrustes"]["max"]
+    assert 0 < measured < maps.IDENTICAL_MAX  # inside the floor, and not zero
+    checks = {c["check"]: c for c in map_checks(res_in, MapLimits(max_displacement_max=1e-3))}
+    mx = checks["max displacement"]
+    assert mx["ok"] is True and mx["value"] == measured and "not_tested" not in mx
+    # the siblings keep the exemption: they are the ones that compare a map with itself
+    assert checks["p95 displacement"]["ok"] is None
+    assert checks["p95 displacement"]["not_tested"] == "identical layout on both sides"
+    # nothing to chase while it passes, but a round gating BELOW the floor fails and names it
+    assert maps.max_point_text(res_in["procrustes"], mx) == ""
+    tight = {c["check"]: c for c in map_checks(res_in, MapLimits(max_displacement_max=1e-9))}
+    assert tight["max displacement"]["ok"] is False
+    assert "largest single move" in maps.max_point_text(
+        res_in["procrustes"], tight["max displacement"]
+    )
 
     outside = [*a]
     outside[3] = (a[3][0] + 0.05, a[3][1])  # over the floor, under every other limit
@@ -1444,7 +1489,10 @@ def test_an_identical_layout_reports_no_worst_point_to_chase() -> None:
     assert maps.max_point_text(res["procrustes"]) == ""
     check = next(c for c in map_checks(res, MapLimits()) if
                  c["check"] == "max displacement")  # fmt: skip
-    assert check["ok"] is None and check["not_tested"] == "identical layout on both sides"
+    # the two sides hold the SAME points here, so the max really is 0 and there is nothing to
+    # chase; it is reported rather than exempted, and ungated because this round sets no limit
+    assert check["value"] == 0.0 and check["limit"] is None and check["ok"] is None
+    assert "not_tested" not in check
 
 
 def test_the_worst_point_can_be_a_serum_and_says_so() -> None:

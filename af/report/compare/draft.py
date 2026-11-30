@@ -93,9 +93,8 @@ def _context(row: dict[str, Any], check: str) -> str:
         p = d.get("procrustes", {})
         if p:
             turn = maps.orientation_text(p) or f"rotation {_fmt(p['rotation_deg'])} deg"
-            limit = next((c["limit"] for c in _checks(row) if c["check"] == "max displacement"),
-                         None)  # fmt: skip
-            worst = maps.max_point_text(p, limit) or f"max {_fmt(p['max'])} u"
+            mx = next((c for c in _checks(row) if c["check"] == "max displacement"), None)
+            worst = maps.max_point_text(p, mx) or f"max {_fmt(p['max'])} u"
             return (f"p95 {_fmt(p['p95'])} u, {worst}, {_fmt(100 * p['frac_gt_1'])}% > 1 u, "
                     f"{turn}, RMSD {_fmt(p['rmsd'])}")  # fmt: skip
     if check == "clade ARI":

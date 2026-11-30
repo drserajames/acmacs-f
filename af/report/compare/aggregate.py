@@ -75,7 +75,12 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "sections resolved": (FLAG, "T2"),
     "large split transfer min": ("transfer support, worst large split", "T2"),
     "large split exact recovery (not gated)": ("fraction of large splits recovered exactly", "T2"),
-    "depth scale (not gated)": ("ratio of tree depths, new / reference", "T1"),
+    # reference / new, NOT new / reference: the factor that maps the new depths onto the
+    # reference's, which is the direction compare_depths fits and subtracts. The label said the
+    # other way round until 30 Nov 2026, and Feb's B/Vic 0.449 was read as af's depths being half
+    # the shipped tree's when they are 1/0.449 = 2.2x it (05; the sign of the per-leaf difference
+    # is the independent check). Below 1 means af is DEEPER.
+    "depth scale (not gated)": ("ratio of tree depths, reference / new", "T1"),
     "depth p95 abs diff (not gated)": ("tree depth units", "T1"),
     "depth p95 abs diff scaled (not gated)": ("reference tree depth units", "T1"),
     # geo

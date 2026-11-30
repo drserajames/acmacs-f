@@ -179,8 +179,8 @@ def test_a_record_written_before_a_check_was_renamed_still_aggregates(tmp_path: 
         if check["check"] == "max displacement":
             check["check"] = "max displacement (not gated)"
             check["limit"] = None  # as it was written: reported, nothing gated
-    before = _round(tmp_path, "before", [old])
-    after = _round(tmp_path, "after", [_map_row("map/alpha/all", "ok")])
+    before = _round(tmp_path, "before", [old], round_="BEFORE")
+    after = _round(tmp_path, "after", [_map_row("map/alpha/all", "ok")], round_="AFTER")
     view = aggregate.aggregate(
         [aggregate.read_round("BEFORE", before), aggregate.read_round("AFTER", after)]
     )

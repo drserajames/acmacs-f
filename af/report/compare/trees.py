@@ -743,7 +743,10 @@ def compare_depths(ref: list[dict[str, Any]], new: list[dict[str, Any]]) -> dict
     """Root-to-tip distance (the optional leaf "depth") of the same leaves in two figures.
 
     Raw |difference|, and the residual after one scale factor mapping new onto ref: the MEDIAN of
-    the per-leaf ratios ref/new. A uniform rescale of the tree (another substitution model,
+    the per-leaf ratios ref/new. **The scale is reference / new, so a scale BELOW 1 means the new
+    tree is deeper**; it is printed with that direction in words
+    (:func:`af.report.compare.run.depth_scale_text`), because a bare 0.449 was read as af being
+    half as deep when it is 2.2x as deep. A uniform rescale of the tree (another substitution model,
     another alignment length) leaves the fitted residual near zero; a change to some edges (a
     reroot moving where leaves attach, a different topology) does not. The median, not least
     squares, because least squares absorbs part of a local change into the scale: on a real tree
