@@ -128,7 +128,8 @@ class Count:
         return {"n": self.n, "unit": self.unit}
 
 
-FIGURES = "figures"
+# A figure compared against two references (Feb's two colourings) is two comparisons.
+FIGURES = "figure comparisons"
 CHECK_RESULTS = "check results"
 
 
@@ -159,13 +160,30 @@ def slot_kind(slot: str) -> str:
 
 @dataclass(frozen=True)
 class Round:
+    """One run: one COMPARISON.json of round ``label``. A round compared against several
+    references (Feb 2026's two colourings) has one run per reference, told apart by ``variant``,
+    a name that means the same in every round (e.g. ``clades-v1``) so rows line up across rounds."""
+
     label: str
     directory: Path
     provenance: dict[str, Any]
     rows: list[dict[str, Any]]
+    variant: str = ""
+
+    @property
+    def name(self) -> str:
+        return f"{self.label}:{self.variant}" if self.variant else self.label
 
 
-def read_round(label: str, directory: Path) -> Round:
+NEVER_MERGE = (
+    "a round's reference directories for different colourings (e.g. Feb 2026 +bases and "
+    "+bases+clades-v1, whose slot names are identical) are compared in SEPARATE runs, one "
+    "--round LABEL:VARIANT=DIR each, and must never be merged into one reference or one "
+    "COMPARISON.json"
+)
+
+
+def read_round(label: str, directory: Path, variant: str = "") -> Round:
     """A round's comparison and its provenance, refusing a missing, stale or unreadable sidecar."""
     comparison, prov_path = directory / COMPARISON_FILE, directory / PROVENANCE_FILE
     for path in (comparison, prov_path):
@@ -186,7 +204,7 @@ def read_round(label: str, directory: Path) -> Round:
     rows = json.loads(comparison.read_text())
     if not isinstance(rows, list):
         raise AggregateError(f"round {label}: {comparison} is not a list of rows")
-    return Round(label, directory, prov, rows)
+    return Round(label, directory, prov, rows, variant)
 
 
 def row_checks(row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -209,7 +227,9 @@ def round_cells(rnd: Round) -> dict[tuple[str, str], dict[str, Any]]:
     for row in rnd.rows:
         slot = row["slot"]
         if slot in seen:
-            raise AggregateError(f"round {rnd.label}: slot {slot!r} twice in COMPARISON.json")
+            raise AggregateError(
+                f"round {rnd.name}: slot {slot!r} twice in COMPARISON.json; {NEVER_MERGE}"
+            )
         seen.add(slot)
         checks = row_checks(row)
         if not checks:
@@ -226,7 +246,7 @@ def round_cells(rnd: Round) -> dict[tuple[str, str], dict[str, Any]]:
             name = check["check"]
             if name not in CHECK_META:
                 raise AggregateError(
-                    f"round {rnd.label}, {slot}: unknown check {name!r} "
+                    f"round {rnd.name}, {slot}: unknown check {name!r} "
                     "(give it a unit and tier in aggregate.CHECK_META)"
                 )
             state = cell_state(check)
@@ -248,7 +268,7 @@ def round_cells(rnd: Round) -> dict[tuple[str, str], dict[str, Any]]:
             c["state"] == "failing" for (s, _), c in cells.items() if s == slot
         ):
             raise AggregateError(
-                f"round {rnd.label}, {slot}: the figure FAILs but no check or excuse explains it; "
+                f"round {rnd.name}, {slot}: the figure FAILs but no check or excuse explains it; "
                 "a failure path the aggregator does not know"
             )
     return cells
@@ -269,60 +289,109 @@ def excused_cell(notes: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def totals(rnd: Round, cells: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
-    """Per round: figures by status and check results by state, each in its own unit."""
+def totals(rnd: Round, cells: dict[tuple[str, str], dict[str, Any]]) -> dict[str, dict[str, Count]]:
+    """Per run: figure comparisons by status and check results by state, each in its own unit."""
     figures: dict[str, Count] = {}
     for row in rnd.rows:
         figures[row["status"]] = figures.get(row["status"], Count(0, FIGURES)) + Count(1, FIGURES)
     checks = {s: Count(0, CHECK_RESULTS) for s in STATES}
     for cell in cells.values():
         checks[cell["state"]] = checks[cell["state"]] + Count(1, CHECK_RESULTS)
-    return {
-        "figures": {k: v.as_json() for k, v in figures.items()},
-        "checks": {k: v.as_json() for k, v in checks.items()},
-    }
+    return {"figures": figures, "checks": checks}
 
 
-def aggregate(rounds: list[Round]) -> dict[str, Any]:
-    labels = [r.label for r in rounds]
-    if not rounds:
+def _summed(parts: list[dict[str, dict[str, Count]]]) -> dict[str, dict[str, Any]]:
+    """A round's totals over its runs; Count refuses to add across units."""
+    out: dict[str, dict[str, Count]] = {"figures": {}, "checks": {}}
+    for part in parts:
+        for kind, counts in part.items():
+            for key, count in counts.items():
+                out[kind][key] = out[kind][key] + count if key in out[kind] else count
+    return {kind: {k: v.as_json() for k, v in counts.items()} for kind, counts in out.items()}
+
+
+def _runs_by_round(runs: list[Round]) -> dict[str, list[Round]]:
+    """Runs grouped by round label in the order given, refusing a repeated (round, variant) and
+    two runs of one round against the same reference."""
+    grouped: dict[str, list[Round]] = {}
+    for run in runs:
+        grouped.setdefault(run.label, []).append(run)
+    for label, group in grouped.items():
+        variants = [r.variant for r in group]
+        if len(set(variants)) != len(variants):
+            raise AggregateError(f"round {label}: variant repeated {variants}")
+        refs = [r.provenance["reference"]["tree_sha256"] for r in group]
+        if len(set(refs)) != len(refs):
+            raise AggregateError(f"round {label}: two runs against one reference; {NEVER_MERGE}")
+    return grouped
+
+
+def aggregate(runs: list[Round]) -> dict[str, Any]:
+    """The cross-round view. Columns are rounds; a cell is keyed (slot, variant, check), so a
+    round compared against two references contributes two rows per slot, never one merged row."""
+    if not runs:
         raise AggregateError("no rounds given")
-    if len(set(labels)) != len(labels):
-        raise AggregateError(f"round labels repeat: {labels}")
-    per_round = {r.label: round_cells(r) for r in rounds}
-    # First-seen order: rounds as given, rows as each round has them.
-    keys: list[tuple[str, str]] = []
-    for r in rounds:
-        keys += [k for k in per_round[r.label] if k not in keys]
+    grouped = _runs_by_round(runs)
+    labels = list(grouped)
+    per_run = {(r.label, r.variant): round_cells(r) for r in runs}
+    # First-seen order: rounds as given, rows as each run has them.
+    keys: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for r in runs:
+        for slot, check in per_run[(r.label, r.variant)]:
+            key = (slot, r.variant, check)
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
     cells = []
-    for slot, check in keys:
+    for slot, variant, check in keys:
         unit, tier = CHECK_META[check]
         cells.append(
             {
                 "slot": slot,
+                "variant": variant,
                 "check": check,
                 "unit": unit,
                 "tier": tier,
                 "rounds": {
-                    lab: per_round[lab].get((slot, check), {"state": ABSENT}) for lab in labels
+                    lab: per_run.get((lab, variant), {}).get((slot, check), {"state": ABSENT})
+                    for lab in labels
                 },
             }
         )
-    slots = {lab: {s for s, _ in per_round[lab]} for lab in labels}
+    slots = {
+        lab: {(s, r.variant) for r in grouped[lab] for s, _ in per_run[(lab, r.variant)]}
+        for lab in labels
+    }
     every = set.intersection(*slots.values())
+    rounds_out = []
+    for lab in labels:
+        run_totals = [totals(r, per_run[(lab, r.variant)]) for r in grouped[lab]]
+        rounds_out.append(
+            {
+                "label": lab,
+                "runs": [
+                    {
+                        "variant": r.variant,
+                        "dir": str(r.directory),
+                        "provenance": r.provenance,
+                        **{
+                            kind: {k: v.as_json() for k, v in counts.items()}
+                            for kind, counts in t.items()
+                        },
+                    }
+                    for r, t in zip(grouped[lab], run_totals, strict=True)
+                ],
+                **_summed(run_totals),
+            }
+        )
     return {
         "format": OUT_FORMAT,
         "states": [*STATES, ABSENT],
-        "rounds": [
-            {
-                "label": r.label,
-                "dir": str(r.directory),
-                "provenance": r.provenance,
-                **totals(r, per_round[r.label]),
-            }
-            for r in rounds
-        ],
-        "slots_not_in_every_round": {lab: sorted(slots[lab] - every) for lab in labels},
+        "rounds": rounds_out,
+        "slots_not_in_every_round": {
+            lab: [f"{s} [{v}]" if v else s for s, v in sorted(slots[lab] - every)] for lab in labels
+        },
         "cells": cells,
     }
 
@@ -347,43 +416,50 @@ def markdown(view: dict[str, Any]) -> str:
     ]
     out += ["## Rounds", ""]
     for r in view["rounds"]:
-        p = r["provenance"]
-        ref, build, lim = p["reference"], p["build"], p["limits"]
-        out += [
-            f"### {r['label']}",
-            "",
-            f"- reference: `{ref['path']}` (tree sha256 {ref['tree_sha256'][:12]}; "
-            f"SHA256SUMS {(ref['sha256sums_sha256'] or 'none')[:12]})",
-            f"- build: `{build['record']}` (sha256 {build['sha256'][:12]}), report "
-            f"{build['report']}, af {str(build['af_commit'])[:12]} dirty {build['af_dirty']}, "
-            f"release {str(build['af_release'])[:12]}",
-            f"- limits: `{lim['path']}` (sha256 {lim['sha256'][:12]}, {lim['adoption_status']})",
-            f"- compared by af {str(p['compared_by'].get('commit'))[:12]}, match {p['match']}",
-        ]
-        if p.get("reconstructed"):
-            out.append(f"- **RECONSTRUCTED provenance:** {p['reconstructed']}")
+        out += [f"### {r['label']}", ""]
+        for run in r["runs"]:
+            p = run["provenance"]
+            ref, build, lim = p["reference"], p["build"], p["limits"]
+            out += [
+                f"- **run{(' ' + run['variant']) if run['variant'] else ''}**: reference "
+                f"`{ref['path']}` (tree sha256 {ref['tree_sha256'][:12]}; "
+                f"SHA256SUMS {(ref['sha256sums_sha256'] or 'none')[:12]})",
+                f"  - build: `{build['record']}` (sha256 {build['sha256'][:12]}), report "
+                f"{build['report']}, af {str(build['af_commit'])[:12]} dirty {build['af_dirty']}, "
+                f"release {str(build['af_release'])[:12]}",
+                f"  - limits: `{lim['path']}` (sha256 {lim['sha256'][:12]}, "
+                f"{lim['adoption_status']})",
+                f"  - compared by af {str(p['compared_by'].get('commit'))[:12]}, "
+                f"match {p['match']}",
+            ]
+            if p.get("reconstructed"):
+                out.append(f"  - **RECONSTRUCTED provenance:** {p['reconstructed']}")
+            if len(r["runs"]) > 1:
+                figs = ", ".join(f"{k} {v['n']}" for k, v in run["figures"].items())
+                out.append(f"  - {FIGURES}: {figs}")
         figs = ", ".join(f"{k} {v['n']}" for k, v in r["figures"].items())
         checks = ", ".join(f"{k} {v['n']}" for k, v in r["checks"].items())
         out += [f"- {FIGURES}: {figs}", f"- {CHECK_RESULTS}: {checks}", ""]
     out += [
         "## Check results by round",
         "",
-        "| slot | check | unit | tier | " + " | ".join(labels) + " |",
-        "|---|---|---|---|" + "---|" * len(labels),
+        "| slot | variant | check | unit | tier | " + " | ".join(labels) + " |",
+        "|---|---|---|---|---|" + "---|" * len(labels),
     ]
     for c in view["cells"]:
-        row = [c["slot"], c["check"], c["unit"], c["tier"]] + [
+        row = [c["slot"], c["variant"] or "-", c["check"], c["unit"], c["tier"]] + [
             _fmt(c["rounds"][lab]) for lab in labels
         ]
         out.append("| " + " | ".join(row) + " |")
     return "\n".join(out) + "\n"
 
 
-def parse_round(text: str) -> tuple[str, Path]:
-    label, sep, path = text.partition("=")
+def parse_round(text: str) -> tuple[str, str, Path]:
+    name, sep, path = text.partition("=")
+    label, _, variant = name.partition(":")
     if not sep or not label or not path:
-        raise argparse.ArgumentTypeError(f"--round wants LABEL=DIR, got {text!r}")
-    return label, Path(path)
+        raise argparse.ArgumentTypeError(f"--round wants LABEL[:VARIANT]=DIR, got {text!r}")
+    return label, variant, Path(path)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -394,12 +470,14 @@ def main(argv: list[str] | None = None) -> int:
         type=parse_round,
         action="append",
         required=True,
-        help="LABEL=DIR holding COMPARISON.json and its provenance; in column order",
+        help="LABEL[:VARIANT]=DIR holding COMPARISON.json and its provenance, in column order; "
+        "one per run, and a round compared against several references gives one run per "
+        "reference, each with its own VARIANT",
     )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        view = aggregate([read_round(label, path) for label, path in args.rounds])
+        view = aggregate([read_round(lab, path, var) for lab, var, path in args.rounds])
     except AggregateError as err:
         print(f"aggregate: {err}", file=sys.stderr)
         return 2

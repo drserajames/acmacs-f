@@ -133,16 +133,16 @@ def test_two_rounds_side_by_side_with_a_slot_in_one_only(tmp_path: Path) -> None
     assert sera["rounds"]["SEP"]["state"] == "expected" and sera["rounds"]["SEP"]["tier"] == "T3"
     assert view["slots_not_in_every_round"] == {"FEB": [], "SEP": ["map/beta/all"]}
     sep_totals = view["rounds"][1]
-    assert sep_totals["figures"]["FAIL"] == {"n": 1, "unit": "figures"}
+    assert sep_totals["figures"]["FAIL"] == {"n": 1, "unit": "figure comparisons"}
     assert sep_totals["checks"]["failing"] == {"n": 1, "unit": "check results"}
     assert sep_totals["checks"]["expected"] == {"n": 1, "unit": "check results"}
     # every round's column names what its numbers came from
-    prov = sep_totals["provenance"]
+    prov = sep_totals["runs"][0]["provenance"]
     assert prov["build"]["report"] == "report-sep"
     assert prov["reference"]["sha256sums_sha256"]
     assert prov["limits"]["adoption_status"] == "provisional"
     md = aggregate.markdown(view)
-    assert "| map/beta/all | sera jaccard |" in md and "absent" in md
+    assert "| map/beta/all | - | sera jaccard |" in md and "absent" in md
 
 
 def test_a_slot_without_checks_is_unmeasured_on_every_check_of_its_kind(tmp_path: Path) -> None:
@@ -188,10 +188,62 @@ def test_a_missing_or_stale_sidecar_is_refused(tmp_path: Path) -> None:
         aggregate.read_round("R", out)
 
 
-def test_repeated_round_labels_are_refused(tmp_path: Path) -> None:
+def _round_with_ref(tmp_path: Path, name: str, rows: list[dict[str, Any]], ref_text: str) -> Path:
+    """As _round, but with reference content of our choosing, so two runs can share or differ."""
+    out = _round(tmp_path, name, rows)
+    prov_path = out / provenance.PROVENANCE_FILE
+    prov = json.loads(prov_path.read_text())
+    ref = Path(prov["reference"]["path"])
+    (ref / "map.x.i7.json").write_text(ref_text)
+    prov["reference"]["tree_sha256"] = provenance.sha256_tree(ref)
+    prov_path.write_text(json.dumps(prov))
+    return out
+
+
+def test_one_round_against_two_references_gives_two_rows_per_slot(tmp_path: Path) -> None:
+    """Feb 2026: one round, two colourings, two reference dirs with the same slot names."""
+    main = _round_with_ref(tmp_path, "a", [_map_row("map/alpha/all", "ok")], "colouring 1")
+    v1 = _round_with_ref(tmp_path, "b", [_map_row("map/alpha/all", "FAIL", clade_ARI=(0.5, False))],
+                         "colouring 2")  # fmt: skip
+    tc = _round(tmp_path, "c", [_map_row("map/alpha/all", "ok")])
+    runs = [aggregate.read_round("FEB", main), aggregate.read_round("FEB", v1, "clades-v1"),
+            aggregate.read_round("TC1", tc)]  # fmt: skip
+    view = aggregate.aggregate(runs)
+    assert [r["label"] for r in view["rounds"]] == ["FEB", "TC1"]  # two rounds, not three
+    ari = {c["variant"]: c for c in view["cells"] if c["check"] == "clade ARI"}
+    assert ari[""]["rounds"]["FEB"]["state"] == "pass"
+    assert ari["clades-v1"]["rounds"]["FEB"]["state"] == "failing"
+    assert ari["clades-v1"]["rounds"]["TC1"] == {"state": ABSENT}  # TC1 has no such run
+    feb = view["rounds"][0]
+    assert [r["variant"] for r in feb["runs"]] == ["", "clades-v1"]
+    assert feb["figures"] == {"ok": {"n": 1, "unit": "figure comparisons"},
+                              "FAIL": {"n": 1, "unit": "figure comparisons"}}  # fmt: skip
+    assert view["slots_not_in_every_round"]["FEB"] == ["map/alpha/all [clades-v1]"]
+
+
+def test_two_runs_of_a_round_against_one_reference_are_refused(tmp_path: Path) -> None:
+    a = _round_with_ref(tmp_path, "a", [_map_row("map/alpha/all", "ok")], "same")
+    b = _round_with_ref(tmp_path, "b", [_map_row("map/alpha/all", "ok")], "same")
+    with pytest.raises(AggregateError, match="two runs against one reference.*never be merged"):
+        aggregate.aggregate([aggregate.read_round("R", a), aggregate.read_round("R", b, "v")])
+
+
+def test_a_repeated_round_and_variant_is_refused(tmp_path: Path) -> None:
     rnd = aggregate.read_round("R", _round(tmp_path, "r", [_map_row("map/alpha/all", "ok")]))
-    with pytest.raises(AggregateError, match="labels repeat"):
+    with pytest.raises(AggregateError, match="variant repeated"):
         aggregate.aggregate([rnd, rnd])
+
+
+def test_a_slot_twice_in_one_comparison_names_the_never_merge_rule(tmp_path: Path) -> None:
+    row = _map_row("map/alpha/all", "ok")
+    out = _round(tmp_path, "r", [row, row])
+    with pytest.raises(AggregateError, match="twice in COMPARISON.json.*never be merged"):
+        aggregate.aggregate([aggregate.read_round("R", out)])
+
+
+def test_parse_round_takes_an_optional_variant() -> None:
+    assert aggregate.parse_round("FEB=/x") == ("FEB", "", Path("/x"))
+    assert aggregate.parse_round("FEB:clades-v1=/x") == ("FEB", "clades-v1", Path("/x"))
 
 
 def test_main_writes_both_files_and_returns_2_on_refusal(tmp_path: Path) -> None:
@@ -201,6 +253,7 @@ def test_main_writes_both_files_and_returns_2_on_refusal(tmp_path: Path) -> None
     assert json.loads((dest / "CROSS-ROUND.json").read_text())["rounds"][0]["label"] == "R"
     assert (dest / "CROSS-ROUND.md").read_text().startswith("# Cross-round comparison")
     assert aggregate.main(["--round", f"R={out}", "--round", f"R={out}", "--out", str(dest)]) == 2
+    assert aggregate.main(["--round", f"R={out}", "--round", f"R:v={out}", "--out", str(dest)]) == 2
 
 
 def test_stat_rows_and_any_kind_checks_list_are_read(tmp_path: Path) -> None:
