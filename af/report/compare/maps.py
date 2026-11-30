@@ -63,6 +63,9 @@ XY = tuple[float, float]
 
 
 MATCH_MODES = ("id", "name", "loose", "identity")
+# ``map.orientation.source`` of a figure drawn in its chart's own recorded orientation: the value
+# af.map.orient.RECORDED_SOURCE writes (repeated, not imported: this module reads I7s only).
+RECORDED_SOURCE = "recorded"
 
 
 def spelling_key(name: str) -> str:
@@ -729,6 +732,12 @@ def matched(
     return antigens, sera
 
 
+def _recorded_orientation(doc: dict[str, Any]) -> dict[str, Any] | None:
+    """The figure's orientation block when it was read from its chart rather than fitted."""
+    o = doc.get("map", {}).get("orientation") or {}
+    return dict(o) if o.get("source") == RECORDED_SOURCE else None
+
+
 def compare(ref: dict[str, Any], new: dict[str, Any], how: str = "name") -> dict[str, Any]:
     """Compare two map I7 documents; see the module docstring for what each number means."""
     antigens, sera = matched(ref, new, how)
@@ -762,7 +771,10 @@ def compare(ref: dict[str, Any], new: dict[str, Any], how: str = "name") -> dict
             "reflected": bulk.reflected,
             "orientation": {"points": "antigens and sera drawn on both sides",
                             "bulk": has_bulk, "within_1u": within,
-                            "window_antigens": _window_orientation(ag_pairs)},  # fmt: skip
+                            "window_antigens": _window_orientation(ag_pairs),
+                            # af drew the new map in the orientation its chart records
+                            # (af.map.orient.recorded): no fit, so the angle tests nothing
+                            "recorded": _recorded_orientation(new)},  # fmt: skip
             "rotation_deg_all_points": fit.rotation_deg,
             "median": _percentile(d, 50), "p95": _percentile(d, 95), "max": max(d),
             # The largest single move WITH the point it belongs to (:func:`_worst_point`).

@@ -114,6 +114,9 @@ class StoreUse:
     refs: list[StoreRef] = field(default_factory=list)
     used_by: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     not_from_store: list[str] = field(default_factory=list)
+    # Slots drawn from a chart named, with its sha1, in a round's pin table (af.map.pins): not
+    # from the store, but not a stand-in either, so not a placeholder. Listed, never silent.
+    pinned_inputs: list[str] = field(default_factory=list)
     # clade dataset -> (sequences version it was labelled from, sequences version the figures
     # read), for clade tables labelled from another version whose clade calls' inputs are
     # identical: not behind, the versions only differ (af.serology.joins uses the same name)
@@ -148,6 +151,7 @@ class StoreUse:
             },
             "used_by": {f"{k}/{d}": slots for (k, d), slots in sorted(self.used_by.items())},
             "not_from_store": self.not_from_store,
+            "pinned_inputs": self.pinned_inputs,
             "clades_same_content": {
                 d: list(pair) for d, pair in sorted(self.clades_same_content.items())
             },
@@ -268,6 +272,16 @@ def one_version_each(
     return chosen, extra
 
 
+def pinned_input(r: Resolved) -> bool:
+    """The figure is drawn from a pinned chart (af.map.pins): its I7's chart input names the pin
+    table and the chart's sha1, both checked when the map was built. A stand-in names neither."""
+    chart = (r.figure.doc["provenance"].get("inputs") or {}).get("chart")
+    if not isinstance(chart, dict) or "stand_in" in r.figure.doc["provenance"]:
+        return False
+    pin = chart.get("pin")
+    return isinstance(pin, dict) and bool(pin.get("table_sha256")) and bool(chart.get("sha1"))
+
+
 def collect(figs: dict[str, Resolved]) -> StoreUse:
     """Gather refs across figures, one version of each dataset unless pinned slots keep another."""
     use = StoreUse()
@@ -280,7 +294,7 @@ def collect(figs: dict[str, Resolved]) -> StoreUse:
             use.comparison_refs.setdefault(ref, []).append(slot)
         refs = [ref for ref in figure_refs(r) if ref not in compared]
         if not refs:
-            use.not_from_store.append(slot)
+            (use.pinned_inputs if pinned_input(r) else use.not_from_store).append(slot)
         for ref in refs:
             by_dataset.setdefault((ref.kind, ref.dataset), {}).setdefault(ref, set()).add(slot)
     pinned = {slot for slot, r in figs.items() if r.pinned}

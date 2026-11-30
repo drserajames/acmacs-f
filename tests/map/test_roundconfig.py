@@ -118,7 +118,7 @@ def test_frame_size_must_exist_for_the_subtype(tmp_path: Path) -> None:
 
 def test_a_map_needs_a_chain_or_a_stand_in(tmp_path: Path) -> None:
     text = GOOD.replace('layout_stand_in = "charts/example.ace"', "")
-    with pytest.raises(ValueError, match="chain or a layout_stand_in"):
+    with pytest.raises(ValueError, match="needs exactly one of chain, layout_stand_in or pinned"):
         load_maps_config(write(tmp_path, text))
 
 

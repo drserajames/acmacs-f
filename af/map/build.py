@@ -51,6 +51,7 @@ from af.map.addenda import (
 )
 from af.map.colouring import MapColouringError, StoreColours
 from af.map.config import (
+    RECORDED,
     TARGET_SHIPPED,
     FrameShiftConfig,
     MapConfig,
@@ -82,7 +83,10 @@ from af.map.orient import (
     RotationOverride,
     drawn_pairs,
     orient,
+    recorded,
 )
+from af.map.pins import PinError
+from af.map.pins import verify as verify_pin
 from af.map.render import DEFAULT_LOOK, PointStyle
 from af.map.style import ColourRow, ColourScheme, PointIn, SequenceLink, Window
 from af.map.vaccines import (
@@ -224,6 +228,23 @@ def lineage_minority(chart: Chart, row: Subtype) -> dict[str, Any]:
     }
 
 
+def title_lab(field: str, labs: dict[str, str]) -> str:
+    """The lab a title names, from the chart's lab field.
+
+    A merged chart's lab field (c.i.l) may join the spellings of its source tables with '+'
+    ('CRICK+Crick'): each '+'-separated part is a lab name, and either spelling is the chart's lab
+    (03-tables' wording, af.report.compare.tables.lab_tokens). Each part is named as [titles]
+    labs say; parts that name the same lab collapse to one, and only labs that stay different
+    are joined. A field value, not a fault: the chart is never rewritten.
+    """
+    names: list[str] = []
+    for part in field.split("+"):
+        name = labs.get(part, part)
+        if part and name not in names:
+            names.append(name)
+    return "+".join(names)
+
+
 def map_title(chart: Chart, configured: str | None, titles: TitlesConfig | None = None) -> str:
     """The map's own title (a map's configured one wins), named as the round's [titles] say."""
     if configured:
@@ -231,7 +252,7 @@ def map_title(chart: Chart, configured: str | None, titles: TitlesConfig | None 
     titles = titles or TitlesConfig()
     info = chart.info
     subtype = chart_subtype(chart).name
-    lab = titles.labs.get(info.get("l", ""), info.get("l", ""))
+    lab = title_lab(info.get("l", ""), titles.labs)
     assay = ""
     if subtype in titles.assay_subtypes:
         code = info.get("A", "")
@@ -661,6 +682,34 @@ def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
     return hidden
 
 
+def recorded_orientation(chart: Chart, cfg: MapConfig) -> Orientation:
+    """The map drawn as its own chart records it (orientation_reference "recorded").
+
+    For a round's final chart the stored transformation is the round's hand orientation, so it
+    is replayed, not fitted. A named rotation was decided against a fitted reference and cannot
+    be stacked on a recorded one, so it is refused. The angle and handedness are recorded, and
+    the comparison then reads rotation and reflection as unmeasured: the reference was drawn in
+    the same recorded orientation, so comparing them would test the copy against its source.
+    """
+    if cfg.rotations:
+        raise BuildError(
+            f"{cfg.folder}: rotation {cfg.rotations[0].name!r} cannot apply on top of the "
+            'orientation the chart records (orientation_reference "recorded")'
+        )
+    t = chart.projections[0].transformation
+    det = 1.0 if t is None else float(np.linalg.det(t))
+    try:
+        return recorded(
+            t,
+            f"{cfg.folder}: recorded in its chart",
+            {"transformation": None if t is None else [float(v) for v in np.ravel(t)],
+             "transformation_det": round(det, 6),
+             "drawn_as": "layout @ t, y down (as ae and kateri draw it), shown y up"},
+        )  # fmt: skip
+    except OrientationError as exc:
+        raise BuildError(str(exc)) from exc
+
+
 def orientation_for(
     chart: Chart,
     layout: np.ndarray,
@@ -679,6 +728,8 @@ def orientation_for(
     ``exclude`` (rows of this chart) leaves points out of the fit: a move_to carries its targets
     with a fit that the movers themselves must not steer (apply_moves_to). Empty for the map's
     own orientation, which is unchanged by it."""
+    if config.defaults.orientation_reference == RECORDED:
+        return recorded_orientation(chart, cfg)
     previous = (
         None
         if config.defaults.previous_round is None
@@ -861,6 +912,16 @@ def build_map(
         inputs["chain"] = {**ref.to_json(), "sha256": content_hash(ace)}
         if until is not None:
             inputs["chain"]["until_table"] = until.table
+    elif cfg.pinned is not None:
+        # A chart named in the round's pin table: checked again here, as the config was, since
+        # the file could have changed in between (design rule 3). Recorded as an input with its
+        # pin, and not as a stand-in: the report does not count it as a placeholder.
+        try:
+            verify_pin(cfg.pinned)
+        except PinError as exc:
+            raise BuildError(str(exc)) from exc
+        chart = read_chart(cfg.pinned.path)
+        inputs["chart"] = {**cfg.pinned.to_json(), "sha256": content_hash(cfg.pinned.path)}
     else:
         assert cfg.layout_stand_in is not None
         chart = read_chart(cfg.layout_stand_in)

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from af.map.new_antigens import NewAntigenTier
+from af.map.pins import PinnedChart
 
 
 def _movers(name: str, inline: tuple[str, ...], path: Path | None) -> tuple[str, ...]:
@@ -344,6 +345,9 @@ class MapConfig:
     chain: str | None = None  # store dataset, resolved to CURRENT at run time
     chain_until: ChainUntilConfig | None = None  # the step after this table, not the last
     layout_stand_in: Path | None = None  # bring-up: a chart to take the layout from
+    # A chart named, with its sha1, in the round's pin table (af.map.pins): a round reproduced
+    # from the charts it was made from. Not a stand-in: checked, recorded, not a placeholder.
+    pinned: PinnedChart | None = None
     # bring-up: where to read the colour rows, when the layout chart does not carry them all.
     # A chain's chart is unstyled, and a pre-curation chart can be missing rows that the round's
     # styling step added, so the scheme often comes from a different chart than the layout.
@@ -372,8 +376,12 @@ class MapConfig:
     note: NoteConfig | None = None
 
     def __post_init__(self) -> None:
-        if not self.chain and not self.layout_stand_in:
-            raise ValueError(f"map {self.folder!r}: needs a chain or a layout_stand_in")
+        sources = [n for n in ("chain", "layout_stand_in", "pinned") if getattr(self, n)]
+        if len(sources) != 1:
+            raise ValueError(
+                f"map {self.folder!r}: needs exactly one of chain, layout_stand_in or pinned"
+                + (f" (has {', '.join(sources)})" if sources else "")
+            )
         if self.chain_until is not None and not self.chain:
             raise ValueError(f"map {self.folder!r}: chain_until needs a chain")
         if self.colouring is not None and self.colouring not in COLOUR_SOURCES:
@@ -390,6 +398,25 @@ class Defaults:
     min_common_points: int = 50
     previous_round: Path | None = None
     orientation_reference: str = "previous-round"
+
+    def __post_init__(self) -> None:
+        if self.orientation_reference not in ORIENTATION_REFERENCES:
+            raise ValueError(
+                f"defaults.orientation_reference {self.orientation_reference!r}: expected one of "
+                + ", ".join(ORIENTATION_REFERENCES)
+            )
+        if self.orientation_reference == RECORDED and self.previous_round is not None:
+            raise ValueError(
+                f"defaults: orientation_reference {RECORDED!r} draws each chart in the "
+                "orientation it records; a previous_round to orient to as well would be ignored"
+            )
+
+
+#: How a map is oriented: fitted to the previous round's map, or as its own chart records it (the
+#: chart's stored transformation: for a round's final chart, the round's hand orientation, a
+#: replayed decision, not a fit).
+RECORDED = "recorded"
+ORIENTATION_REFERENCES = ("previous-round", RECORDED)
 
 
 #: Where a map's colours come from.
