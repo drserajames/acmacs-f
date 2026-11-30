@@ -271,6 +271,11 @@ class FrameShiftConfig:
     decided: dt.date
     dx: float
     dy: float
+    # Recent antigens (designations) the moved frame may hide, under its edge or its furniture:
+    # a round reproduced as it was drawn, whose own frame did (Sarah, Q394 b, 30 Nov 2026). Exact
+    # both ways: each page may hide only these, and each must be hidden on some page of the map,
+    # so the list cannot outlive the frame it was read from. Empty: today's refusal, unchanged.
+    may_hide: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

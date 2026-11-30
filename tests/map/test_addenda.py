@@ -221,7 +221,7 @@ def test_a_figure_keeps_its_maps_frame_when_its_taller_title_covers_a_recent_ant
         provenance=p.provenance,
     )  # fmt: skip
     finish_map(list(p.points), title="Map", out_pdf=tmp_path / "m.pdf", **one_line)  # clear
-    with pytest.raises(FrameError, match="hides points"):
+    with pytest.raises(FrameError, match=r"hides 1 point\(s\) of .recent antigens."):
         finish_map(list(p.points), title="Map\nA long serum line\nX", out_pdf=tmp_path / "x.pdf",
                    **one_line)  # fmt: skip
     i7 = render_coverage(

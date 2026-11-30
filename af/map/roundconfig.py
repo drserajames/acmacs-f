@@ -507,13 +507,19 @@ def _map(
         )
     shift = None
     if (fs := m.get("frame_shift")) is not None:
-        _known(fs, {"name", "reason", "decided", "dx", "dy"}, f"{where} frame_shift")
+        _known(fs, {"name", "reason", "decided", "dx", "dy", "may_hide"}, f"{where} frame_shift")
+        may_hide = fs.get("may_hide", [])
+        if not isinstance(may_hide, list) or not all(isinstance(d, str) and d for d in may_hide):
+            raise ConfigError(f"{where} frame_shift may_hide: a list of designations")
+        if len(set(may_hide)) != len(may_hide):
+            raise ConfigError(f"{where} frame_shift may_hide: a designation is listed twice")
         shift = FrameShiftConfig(
             fs["name"],
             fs["reason"],
             _date(fs["decided"], f"{where} frame_shift {fs['name']}"),
             float(fs["dx"]),
             float(fs["dy"]),
+            tuple(may_hide),
         )
     disable = []
     for v in m.get("vaccine_disable", ()):
