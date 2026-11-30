@@ -93,6 +93,7 @@ AF_SIDE = {
     "af/map/build.py", "af/map/colouring.py", "af/map/config.py", "af/map/i7.py",
     "af/map/matching.py", "af/map/roundconfig.py", "af/map/vaccine_colours.py",
     "af/map/vaccines.py",
+    "af/map/pins.py",  # a round's pin table: round configuration, read by roundconfig
     "af/map/circles.py",  # draws af.chart.serum_circles records: the addenda's serum circles
     "af/map/addenda.py",  # the addenda pass: serum selection and circles over a round's maps
     "af/map/new_antigens.py",  # the interim reports' new-antigen outlines: table dates, rounds

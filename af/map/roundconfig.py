@@ -38,6 +38,7 @@ from af.map.config import (
     WindowConfig,
 )
 from af.map.new_antigens import NewAntigenTier
+from af.map.pins import PinError, PinnedChart, PinsConfig, pinned_chart, read_table
 
 
 class ConfigError(ValueError):
@@ -112,6 +113,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             "legends",
             "label_abbreviations",
             "new_antigen_outlines",
+            "pins",
         },
         str(path),
     )
@@ -138,13 +140,16 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
     )
     if not windows:
         raise ConfigError("defaults.windows: at least one window is needed")
-    defaults = Defaults(
-        must_show_since=_date(d["must_show_since"], "defaults.must_show_since"),
-        windows=windows,
-        min_common_points=int(d.get("min_common_points", 50)),
-        previous_round=_path(d["previous_round"], base) if "previous_round" in d else None,
-        orientation_reference=d.get("orientation_reference", "previous-round"),
-    )
+    try:
+        defaults = Defaults(
+            must_show_since=_date(d["must_show_since"], "defaults.must_show_since"),
+            windows=windows,
+            min_common_points=int(d.get("min_common_points", 50)),
+            previous_round=_path(d["previous_round"], base) if "previous_round" in d else None,
+            orientation_reference=d.get("orientation_reference", "previous-round"),
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
     frames = []
     for i, f in enumerate(data.get("frames", ())):
@@ -169,9 +174,14 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             )
         )
 
+    pins = _pins(data.get("pins"), base)
+    try:
+        pin_rows = read_table(pins) if pins is not None else None
+    except PinError as exc:
+        raise ConfigError(str(exc)) from exc
     maps = []
     for m in data.get("maps", ()):
-        maps.append(_map(m, base))
+        maps.append(_map(m, base, pins, pin_rows))
     if not maps:
         raise ConfigError("maps: nothing to build")
 
@@ -298,7 +308,42 @@ def _move_to(mv: dict[str, Any], base: Path, where: str) -> MoveToConfig:
     return cfg
 
 
-def _map(m: dict[str, Any], base: Path) -> MapConfig:
+def _pins(p: Any, base: Path) -> PinsConfig | None:
+    """``[pins]``: the round's pin table (af.map.pins) and which of its columns say what."""
+    if p is None:
+        return None
+    keys = ("path", "sha256", "root", "key", "chart", "sha1")
+    _known(p, set(keys), "pins")
+    if missing := [k for k in keys if k not in p]:
+        raise ConfigError(f"pins: missing {', '.join(missing)}")
+    return PinsConfig(
+        _path(p["path"], base), str(p["sha256"]).lower(), _path(p["root"], base),
+        p["key"], p["chart"], p["sha1"],
+    )  # fmt: skip
+
+
+def _pinned(
+    m: dict[str, Any], pins: PinsConfig | None, rows: dict[str, dict[str, str]] | None, where: str
+) -> PinnedChart | None:
+    """A map's ``pinned = true``: its chart, from its row of the round's pin table."""
+    if "pinned" not in m:
+        return None
+    if m["pinned"] is not True:
+        raise ConfigError(f"{where}: pinned must be true (or left out), got {m['pinned']!r}")
+    if pins is None or rows is None:
+        raise ConfigError(f"{where}: pinned = true needs the round's [pins] table")
+    try:
+        return pinned_chart(pins, rows, m["folder"])
+    except PinError as exc:
+        raise ConfigError(f"{where}: {exc}") from exc
+
+
+def _map(
+    m: dict[str, Any],
+    base: Path,
+    pins: PinsConfig | None = None,
+    pin_rows: dict[str, dict[str, str]] | None = None,
+) -> MapConfig:
     where = f"map {m.get('folder', '?')}"
     _known(
         m,
@@ -309,6 +354,7 @@ def _map(m: dict[str, Any], base: Path) -> MapConfig:
             "chain_until",
             "scheme_stand_in",
             "layout_stand_in",
+            "pinned",
             "colouring",
             "title",
             "column_bases",
@@ -528,6 +574,7 @@ def _map(m: dict[str, Any], base: Path) -> MapConfig:
         chain=m.get("chain"),
         chain_until=until,
         layout_stand_in=_path(m["layout_stand_in"], base) if "layout_stand_in" in m else None,
+        pinned=_pinned(m, pins, pin_rows, where),
         scheme_stand_in=_path(m["scheme_stand_in"], base) if "scheme_stand_in" in m else None,
         title=m.get("title"),
         column_bases=tuple(column_bases),

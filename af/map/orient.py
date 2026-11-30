@@ -121,10 +121,16 @@ class Orientation:
     fit: Fit
     reference: str
     overrides: tuple[RotationOverride, ...]
+    # Set when the orientation was not fitted but read from the chart itself (:func:`recorded`):
+    # what was read, so the I7 says the angle is the chart's own and no fit was made.
+    recorded: dict[str, object] | None = None
 
     def report(self) -> dict[str, object]:
         """Plain-data summary for the I7 JSON ``map.orientation`` block and the review page."""
         degrees, reflected = decompose(self.matrix)
+        if self.recorded is not None:
+            return {"source": RECORDED_SOURCE, "reference": self.reference, **self.recorded,
+                    "degrees": round(degrees, 3), "reflected": reflected}  # fmt: skip
         return {
             "reference": self.reference,
             "common_points": self.fit.n_common,
@@ -145,6 +151,28 @@ class Orientation:
             "degrees": round(degrees, 3),
             "reflected": reflected,
         }
+
+
+#: ``map.orientation.source`` of a figure drawn in its chart's own recorded orientation.
+RECORDED_SOURCE = "recorded"
+
+
+def recorded(
+    transformation: Array | None, reference: str, record: dict[str, object]
+) -> Orientation:
+    """The orientation a chart records: its stored transformation, as the round drew it.
+
+    For a round's final chart this IS the round's hand orientation (a replayed decision, not a
+    fit), so nothing is fitted and :attr:`Orientation.recorded` says so. ae and kateri draw a
+    projection's ``layout @ t`` with y DOWN; af's displayed y grows upwards, so the matrix is
+    ``t`` followed by ``(x, y) -> (x, -y)``: the map then looks as it did in the round.
+    """
+    t = np.eye(2) if transformation is None else np.asarray(transformation, dtype=float)
+    if t.shape != (2, 2):
+        raise OrientationError(f"{reference}: transformation {t.shape} is not 2 x 2")
+    matrix = t @ np.diag([1.0, -1.0])
+    zero = np.zeros(2)
+    return Orientation(matrix, zero, Fit(matrix, zero, 0.0, 0), reference, (), dict(record))
 
 
 def drawn_pairs(pairs: NDArray[np.intp], reference_shown: NDArray[np.bool_]) -> NDArray[np.intp]:
