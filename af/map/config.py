@@ -180,17 +180,38 @@ class MoveToConfig:
 
 
 @dataclass(frozen=True)
+class Preparation:
+    """One preparation of a virus: its designation (passage date stripped) and its passage as the
+    chart writes it, date included ("SIAT4 (2019-09-01)").
+
+    Refines design rule 2 ("never select by index; use designations"): a designation is NOT a
+    unique key for a preparation. Preparations of one virus can share it and differ only by the
+    passage's date (Sarah, Q399, 30 Nov 2026: "af should be able to hide a particular virus, not
+    just by name ... only one or two should be hidden"). This names one, without an index."""
+
+    designation: str
+    passage: str
+
+
+@dataclass(frozen=True)
 class HideConfig:
-    """Hide named points. The list must match exactly, so it cannot rot unnoticed."""
+    """Hide named points. The list must match exactly, so it cannot rot unnoticed.
+
+    ``designations`` hide every preparation sharing a designation (a hide by name);
+    ``preparations`` hide exactly the named preparations (:class:`Preparation`), each of which
+    must match exactly one antigen. A rule may give both kinds."""
 
     name: str
     reason: str
     decided: dt.date
     designations: tuple[str, ...] = ()
     designations_file: Path | None = None
+    preparations: tuple[Preparation, ...] = ()
+    preparations_file: Path | None = None
 
     def load(self) -> tuple[str, ...]:
-        """The designations, from the inline list or the file beside the config."""
+        """The designations, from the inline list or the file beside the config (may be empty
+        when the rule names preparations instead)."""
         if self.designations and self.designations_file:
             raise ValueError(
                 f"hide {self.name!r}: give designations or designations_file, not both"
@@ -198,9 +219,32 @@ class HideConfig:
         if self.designations_file is not None:
             lines = self.designations_file.read_text().splitlines()
             return tuple(ln.strip() for ln in lines if ln.strip() and not ln.startswith("#"))
-        if not self.designations:
-            raise ValueError(f"hide {self.name!r}: no designations")
+        if not self.designations and not self.preparations and self.preparations_file is None:
+            raise ValueError(f"hide {self.name!r}: no designations or preparations")
         return self.designations
+
+    def load_preparations(self) -> tuple[Preparation, ...]:
+        """The preparations, inline or from a tab-separated file beside the config (designation,
+        TAB, passage as the chart writes it; '#' lines are comments). A repeat is an error."""
+        if self.preparations and self.preparations_file:
+            raise ValueError(
+                f"hide {self.name!r}: give preparations or preparations_file, not both"
+            )
+        found = list(self.preparations)
+        if self.preparations_file is not None:
+            for n, line in enumerate(self.preparations_file.read_text().splitlines(), 1):
+                if not line.strip() or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) != 2 or not all(x.strip() for x in parts):
+                    raise ValueError(
+                        f"hide {self.name!r}: {self.preparations_file.name} line {n}: "
+                        "expected <designation> TAB <passage>"
+                    )
+                found.append(Preparation(parts[0].strip(), parts[1].strip()))
+        if len(set(found)) != len(found):
+            raise ValueError(f"hide {self.name!r}: a preparation is listed twice")
+        return tuple(found)
 
 
 @dataclass(frozen=True)

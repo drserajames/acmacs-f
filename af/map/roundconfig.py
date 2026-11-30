@@ -31,6 +31,7 @@ from af.map.config import (
     MoveConfig,
     MoveToConfig,
     NoteConfig,
+    Preparation,
     RecordedFrameConfig,
     RotationConfig,
     TitlesConfig,
@@ -486,8 +487,22 @@ def _map(
     hides = []
     for h in m.get("hides", ()):
         _known(
-            h, {"name", "reason", "decided", "designations", "designations_file"}, f"{where} hide"
-        )
+            h,
+            {"name", "reason", "decided", "designations", "designations_file", "preparations",
+             "preparations_file"},
+            f"{where} hide",
+        )  # fmt: skip
+        preparations = []
+        for k, pr in enumerate(h.get("preparations", ())):
+            if not isinstance(pr, dict):
+                raise ConfigError(f"{where} hide {h['name']} preparations[{k}]: expected a table")
+            _known(pr, {"designation", "passage"}, f"{where} hide {h['name']} preparations[{k}]")
+            fields = ("designation", "passage")
+            if not all(isinstance(pr.get(x), str) and pr.get(x) for x in fields):
+                raise ConfigError(
+                    f"{where} hide {h['name']} preparations[{k}]: designation and passage, both"
+                )
+            preparations.append(Preparation(pr["designation"], pr["passage"]))
         hides.append(
             HideConfig(
                 h["name"],
@@ -495,6 +510,8 @@ def _map(
                 _date(h["decided"], f"{where} hide {h['name']}"),
                 tuple(h.get("designations", ())),
                 _path(h["designations_file"], base) if "designations_file" in h else None,
+                tuple(preparations),
+                _path(h["preparations_file"], base) if "preparations_file" in h else None,
             )
         )
     rotations = []
