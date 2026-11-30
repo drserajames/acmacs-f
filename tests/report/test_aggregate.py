@@ -35,9 +35,10 @@ def _map_row(slot: str, status: str, **oks: Any) -> dict[str, Any]:
     return {"slot": slot, "status": status, "checks": checks}
 
 
-def _round(tmp_path: Path, label: str, rows: list[dict[str, Any]]) -> Path:
+def _round(tmp_path: Path, label: str, rows: list[dict[str, Any]], round_: str = "R") -> Path:
     """A round dir as run.main leaves it: COMPARISON.json + a provenance sidecar made by
-    aggregate.provenance from synthetic record, reference and limits files."""
+    aggregate.provenance from synthetic record, reference and limits files. The limits sit in
+    round ``round_``'s own tree, as read_round requires of the label it is read under."""
     base = tmp_path / label
     out, ref = base / "comparison", base / "reference" / "i7"
     out.mkdir(parents=True)
@@ -51,7 +52,8 @@ def _round(tmp_path: Path, label: str, rows: list[dict[str, Any]]) -> Path:
     }
     record_path = base / "report.build.json"
     record_path.write_text(json.dumps(record))
-    limits = base / "limits.toml"
+    limits = base / "rounds" / round_ / "limits.toml"
+    limits.parent.mkdir(parents=True)
     limits.write_text('[adoption]\nstatus = "provisional"\n')
     (out / aggregate.COMPARISON_FILE).write_text(json.dumps(rows))
     prov = provenance.provenance(
@@ -117,11 +119,11 @@ def test_counts_refuse_to_add_across_units() -> None:
 
 
 def test_two_rounds_side_by_side_with_a_slot_in_one_only(tmp_path: Path) -> None:
-    feb = _round(tmp_path, "feb", [_map_row("map/alpha/all", "ok")])
+    feb = _round(tmp_path, "feb", [_map_row("map/alpha/all", "ok")], "FEB")
     sep = _round(tmp_path, "sep", [
         _map_row("map/alpha/all", "FAIL", p95_displacement=(0.9, False)),
         _map_row("map/beta/all", "ok (expected differences)", sera_jaccard=(0.5, "expected")),
-    ])  # fmt: skip
+    ], "SEP")  # fmt: skip
     view = aggregate.aggregate([aggregate.read_round("FEB", feb), aggregate.read_round("SEP", sep)])
     cells = {(c["slot"], c["check"]): c for c in view["cells"]}
     p95 = cells[("map/alpha/all", "p95 displacement")]
@@ -188,9 +190,11 @@ def test_a_missing_or_stale_sidecar_is_refused(tmp_path: Path) -> None:
         aggregate.read_round("R", out)
 
 
-def _round_with_ref(tmp_path: Path, name: str, rows: list[dict[str, Any]], ref_text: str) -> Path:
+def _round_with_ref(
+    tmp_path: Path, name: str, rows: list[dict[str, Any]], ref_text: str, round_: str = "R"
+) -> Path:
     """As _round, but with reference content of our choosing, so two runs can share or differ."""
-    out = _round(tmp_path, name, rows)
+    out = _round(tmp_path, name, rows, round_)
     prov_path = out / provenance.PROVENANCE_FILE
     prov = json.loads(prov_path.read_text())
     ref = Path(prov["reference"]["path"])
@@ -202,10 +206,10 @@ def _round_with_ref(tmp_path: Path, name: str, rows: list[dict[str, Any]], ref_t
 
 def test_one_round_against_two_references_gives_two_rows_per_slot(tmp_path: Path) -> None:
     """Feb 2026: one round, two colourings, two reference dirs with the same slot names."""
-    main = _round_with_ref(tmp_path, "a", [_map_row("map/alpha/all", "ok")], "colouring 1")
+    main = _round_with_ref(tmp_path, "a", [_map_row("map/alpha/all", "ok")], "colouring 1", "FEB")
     v1 = _round_with_ref(tmp_path, "b", [_map_row("map/alpha/all", "FAIL", clade_ARI=(0.5, False))],
-                         "colouring 2")  # fmt: skip
-    tc = _round(tmp_path, "c", [_map_row("map/alpha/all", "ok")])
+                         "colouring 2", "FEB")  # fmt: skip
+    tc = _round(tmp_path, "c", [_map_row("map/alpha/all", "ok")], "TC1")
     runs = [aggregate.read_round("FEB", main), aggregate.read_round("FEB", v1, "clades-v1"),
             aggregate.read_round("TC1", tc)]  # fmt: skip
     view = aggregate.aggregate(runs)
@@ -276,3 +280,39 @@ def test_an_untested_topology_gate_stays_a_failure(tmp_path: Path) -> None:
     assert (
         cell["state"] == "failing" and cell["value"] is None and cell["note"] == "trees not found"
     )
+
+
+def test_a_run_against_another_rounds_limits_is_refused(tmp_path: Path) -> None:
+    """FIDELITY-PLAN 6.1 item 7: approving one round's rows must not change what another accepts,
+    so a run compared against FEB's limits file cannot be read as TC1's verdict."""
+    out = _round(tmp_path, "r", [_map_row("map/alpha/all", "ok")], "FEB")
+    assert aggregate.read_round("FEB", out).label == "FEB"
+    with pytest.raises(AggregateError, match="not in this round's own tree.*'TC1'"):
+        aggregate.read_round("TC1", out)
+    # the label must be a directory of the path, not merely a substring of it or the file name
+    prov_path = out / provenance.PROVENANCE_FILE
+    prov = json.loads(prov_path.read_text())
+    for path in ("/x/FEB-old/limits.toml", "/x/y/FEB", ""):
+        prov["limits"]["path"] = path
+        prov_path.write_text(json.dumps(prov))
+        with pytest.raises(AggregateError, match="own tree"):
+            aggregate.read_round("FEB", out)
+
+
+def test_provenance_records_resolved_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A relative limits path would not say whose round it is: the sidecar resolves it."""
+    out = _round(tmp_path, "r", [_map_row("map/alpha/all", "ok")], "FEB")
+    prov = json.loads((out / provenance.PROVENANCE_FILE).read_text())
+    monkeypatch.chdir(tmp_path / "r")
+    again = provenance.provenance(
+        out / aggregate.COMPARISON_FILE, Path("report.build.json"),
+        {"report": "x"}, Path("reference/i7"), Path("rounds/FEB/limits.toml"), "provisional",
+        "identity", {},
+    )  # fmt: skip
+    assert (
+        again["limits"]["path"]
+        == prov["limits"]["path"]
+        == str((tmp_path / "r" / "rounds" / "FEB" / "limits.toml").resolve())
+    )
+    assert Path(again["reference"]["path"]).is_absolute()
+    assert Path(again["build"]["record"]).is_absolute()

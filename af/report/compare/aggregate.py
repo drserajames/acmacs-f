@@ -28,7 +28,7 @@ import json
 import math
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from af.report.compare.provenance import PROVENANCE_FILE, PROVENANCE_FORMAT, sha256_file
@@ -203,10 +203,30 @@ def read_round(label: str, directory: Path, variant: str = "") -> Round:
             f"round {label}: {prov_path} names COMPARISON.json sha256 "
             f"{prov.get('comparison_sha256')}, but the file is {actual}: a stale or swapped sidecar"
         )
+    own_limits(label, prov)
     rows = json.loads(comparison.read_text())
     if not isinstance(rows, list):
         raise AggregateError(f"round {label}: {comparison} is not a list of rows")
     return Round(label, directory, prov, rows, variant)
+
+
+def own_limits(label: str, prov: dict[str, Any]) -> None:
+    """Refuse a run compared against another round's limits file.
+
+    Each round keeps its own copy of the limits and its approved rows, so approving one round
+    cannot change what another accepts (FIDELITY-PLAN §6.1 item 7). The round label is the round's
+    name (``2026-0805-tc1``), and its limits live in that round's own tree, so the resolved limits
+    path must have the label as one of its directories. A run against Feb's file under a TC1 label
+    would otherwise sit in TC1's column looking like TC1's verdict.
+    """
+    path = str((prov.get("limits") or {}).get("path") or "")
+    if label not in PurePath(path).parts[:-1]:
+        raise AggregateError(
+            f"round {label}: compared against limits {path or '(none recorded)'}, which is not in "
+            f"this round's own tree (no directory named {label!r}); approving another round's "
+            "rows would change what this round accepts. Compare against the round's own limits "
+            "file (a relative path is recorded resolved only from this af on)"
+        )
 
 
 def row_checks(row: dict[str, Any]) -> list[dict[str, Any]]:
