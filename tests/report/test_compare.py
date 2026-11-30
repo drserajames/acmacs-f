@@ -1319,7 +1319,7 @@ def test_an_identical_layout_still_gates_the_column_bases() -> None:
 
 
 def test_the_largest_single_move_is_reported_with_the_point_it_belongs_to() -> None:
-    """Q389 (a), Sarah, 28 Nov 2026: reported for every round, never gated, and with the point's
+    """Q389 (a), Sarah, 27 Nov 2026: reported for every round, never gated, and with the point's
     identity, because a number alone cannot be chased."""
     a = _cloud(40, 31)
     moved = [*a]
