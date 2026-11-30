@@ -269,6 +269,17 @@ def chain_version_chart(store: Store, dataset: str, version: str) -> tuple[Chart
     return _chain_step_chart(store, dataset, ref, None)
 
 
+def chain_input_chart(store: Store, chain_input: dict[str, Any]) -> tuple[Chart, Path]:
+    """The chart a figure was drawn from, read back from its I7's ``inputs["chain"]`` record:
+    the pinned chain version and step, checked against the recorded content hash (rule 5)."""
+    ref = StoreRef.from_json({k: chain_input[k] for k in ("kind", "dataset", "version",
+                                                         "manifest_sha256")})  # fmt: skip
+    chart, _, ace = _chain_step_chart(store, ref.dataset, ref, chain_input.get("until_table"))
+    if content_hash(ace) != chain_input["sha256"]:
+        raise BuildError(f"{ace}: content hash differs from the figure's record")
+    return chart, ace
+
+
 def _chain_step_chart(
     store: Store, dataset: str, ref: StoreRef, until_table: str | None
 ) -> tuple[Chart, StoreRef, Path]:

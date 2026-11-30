@@ -4,16 +4,29 @@ Each chart is a few rows, so every count can be checked by hand; rows are given 
 ``{antigen name: [titre per serum]}`` in serum order.
 """
 
+import json
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from af.chart.ace import content_hash, write_chart
 from af.chart.merge import antigen_key
 from af.chart.model import Antigen, Chart, Serum, Titres
 from af.chart.titre import Titre
+from af.map.build import BuildError, chain_input_chart
+from af.report.compare.aggregate import CHECK_META, Round, round_cells
+from af.report.compare.run import table_row
 from af.report.compare.tables import (
+    TABLE_CHECKS,
     cell_class,
     compare,
     compare_layers,
     match_rows,
     table_checks,
+    table_lines,
 )
+from af.store import Store
 
 TOWN = "A(H3N2)/EXAMPLETOWN"
 
@@ -296,3 +309,83 @@ def test_unpaired_subset_version_counts_as_copies():
     assert res["ref_only_layers"] == ["d1#1"]
     assert res["one_side_layer_readings"]["ref_copies"] == 1
     assert res["merged_cells_traced"] == {}
+
+
+# ----------------------------------------------------------------------
+# the comparison report's table rows (af.report.compare.run, aggregate, draft)
+
+
+class _Store:
+    """The calls a chain chart lookup makes, over one chain step in a temporary directory."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def resolve(self, ref: Any) -> Path:
+        return self.root
+
+
+def _chain_store(tmp_path: Path, c: Chart) -> tuple[Store, dict[str, Any]]:
+    step = tmp_path / "chain" / "steps" / "0000"
+    step.mkdir(parents=True)
+    write_chart(c, step / "chosen.ace")
+    steps = [{"table_id": "t1", "directory": "steps/0000", "chosen_file": "chosen.ace"}]
+    (tmp_path / "chain" / "chain.json").write_text(json.dumps({"steps": steps}))
+    chain_input = {
+        "kind": "chains", "dataset": "lab/x/main", "version": "0" * 16,
+        "manifest_sha256": "0" * 64, "sha256": content_hash(step / "chosen.ace"),
+    }  # fmt: skip
+    return cast(Store, _Store(tmp_path / "chain")), chain_input
+
+
+def _figures(tmp_path: Path, ref_chart: Chart, new_chart: Chart) -> tuple[dict, dict, Store]:
+    store, chain_input = _chain_store(tmp_path, new_chart)
+    write_chart(ref_chart, tmp_path / "shipped.ace")
+    new_i7 = {"provenance": {"inputs": {"chain": chain_input}}}
+    ref_i7 = {"provenance": {"chart": str(tmp_path / "shipped.ace")}}
+    return new_i7, ref_i7, store
+
+
+def test_chain_input_chart_checks_the_recorded_hash(tmp_path: Path) -> None:
+    c = chart([ag(1)], [sr(1)], [["40"]])
+    store, chain_input = _chain_store(tmp_path, c)
+    got, _ = chain_input_chart(store, chain_input)
+    assert got.antigens[0].name == c.antigens[0].name
+    with pytest.raises(BuildError, match="content hash"):
+        chain_input_chart(store, {**chain_input, "sha256": "f" * 64})
+
+
+def test_table_row_for_a_map_figure(tmp_path: Path) -> None:
+    ref = chart([ag(1), ag(2)], [sr(1)], [["40"], ["80"]])
+    new = chart([ag(1), ag(2)], [sr(1)], [["40"], ["160"]])
+    new_i7, ref_i7, store = _figures(tmp_path, ref, new)
+    row = table_row("map/x", new_i7, ref_i7, store, [])
+    assert row["slot"] == "table/x" and row["status"] == "ok"
+    checks = {c["check"]: c for c in row["table_checks"]}
+    assert set(checks) == set(TABLE_CHECKS)
+    assert checks["cells numeric"]["value"] == 1.0 and checks["cells numeric"]["ok"] is None
+    assert "not_compared" in row["detail"]["layers_compared"]  # undated layers
+    assert table_lines([row])[2].startswith("| table/x | ok | 2 / 2 / 2 | 1 / 1 / 1 |")
+
+
+def test_table_row_not_compared_for_a_stand_in(tmp_path: Path) -> None:
+    row = table_row("map/x", {"provenance": {"inputs": {"chart": {}}}}, {}, None, [])
+    assert row == {"slot": "table/x", "status": "not compared: af drew a stand-in chart, "
+                   "not a chain: no table of its own"}  # fmt: skip
+
+
+def test_table_rows_aggregate_with_a_unit_and_tier(tmp_path: Path) -> None:
+    ref = chart([ag(1)], [sr(1)], [["40"]])
+    new_i7, ref_i7, store = _figures(tmp_path, ref, ref)
+    rows = [
+        table_row("map/x", new_i7, ref_i7, store, []),
+        {"slot": "table/y", "status": "not compared: no store given (--store)"},
+    ]
+    cells = round_cells(Round("r", tmp_path, {}, rows))
+    assert {name for slot, name in cells if slot == "table/x"} == set(TABLE_CHECKS)
+    assert all(cells[("table/y", name)]["state"] == "UNMEASURED" for name in TABLE_CHECKS)
+    assert {CHECK_META[name] for name in TABLE_CHECKS} == {
+        ("antigens", "T2"),
+        ("sera", "T2"),
+        ("cells", "T2"),
+    }

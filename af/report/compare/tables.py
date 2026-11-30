@@ -46,12 +46,16 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
+from af.chart.ace import read_chart
 from af.chart.merge import antigen_key, chart_layers, serum_key
 from af.chart.model import Antigen, Chart, Layer, Serum
 from af.chart.titre import Titre, TitreType
+from af.map.build import chain_input_chart
 from af.report.compare.maps import spelling_key
+from af.store import Store
 
 RowKey = tuple[Any, ...]
 
@@ -589,3 +593,68 @@ def table_checks(res: dict[str, Any], limits: dict[str, float | None]) -> list[d
         ok = None if limit is None else values[name] <= limit
         checks.append({"check": name, "value": values[name], "limit": limit, "ok": ok})
     return checks
+
+
+# ----------------------------------------------------------------------
+# the comparison report (af.report.compare.run): one "table/" row per map figure
+
+
+def table_slot(map_slot: str) -> str:
+    """The row a map figure's titre-table comparison is reported under: ``map/x`` -> ``table/x``."""
+    return "table/" + map_slot.split("/", 1)[1]
+
+
+def figure_charts(
+    new_i7: dict[str, Any], ref_i7: dict[str, Any], store: Store | None
+) -> tuple[Chart, Chart]:
+    """The two charts behind a map figure: the shipped one the reference I7 names, and the chain
+    chart af drew, read back by its recorded store version and hash. Raises ValueError with the
+    reason when either cannot be had (af drew a stand-in chart, or no store was given)."""
+    chain = new_i7.get("provenance", {}).get("inputs", {}).get("chain")
+    if chain is None:
+        raise ValueError("af drew a stand-in chart, not a chain: no table of its own")
+    if store is None:
+        raise ValueError("no store given (--store): af's chart cannot be read")
+    ref_path = ref_i7.get("provenance", {}).get("chart")
+    if not ref_path or not Path(ref_path).is_file():
+        raise ValueError(f"reference chart not found: {ref_path!r}")
+    new_chart, _ = chain_input_chart(store, chain)
+    return read_chart(Path(ref_path)), new_chart
+
+
+def compare_figure(ref: Chart, new: Chart) -> dict[str, Any]:
+    """:func:`compare`, and :func:`compare_layers` by source date when both charts date every
+    layer; otherwise the record says why the layers were not compared."""
+    res = compare(ref, new)
+    rl, nl = chart_layers(ref), chart_layers(new)
+    ref_ids, new_ids = ref.source_dates(), new.source_dates()
+    if len(ref_ids) == len(rl) and len(new_ids) == len(nl) and all(ref_ids) and all(new_ids):
+        res["layers_compared"] = compare_layers(ref, new, ref_ids, new_ids)
+    else:
+        res["layers_compared"] = {
+            "not_compared": f"layers not dated one to one: ref {len(rl)} layers, "
+            f"{len(ref_ids)} dates; new {len(nl)} layers, {len(new_ids)} dates"
+        }
+    return res
+
+
+def table_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """COMPARISON.md lines for the table rows."""
+    lines = [
+        "| Table slot | Status | antigens matched / ref / new | sera matched / ref / new | "
+        + " | ".join(TABLE_CHECKS)
+        + " |",
+        "|---|---|---|---|" + "---|" * len(TABLE_CHECKS),
+    ]
+    for row in rows:
+        checks = row.get("table_checks", [])
+        if not checks:
+            lines.append(f"| {row['slot']} | {row['status']} | | |" + " |" * len(TABLE_CHECKS))
+            continue
+        a, s = row["detail"]["antigens"], row["detail"]["sera"]
+        values = " | ".join(f"{c['value']:g}" for c in checks)
+        lines.append(
+            f"| {row['slot']} | {row['status']} | {a['matched']} / {a['ref']} / {a['new']} | "
+            f"{s['matched']} / {s['ref']} / {s['new']} | {values} |"
+        )
+    return lines
