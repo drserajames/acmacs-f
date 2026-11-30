@@ -192,11 +192,28 @@ class TestLabNumber:
 
     ANTIGEN = "A(H3N2)/EXAMPLEPROV EXAMPLESPELLING/31/2024"
 
-    def test_another_district_spelling_matches_by_number_and_is_flagged(self) -> None:
+    def test_another_district_is_suggested_but_not_accepted(self) -> None:
+        # Q403: the number SUGGESTS a deposit; under another district the name does not make
+        # sense, so it is refused, and the refusal stays visible rather than silently absent.
         own = self.dep(1, "A/EXAMPLEPROV EXAMPLEOTHER/31/2024")
         match = self.idx(own).match(self.ANTIGEN, M.CELL, lab="lab-n")
-        assert (match.method, match.chosen) == ("number", own)
-        assert match.flags == (M.LAB_NUMBER,) and not match.doubtful
+        assert (match.method, match.chosen) == (None, None)
+        assert match.suggested == own
+        assert match.flags == (M.NO_MATCH, M.LAB_NUMBER_REFUSED) and not match.doubtful
+        assert (match.tied, match.ranked) == ((), None)  # nothing for colouring to use (Q81)
+
+    def test_a_virus_never_matched_has_no_suggestion(self) -> None:
+        match = self.idx().match(self.ANTIGEN, M.CELL, lab="lab-n")
+        assert match.suggested is None and M.LAB_NUMBER_REFUSED not in match.flags
+
+    def test_spacing_alone_is_not_another_district(self) -> None:
+        # the same district, spaced differently, is accepted by number as before
+        # assembled from parts so no strain-shaped text is committed (the WHO-data gate)
+        spaced = "/".join(["A", "EXAMPLEPROV EXAMPLE-SPELLING", "31", "2024"])
+        idx = self.idx(self.dep(1, spaced))
+        idx.by_location_forms.clear()  # reach the number tier, as if the forms tier found none
+        match = idx.match(self.ANTIGEN, M.CELL, lab="lab-n")
+        assert match.method == "number" and match.suggested is None
 
     def test_only_the_labs_own_deposits_and_only_that_lab(self) -> None:
         other = self.dep(1, "A/EXAMPLEPROV EXAMPLEOTHER/31/2024", lab="Someone Else")
@@ -204,11 +221,12 @@ class TestLabNumber:
         own = self.dep(2, "A/EXAMPLEPROV EXAMPLEOTHER/31/2024")
         assert self.idx(own).match(self.ANTIGEN, M.CELL, lab="lab-x").chosen is None
 
-    def test_another_province_is_not_a_match_unless_the_scope_is_national(self) -> None:
+    def test_another_province_is_found_only_when_the_scope_is_national(self) -> None:
         far = self.dep(1, "A/EXAMPLEFAR EXAMPLEWHERE/31/2024")
-        assert self.idx(far).match(self.ANTIGEN, M.CELL, lab="lab-n").chosen is None
+        match = self.idx(far).match(self.ANTIGEN, M.CELL, lab="lab-n")
+        assert match.chosen is None and match.suggested is None
         match = self.idx(far, scope="national").match(self.ANTIGEN, M.CELL, lab="lab-n")
-        assert match.chosen == far
+        assert match.chosen is None and match.suggested == far  # found, refused (Q403)
 
     def test_a_key_with_two_districts_is_flagged_and_not_taken(self) -> None:
         a = self.dep(1, "A/EXAMPLEPROV EXAMPLEDISTA/31/2024", "a")
@@ -277,9 +295,11 @@ class TestLocationEquivalent:
         assert M.AMBIGUOUS in match.flags and M.LOCATION_EQUIVALENT in match.flags
 
     def test_the_number_rule_still_runs_after_it(self) -> None:
+        # it still runs, and suggests the other district; it does not accept it (Q403)
         own = self.dep(1, "A/EXAMPLEPROV EXAMPLEOTHER/31/2024", lab=self.LAB)
         match = self.idx(own, number=True).match(self.ANTIGEN, M.CELL, lab="lab-n")
-        assert (match.method, match.chosen) == ("number", own)
+        assert (match.chosen, match.suggested) == (None, own)
+        assert M.LAB_NUMBER_REFUSED in match.flags
 
 
 EQUIVALENTS = (
@@ -490,8 +510,10 @@ class TestPassageExact:
         idx.submitters = {"lab-n": frozenset({lab})}
         idx.number_rules = {"lab-n": M.NumberRule("lab-n")}
         match = idx.match(name, M.CELL, lab="lab-n", passage="MDCK1")
-        assert (match.method, match.chosen) == ("number", own)
-        assert M.LAB_NUMBER in match.flags and M.PASSAGE_EXACT not in match.flags
+        # the numbered deposit is under another district: suggested, refused (Q403), so the
+        # tie falls through to the passage, which settles it on the name's own sequence
+        assert match.suggested == own and M.LAB_NUMBER_REFUSED in match.flags
+        assert (match.method, match.chosen) == ("name", x) and M.PASSAGE_EXACT in match.flags
 
     def test_a_tie_between_spellings_of_the_location_is_settled_alike(self) -> None:
         name = "A(H3N2)/EXAMPLEPROV EXAMPLETOWN/31/2024"
@@ -560,11 +582,14 @@ class TestLocationForms:
         assert match.chosen is not None and M.IDENTICAL_DUPLICATES in match.flags
 
     def test_the_number_rule_still_sees_the_province(self) -> None:
-        idx = index(self.dep(1, "A/EXAMPLEPROV EXAMPLEOTHER/31/2024", lab="Own Lab"))
+        own = self.dep(1, "A/EXAMPLEPROV EXAMPLEOTHER/31/2024", lab="Own Lab")
+        idx = index(own)
         idx.submitters = {"lab-n": frozenset({"Own Lab"})}
         idx.number_rules = {"lab-n": M.NumberRule("lab-n")}
         match = idx.match(self.ANTIGEN, M.CELL, lab="lab-n")
-        assert (match.method, match.flags) == ("number", (M.LAB_NUMBER,))
+        # found through the province, then refused as another district (Q403)
+        assert (match.chosen, match.suggested) == (None, own)
+        assert match.flags == (M.NO_MATCH, M.LAB_NUMBER_REFUSED)
 
 
 def test_location_forms_key_keeps_the_number_and_year() -> None:

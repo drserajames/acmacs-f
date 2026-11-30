@@ -23,9 +23,19 @@ still matched, but flagged doubtful; a tie between different sequences is not ma
 Last, for a lab that numbers its viruses uniquely (CNIC: one number per virus per year,
 Sarah Q52), a name that found nothing or left a tie may be matched by **number**: the lab's
 own deposit with the same isolate number and year, within the same province (the first word
-of the location) unless the rule's scope is national. The district spelling is what may
-differ. It is taken only when that key has one district among the lab's deposits, flagged
-``match.lab-number``; a key with several is flagged ``match.lab-number-collision`` and left.
+of the location) unless the rule's scope is national. It is taken only when that key has one
+district among the lab's deposits, flagged ``match.lab-number``; a key with several is flagged
+``match.lab-number-collision`` and left.
+
+The number only **suggests**; it is **accepted** only when the deposit's location is the
+table's own, up to spaces and punctuation (Sarah, Q403: "should be used to find suggested
+matches, but not accept them if the name does not make sense. District seems reasonable"). One
+CNIC number is used for different viruses in one province and year: measured on 30 Nov 2026,
+number-tier pairs agreed with the table's collection day in 19% of rows against 95% for
+exact-name pairs, and the disagreements were district changes. A suggestion under another
+district is refused, flagged ``match.lab-number-refused-district`` and kept on the match as
+``suggested``, so a refusal can be told from a virus never matched. A district that is only
+spelt differently belongs in the location equivalents below, which run first.
 
 Between the two, a **location equivalent** (``location-equivalents.tsv``, acmacs-f-data) may
 join a lab's own location spelling to GISAID's, one way, keyed by (lab, table location): a
@@ -80,6 +90,7 @@ OWN_LAB = "match.own-lab"
 PASSAGE_EXACT = "match.passage-exact"  # a tie settled by the one sequence of the same passage
 LAB_NUMBER = "match.lab-number"
 LAB_NUMBER_COLLISION = "match.lab-number-collision"
+LAB_NUMBER_REFUSED = "match.lab-number-refused-district"  # suggested, not accepted (Q403)
 LOCATION_EQUIVALENT = "match.location-equivalent"
 NAME_SPACING = "match.name-spacing"  # same name but for spaces/punctuation in the location
 REASSORTANT = "match.reassortant"
@@ -139,7 +150,12 @@ def location_forms_key(key: tuple[str, str, str]) -> tuple[str, str, str]:
     rewrite location spellings, so the two forms never meet on the exact key. Only the isolate
     number and year stay exact: they are what makes the key a virus rather than a place.
     """
-    return (re.sub(r"[^A-Z0-9]", "", key[0].upper()), key[1], key[2])
+    return (_location_form(key[0]), key[1], key[2])
+
+
+def _location_form(location: str) -> str:
+    """A location with its spaces and punctuation dropped: one place however it is spaced."""
+    return re.sub(r"[^A-Z0-9]", "", location.upper())
 
 
 @dataclass(frozen=True)
@@ -169,6 +185,10 @@ class Match:
     # rank would take. Nothing is chosen; colouring may use them (Sarah, Q81).
     tied: tuple[Candidate, ...] = ()
     ranked: Candidate | None = None
+    # A pair the number tier found but did not accept (``match.lab-number-refused-district``,
+    # Sarah Q403): recorded so a refusal can be told from a virus that was never matched, and
+    # never used for a match, a colour or a dot state.
+    suggested: Candidate | None = None
 
     @property
     def doubtful(self) -> bool:
@@ -351,6 +371,10 @@ class SequenceIndex:
         chosen = _one_sequence(tier, flags, AMBIGUOUS, passage=passage, antigen_class=antigen_class)
         if chosen is None:
             return result  # the number finds the same tie: nothing gained
+        if _location_form(chosen.name.split("/")[1]) != _location_form(key[0]):
+            # The number SUGGESTS this deposit, but under another district the name does not
+            # make sense, so it is not accepted (Sarah, Q403). It stays visible, never used.
+            return replace(result, flags=(*result.flags, LAB_NUMBER_REFUSED), suggested=chosen)
         flags = [f for f in flags if f != AMBIGUOUS]
         return Match("number", chosen, tuple(found), (*flags, LAB_NUMBER))
 

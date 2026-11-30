@@ -6,7 +6,7 @@ from typing import Any
 import duckdb
 import pytest
 
-from af.seq.matching import Candidate, SequenceIndex
+from af.seq.matching import LAB_NUMBER_REFUSED, Candidate, NumberRule, SequenceIndex
 from af.serology import query
 from af.serology.joins import (
     SEVERAL_DATASETS,
@@ -517,3 +517,28 @@ def test_clade_evidence_reaches_each_preparation_and_candidate(tmp_path: Path, s
     )
     with pytest.raises(StoreError, match="tree-derived clade rows without clade_evidence"):
         link_sequences(con, {"h3": _index()}, [isolates], [unchecked], class_of=cell)
+
+
+def test_a_refused_number_suggestion_stays_visible_and_unused(tmp_path: Path, syn: Any) -> None:
+    # Sarah, Q403: the lab's number may SUGGEST a deposit; under another district it is not
+    # accepted. The refused pair is recorded on the antigen's row, so a refusal can be told from
+    # a virus never matched, and nothing downstream (match, colour, dot state) uses it.
+    antigen = {"name": syn.virus("SOMEPROV DISTA", 7), "passage": "MDCK1"}
+    serum = {"name": syn.virus("SOMEPROV DISTA", 9), "serum_id": "S-1"}
+    build([syn.table("n1", [antigen], [serum], [[["40"]]])], tmp_path / "v", syn.rules)
+    con = query.connect(tmp_path / "v")
+    index = SequenceIndex()
+    index.add(Candidate("EPI_ISL_7", "ACC7", "h3", gisaid("A", "SOMEPROV DISTB", 7), "P", "cell",
+                        "s7", "Own Centre"))  # fmt: skip
+    index.submitters = {"LABX": frozenset({"Own Centre"})}
+    index.number_rules = {"LABX": NumberRule("LABX")}
+    isolates, _ = _isolates_and_clades(tmp_path)
+    counts = link_sequences(con, {"h3": index}, [isolates], None, class_of=cell)
+    assert counts.by_status == {"matched": 0, "doubtful": 0, "unmatched": 1}
+    assert counts.by_flag[LAB_NUMBER_REFUSED] == 1
+    row = con.execute(
+        "SELECT status, epi_isl, suggested_epi_isl, suggested_accession, tied, ranked_epi_isl "
+        "FROM antigen_sequences"
+    ).fetchall()
+    assert row == [("unmatched", None, "EPI_ISL_7", "ACC7", [], None)]
+    assert preparation_sequences(con, passage_matcher(tmp_path)) == {}  # not sequenced
