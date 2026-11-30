@@ -31,6 +31,7 @@ from af.map.config import (
     MoveConfig,
     MoveToConfig,
     NoteConfig,
+    RecordedFrameConfig,
     RotationConfig,
     TitlesConfig,
     VaccineChooseConfig,
@@ -338,6 +339,16 @@ def _pinned(
         raise ConfigError(f"{where}: {exc}") from exc
 
 
+def _may_hide(table: dict[str, Any], where: str) -> tuple[str, ...]:
+    """A frame's may_hide: distinct, non-empty designations (af.map.config.FrameShiftConfig)."""
+    may_hide = table.get("may_hide", [])
+    if not isinstance(may_hide, list) or not all(isinstance(d, str) and d for d in may_hide):
+        raise ConfigError(f"{where} may_hide: a list of designations")
+    if len(set(may_hide)) != len(may_hide):
+        raise ConfigError(f"{where} may_hide: a designation is listed twice")
+    return tuple(may_hide)
+
+
 def _map(
     m: dict[str, Any],
     base: Path,
@@ -364,6 +375,7 @@ def _map(
             "hides",
             "rotations",
             "frame_shift",
+            "frame",
             "vaccine_disable",
             "vaccine_choose",
             "hand_labels",
@@ -508,19 +520,24 @@ def _map(
     shift = None
     if (fs := m.get("frame_shift")) is not None:
         _known(fs, {"name", "reason", "decided", "dx", "dy", "may_hide"}, f"{where} frame_shift")
-        may_hide = fs.get("may_hide", [])
-        if not isinstance(may_hide, list) or not all(isinstance(d, str) and d for d in may_hide):
-            raise ConfigError(f"{where} frame_shift may_hide: a list of designations")
-        if len(set(may_hide)) != len(may_hide):
-            raise ConfigError(f"{where} frame_shift may_hide: a designation is listed twice")
+        may_hide = _may_hide(fs, f"{where} frame_shift")
         shift = FrameShiftConfig(
             fs["name"],
             fs["reason"],
             _date(fs["decided"], f"{where} frame_shift {fs['name']}"),
             float(fs["dx"]),
             float(fs["dy"]),
-            tuple(may_hide),
+            may_hide,
         )
+    given = None
+    if (fr := m.get("frame")) is not None:
+        _known(fr, {"name", "reason", "decided", "x", "y", "may_hide"}, f"{where} frame")
+        if missing := [k for k in ("name", "reason", "decided", "x", "y") if k not in fr]:
+            raise ConfigError(f"{where} frame: missing {', '.join(missing)}")
+        given = RecordedFrameConfig(
+            fr["name"], fr["reason"], _date(fr["decided"], f"{where} frame {fr['name']}"),
+            float(fr["x"]), float(fr["y"]), _may_hide(fr, f"{where} frame"),
+        )  # fmt: skip
     disable = []
     for v in m.get("vaccine_disable", ()):
         _known(v, {"name", "reason", "passage", "optional", "decided"}, f"{where} vaccine_disable")
@@ -590,6 +607,7 @@ def _map(
         hides=tuple(hides),
         rotations=tuple(rotations),
         frame_shift=shift,
+        frame=given,
         vaccine_disable=tuple(disable),
         vaccine_choose=tuple(choose),
         colouring=m.get("colouring"),

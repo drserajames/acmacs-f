@@ -57,6 +57,7 @@ from af.map.config import (
     MapConfig,
     MapsConfig,
     MoveToConfig,
+    RecordedFrameConfig,
     TitlesConfig,
 )
 from af.map.curate import (
@@ -1241,9 +1242,14 @@ def build_map(
         )
         for w in config.defaults.windows
     ]
-    # one frame on all of the map's pages, as shipped (R5 review, 19 Oct 2026)
+    # one frame on all of the map's pages, as shipped (R5 review, 19 Oct 2026): searched, or given
+    if cfg.frame is not None:
+        frame, record = given_frame(cfg.frame, size)
+        provenance.setdefault("decisions", {})["frame"] = record
+    else:
+        frame = None
     try:
-        frame = shared_frame(
+        frame = frame or shared_frame(
             points,
             scheme=scheme,
             windows=windows,
@@ -1255,11 +1261,10 @@ def build_map(
         )
     except FrameError as exc:  # name the map: the frame search knows only its points
         raise BuildError(f"{cfg.folder}: {exc}") from exc
-    may_hide: frozenset[str] = frozenset()
+    may_hide = may_hide_ids(chart, cfg)
     if cfg.frame_shift is not None:
         # every page then checks the moved frame still shows the recent antigens (bar may_hide)
         frame, record = shift_frame(frame, cfg.frame_shift)
-        may_hide = may_hide_ids(chart, cfg)
         provenance.setdefault("decisions", {})["frame_shift"] = record
     hidden_by_frame: set[str] = set()
     editor = None
@@ -1337,19 +1342,33 @@ def build_map(
 
 
 def may_hide_ids(chart: Chart, cfg: MapConfig) -> frozenset[str]:
-    """frame_shift's may_hide designations as the map's point ids (``ag<row>``). A designation
-    that matches no antigen is an error (design rule 1); one that matches several takes them all,
-    as a hide by designation does, and the exact-match check then holds each to it."""
-    assert cfg.frame_shift is not None
+    """The map's may_hide designations (its given frame's, or its frame_shift's) as point ids
+    (``ag<row>``); empty when neither names any. A designation that matches no antigen is an
+    error (design rule 1); one that matches several takes them all, as a hide by designation
+    does, and the exact-match check then holds each to it."""
+    source = cfg.frame or cfg.frame_shift
+    if source is None or not source.may_hide:
+        return frozenset()
     rows: dict[str, list[int]] = {}
     for i, a in enumerate(chart.antigens):
         rows.setdefault(designation(a), []).append(i)
-    if missing := [d for d in cfg.frame_shift.may_hide if d not in rows]:
+    if missing := [d for d in source.may_hide if d not in rows]:
         raise BuildError(
-            f"{cfg.folder}: frame_shift may_hide lists {len(missing)} designation(s) that match "
+            f"{cfg.folder}: may_hide lists {len(missing)} designation(s) that match "
             f"no antigen, e.g. {missing[0]!r}"
         )
-    return frozenset(f"ag{i}" for d in cfg.frame_shift.may_hide for i in rows[d])
+    return frozenset(f"ag{i}" for d in source.may_hide for i in rows[d])
+
+
+def given_frame(given: RecordedFrameConfig, size: float) -> tuple[Frame, dict[str, Any]]:
+    """The map's frame as given (no search), and the record every figure of the map carries."""
+    return Frame(given.x, given.y, size), {
+        "name": given.name,
+        "reason": given.reason,
+        "decided": given.decided.isoformat(),
+        "given": [given.x, given.y, size],
+        "may_hide": list(given.may_hide),
+    }
 
 
 def check_may_hide(chart: Chart, folder: str, may_hide: frozenset[str], hidden: set[str]) -> None:
@@ -1357,7 +1376,7 @@ def check_may_hide(chart: Chart, folder: str, may_hide: frozenset[str], hidden: 
     already refused any unlisted one), so a list read from one frame cannot outlive it."""
     if not_hidden := sorted(may_hide - hidden, key=lambda i: int(i[2:])):
         raise BuildError(
-            f"{folder}: frame_shift may_hide lists {len(not_hidden)} antigen(s) the frame hides "
+            f"{folder}: may_hide lists {len(not_hidden)} antigen(s) the frame hides "
             f"on no page, e.g. {designation(chart.antigens[int(not_hidden[0][2:])])!r}: "
             "may_hide must be exactly what the frame hides"
         )

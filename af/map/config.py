@@ -279,6 +279,23 @@ class FrameShiftConfig:
 
 
 @dataclass(frozen=True)
+class RecordedFrameConfig:
+    """The map's frame as GIVEN, not searched for: a round's own recorded frame (Sarah, Q394 b,
+    30 Nov 2026; Feb's frames read from each folder's styled chart). ``x``, ``y`` are its top-left
+    corner in displayed map coordinates (y up), as an I7 viewport records it; its size is the
+    subtype's frame rule, so the size has one copy. No search runs, so a frame the search would
+    never offer is drawn as recorded. ``may_hide`` as for :class:`FrameShiftConfig`: exact both
+    ways, recorded per page."""
+
+    name: str
+    reason: str
+    decided: dt.date
+    x: float
+    y: float
+    may_hide: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class VaccineDisableConfig:
     name: str
     reason: str
@@ -370,6 +387,8 @@ class MapConfig:
     hides: tuple[HideConfig, ...] = ()
     rotations: tuple[RotationConfig, ...] = ()
     frame_shift: FrameShiftConfig | None = None
+    # the frame as given (RecordedFrameConfig): no search; not with frame_shift
+    frame: RecordedFrameConfig | None = None
     vaccine_disable: tuple[VaccineDisableConfig, ...] = ()
     vaccine_choose: tuple[VaccineChooseConfig, ...] = ()
     # Where this map's colours come from, overriding the round's [colouring] source. Maps switch
@@ -389,6 +408,8 @@ class MapConfig:
                 f"map {self.folder!r}: needs exactly one of chain, layout_stand_in or pinned"
                 + (f" (has {', '.join(sources)})" if sources else "")
             )
+        if self.frame is not None and self.frame_shift is not None:
+            raise ValueError(f"map {self.folder!r}: a given frame and a frame_shift: give one")
         if self.chain_until is not None and not self.chain:
             raise ValueError(f"map {self.folder!r}: chain_until needs a chain")
         if self.colouring is not None and self.colouring not in COLOUR_SOURCES:
