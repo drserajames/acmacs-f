@@ -4,9 +4,11 @@ invented names only."""
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -142,9 +144,7 @@ def _maps_config(reference: str) -> MapsConfig:
     return MapsConfig(defaults=defaults, frames=(), maps=())
 
 
-def dt_since():  # type: ignore[no-untyped-def]
-    import datetime as dt
-
+def dt_since() -> dt.date:
     return dt.date(2020, 1, 1)
 
 
@@ -192,7 +192,7 @@ def test_a_merged_lab_field_is_split_on_plus(field: str, labs: dict[str, str], t
 
 def test_rotation_and_reflection_are_unmeasured_when_the_orientation_is_recorded() -> None:
     """00-v25, 30 Nov 2026: a check whose input was copied from the reference never passes."""
-    res = {
+    res: dict[str, Any] = {
         "antigens": {"jaccard": 1.0, "clade": {"adjusted_rand": 1.0}},
         "sera": {"jaccard": 1.0},
         "procrustes": {"rotation_deg": 0.0, "reflected": False, "p95": 0.0, "max": 0.0,
@@ -211,7 +211,7 @@ def test_rotation_and_reflection_are_unmeasured_when_the_orientation_is_recorded
     assert checks["rotation deg"]["ok"] is True and checks["reflected"]["ok"] is True
 
 
-def _resolved(slot: str, provenance: dict) -> Resolved:  # type: ignore[type-arg]
+def _resolved(slot: str, provenance: dict[str, Any]) -> Resolved:
     doc = {"placeholder": False, "title": slot, "provenance": provenance}
     return Resolved(slot, "v1", False, Figure(Path("f.pdf"), Path("f.i7.json"), doc))
 
@@ -219,8 +219,12 @@ def _resolved(slot: str, provenance: dict) -> Resolved:  # type: ignore[type-arg
 def test_a_pinned_figure_is_listed_and_not_counted_as_not_from_the_store() -> None:
     """A pinned input is checked and recorded, so the report does not treat it as a stand-in
     (which needs allow_placeholders and prints DRAFT); it is listed as pinned, never silent."""
-    pin = {"path": "x.ace", "sha1": "0" * 40, "sha256": "1" * 64,
-           "pin": {"table": "pins.tsv", "table_sha256": "2" * 64, "folder": "example-lab"}}
+    pin = {
+        "path": "x.ace",
+        "sha1": "0" * 40,
+        "sha256": "1" * 64,
+        "pin": {"table": "pins.tsv", "table_sha256": "2" * 64, "folder": "example-lab"},
+    }
     figs = {
         "map/pinned/all": _resolved("map/pinned/all", {"inputs": {"chart": pin}}),
         "map/standin/all": _resolved(
@@ -239,11 +243,11 @@ def test_a_pinned_figure_is_listed_and_not_counted_as_not_from_the_store() -> No
 
 
 def test_the_comparison_carries_a_recorded_orientation_from_the_new_figure() -> None:
-    def doc(orientation: dict | None) -> dict:  # type: ignore[type-arg]
+    def doc(orientation: dict[str, Any] | None) -> dict[str, Any]:
         pts = [{"id": f"ag{i}", "name": f"A(H9N9)/EXAMPLETOWN/{i}/2020", "passage_class": "cell",
                 "xy": [float(i), float(i % 3)], "shown": True, "in_viewport": True,
                 "clade": None, "colour": None, "greyed": False} for i in range(6)]  # fmt: skip
-        m = {"antigens": pts, "sera": [], "y_axis": "up"}
+        m: dict[str, Any] = {"antigens": pts, "sera": [], "y_axis": "up"}
         if orientation is not None:
             m["orientation"] = orientation
         return {"title": "t", "map": m, "provenance": {}}
