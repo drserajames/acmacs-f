@@ -83,3 +83,26 @@ def test_antigens_painted_by_placement_get_one_flag_over_drawn_points() -> None:
     ]  # fmt: skip
     assert unpainted_clades(chart, points, styles, "clades") == []  # painted: not unpainted
     assert placement_clades(chart, points, [evidence] * 5) == []
+
+
+def test_a_gap_on_the_ordinary_path_adds_no_map_warning() -> None:
+    """Q395: a map antigen whose own clade the scheme has no row for is counted per clade in the
+    colouring's provenance, but adds no warning record here — unpainted_warning's sentence says
+    "their sequences support clade X ... own loci contradicted", which is not true of it. Sarah's
+    Q402 decides whether it gets a sentence of its own; until then the maps say nothing new.
+    """
+    from af.geo.colours import STATE_NO_SCHEME_ROW_OWN_CLADE
+
+    names = ["/".join(("A", "PLACE", str(n), "2021")) for n in range(3)]
+    chart = Chart({"V": "A(H1N1)"}, [Antigen(n) for n in names], [], Titres([[]] * 3))
+    own = DotStyle("", None, state=STATE_NO_SCHEME_ROW_OWN_CLADE, clade="A")
+    gap = DotStyle("", None, state=STATE_NO_SCHEME_ROW, clade="A", tree_clade="C.1.9")
+    points = [
+        PointIn("ag0", names[0], "antigen", (0.0, 0.0), reference=True),
+        PointIn("ag1", names[1], "antigen", (1.0, 0.0)),
+        PointIn("ag2", names[2], "antigen", (2.0, 0.0)),
+    ]
+    assert unpainted_clades(chart, points, [own, own, own], "clades") == []
+    # the contradicted path's gap still warns, and the two do not merge into one record
+    (record,) = unpainted_clades(chart, points, [own, gap, own], "clades")
+    assert (record["clade"], record["points"], record["reference_antigens"]) == ("A", 1, 0)

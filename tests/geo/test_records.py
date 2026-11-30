@@ -277,3 +277,46 @@ def test_a_month_cut_off_before_its_end_says_so_in_its_title() -> None:
     assert partial_title(oct26, datetime.date(2026, 10, 31)) == "October 2026"  # its last day
     assert partial_title(oct26, datetime.date(2026, 11, 2)) == "October 2026"  # after it
     assert partial_title(Month(2026, 2), datetime.date(2026, 2, 28)) == "February 2026"
+
+
+def test_a_gap_found_on_the_ordinary_path_is_keyed_apart_but_not_warned_about() -> None:
+    """Q395: on a geo page, a virus whose own clade the scheme has no row for is drawn and keyed
+    as a clade the scheme lacks (not as a clade that is not defined, which is what it said
+    before), and it adds no "unpainted" record: that warning's sentence is for the contradicted
+    path, and Sarah's Q402 decides whether this one gets words of its own.
+    """
+    from af.geo.colours import (
+        NOT_SEQUENCED,
+        STATE_NO_SCHEME_ROW,
+        STATE_NO_SCHEME_ROW_OWN_CLADE,
+        DotStyle,
+    )
+    from af.geo.records import DotRule
+
+    d = datetime.date
+    own = DotStyle("", None, state=STATE_NO_SCHEME_ROW_OWN_CLADE, clade="Q.2")
+    supported = DotStyle("", None, state=STATE_NO_SCHEME_ROW, clade="Q.1", tree_clade="Q.1.2")
+    preps = [
+        prep("Alpha-1", "MDCK1", d(2021, 1, 9)),  # own clade has no row: keyed, not warned
+        prep("Beta-2", "MDCK1", d(2021, 1, 9)),  # the contradicted path's gap: warned, as before
+        prep("Gamma-3", "MDCK1", d(2021, 1, 9)),  # no sequence: a different key line
+    ]
+    colour = {"Alpha-1": own, "Beta-2": supported, "Gamma-3": NOT_SEQUENCED}
+    result = geo_counts(
+        preps, Month(2021, 1), Month(2021, 1), place, DotRule.VIRUS,
+        lambda p: colour[p.name], lambda p: "cell",
+    )  # fmt: skip
+    (january,) = to_i7(result, "A(H3N2)")["periods"]
+    classes = {
+        loc["name"]: [p.get("uncoloured") for p in loc["points"]] for loc in january["locations"]
+    }
+    assert classes == {
+        "Alpha": ["clade_not_in_scheme"],
+        "Beta": ["clade_not_in_scheme"],
+        "Gamma": ["not_sequenced"],
+    }
+    assert january["clade_not_defined"] == {}  # neither dot is one, so no reason to give
+    # only the contradicted path's gap is warned about
+    assert january["unpainted"] == [
+        {"clade": "Q.1", "tree_clades": {"Q.1.2": 1}, "points": 1, "preparations": 1}
+    ]

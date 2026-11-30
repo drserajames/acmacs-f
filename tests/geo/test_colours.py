@@ -417,3 +417,53 @@ def test_the_placement_warning_is_its_sibling_sentence() -> None:
     )
     geo = placement_warning(1, {"P": 1}, unit=("virus", "viruses"))
     assert geo.startswith("WARNING: 1 virus is painted by tree placement only: ")
+
+
+def test_a_scheme_gap_on_the_ordinary_path_is_keyed_and_counted_not_warned(
+    tmp_path: Path,
+) -> None:
+    """Q395 (Sarah, 1 Dec 2026: "please look into why"). A clade the scheme has no row for was
+    reported two ways: found on the contradicted path it was keyed apart and named, found on the
+    ordinary path it left a bare uncoloured dot, keyed "clade not defined" and counted under no
+    clade. Both now carry a state and name their clade, and the reason string is unchanged so
+    earlier uncoloured counts stay comparable. Only the contradicted one is warned about:
+    unpainted_warning's sentence speaks of a supported clade and contradicted loci, which the
+    other has not (Sarah's Q402 decides whether and how to warn about it).
+    """
+    from af.geo.colours import STATE_NO_SCHEME_ROW
+    from af.geo.records import CLADE_NOT_IN_SCHEME, UNPAINTED_STATES, uncoloured_class
+
+    clade_set = load_synthetic(build_clone(tmp_path / "clone").parent)
+    only_p1 = ColourScheme(
+        SUBTYPE, "only-p1",
+        (ColourEntry(order=1, key="P.1", legend="Clade P.1", colour="#0000aa", is_group=False),),
+    )  # fmt: skip
+    own, contradicted = prep("own-clade"), prep("contradicted")
+    tree = PreparationSequence(
+        "EPI_ISL_2", "ACC2", "P.1.1", "exact", conflict=False,
+        clade_evidence="contradicted", supported_clade="P.2",
+    )  # fmt: skip
+    links = {
+        key(own): linked("P.2"),  # its own clade, no row in only-p1
+        key(contradicted): tree,  # contradicted, and the supported clade has no row either
+    }
+    style, counts = dot_styles(links, lambda e, a: AlignedSequence("K" * 30), only_p1, clade_set)
+    gap, supported = style(own), style(contradicted)
+    # what the dot says of itself, in observable terms: the state constants are imported below,
+    # after these, so this fails on the old behaviour rather than on a missing name
+    assert gap.colour is None
+    assert gap.clade == "P.2"  # it names the clade the scheme lacks
+    assert gap.state and gap.state != supported.state  # a state of its own, not the other's
+    assert uncoloured_class([gap]) == CLADE_NOT_IN_SCHEME  # not CLADE_NOT_DEFINED
+    assert counts.unpainted_clades == {"P.2": 2}  # both paths name the clade they lack
+    assert gap.state not in UNPAINTED_STATES  # ... and only the other one is warned about
+    assert supported.state in UNPAINTED_STATES
+    assert counts.uncoloured == {"not in the colour scheme": 1, STATE_NO_SCHEME_ROW: 1}
+    assert (supported.colour, supported.state, supported.clade) == (
+        None, STATE_NO_SCHEME_ROW, "P.2"
+    )  # fmt: skip
+
+    from af.geo.colours import SCHEME_GAP_STATES, STATE_NO_SCHEME_ROW_OWN_CLADE
+
+    assert gap.state == STATE_NO_SCHEME_ROW_OWN_CLADE
+    assert {gap.state, supported.state} == set(SCHEME_GAP_STATES)

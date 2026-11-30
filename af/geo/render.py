@@ -282,8 +282,9 @@ PACKINGS = {"ae-rings": packed_offsets, "honeycomb": honeycomb_offsets}
 def uncoloured_style(look: Look, cls: str) -> tuple[str, str, float]:
     """(fill, ring colour, ring width) of an uncoloured dot of class ``cls`` (Q215); a fill of
     "none" is a ring only. A class with no clade (not sequenced) keeps ae's uncoloured ring; one
-    that was sequenced has its own look, and a supported clade missing from the scheme is drawn
-    as one whose clade is not defined (it is keyed apart, and warned about)."""
+    that was sequenced has its own look, and a clade missing from the scheme is drawn as one whose
+    clade is not defined (it is keyed apart, and counted by clade), so no dot's ink depends on
+    which of the two the scheme gap came from."""
     if cls == NOT_SEQUENCED:
         return "none", look.uncoloured_edge, look.uncoloured_edge_width
     if cls in (CLADE_NOT_DEFINED, CLADE_NOT_IN_SCHEME):
