@@ -288,8 +288,9 @@ def finish_map(
         )  # fmt: skip
         if may_hidden:
             decisions = dict(provenance.get("decisions") or {})
-            decisions["frame_shift"] = {
-                **(decisions.get("frame_shift") or {}),
+            key = "frame" if "frame" in decisions else "frame_shift"  # given, or moved
+            decisions[key] = {
+                **(decisions.get(key) or {}),
                 "hidden_on_page": [
                     {"id": i, "name": next(p.name for p in scene.points if p.id == i)}
                     for i in may_hidden
