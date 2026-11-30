@@ -55,7 +55,9 @@ def provenance(
     """What a round's number came from: reference, build, limits and the comparing af.
 
     ``SHA256SUMS`` beside or above the reference (the freeze's own manifest) is recorded too, so the
-    snapshot can be traced to the freeze that made it.
+    snapshot can be traced to the freeze that made it. Paths are recorded resolved: a relative
+    ``limits/validation/limits.toml`` would not say whose round it belongs to, which
+    :func:`af.report.compare.aggregate.read_round` checks.
     """
     sums = next(
         (d / "SHA256SUMS" for d in (reference, reference.parent) if (d / "SHA256SUMS").is_file()),
@@ -65,13 +67,13 @@ def provenance(
         "format": PROVENANCE_FORMAT,
         "comparison_sha256": sha256_file(comparison),
         "reference": {
-            "path": str(reference),
+            "path": str(reference.resolve()),
             "tree_sha256": sha256_tree(reference),
-            "sha256sums": str(sums) if sums else None,
+            "sha256sums": str(sums.resolve()) if sums else None,
             "sha256sums_sha256": sha256_file(sums) if sums else None,
         },
         "build": {
-            "record": str(record_path),
+            "record": str(record_path.resolve()),
             "sha256": sha256_file(record_path),
             "report": record.get("report"),
             "built": record.get("built"),
@@ -80,7 +82,7 @@ def provenance(
             "af_release": ((record.get("af") or {}).get("release") or {}).get("commit"),
         },
         "limits": {
-            "path": str(limits_path),
+            "path": str(limits_path.resolve()),
             "sha256": sha256_file(limits_path),
             "adoption_status": adoption_status,
         },
