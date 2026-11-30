@@ -47,7 +47,7 @@ from af.report.compare.run import (
 )
 from af.store import Store
 
-CHECK_LISTS = ("checks", "tree_checks", "geo_checks")
+CHECK_LISTS = ("checks", "tree_checks", "geo_checks", "table_checks")
 
 
 @dataclass
@@ -98,6 +98,14 @@ def _context(row: dict[str, Any], check: str) -> str:
     if check == "colour loss":
         c = d.get("antigens", {}).get("colour", {})
         return f"{c.get('lost')} of {c.get('ref_coloured')} reference-coloured antigens uncoloured"
+    if check in ("antigen rows unmatched", "serum columns unmatched"):
+        g = d.get("antigens" if check.startswith("antigen") else "sera", {})
+        return f"{g.get('ref_only')} reference-only, {g.get('new_only')} af-only"
+    if check.startswith("cells "):
+        c = d.get("cells", {})
+        return (f"{c.get('compared')} cells compared: {c.get('equal')} equal, "
+                f"{c.get('numeric')} numeric, {c.get('threshold')} threshold, "
+                f"{c.get('ref_only')} reference-only, {c.get('new_only')} af-only")  # fmt: skip
     return ""
 
 

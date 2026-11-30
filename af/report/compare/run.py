@@ -32,6 +32,14 @@ from typing import Any
 
 from af.report.compare import ae_hash, geo, maps, provenance, sidebyside, trees
 from af.report.compare import stat as stat_compare
+from af.report.compare.tables import (
+    TABLE_CHECKS,
+    compare_figure,
+    figure_charts,
+    table_checks,
+    table_lines,
+    table_slot,
+)
 from af.report.howmade import figure_warnings
 from af.store import Store, StoreRef
 from af.store.work import PathsConfig
@@ -466,6 +474,7 @@ def compare_report(
     record: dict[str, Any], reference: Path, limits: Limits, how: str,
     clades: CladesConfig | None = None, store: Store | None = None,
     stat: tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None] | None = None,
+    tables: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """Compare every figure in a build ``record``; return the rows and the number failing.
 
@@ -474,6 +483,8 @@ def compare_report(
     ``stat.json``, the reference made by :mod:`af.report.compare.reference_stat`, and af's
     legacy serum count (:mod:`af.report.compare.legacy_sera`, comparison only) or None: the
     build record lists figures only, so these are given apart, and add one row per subtype.
+    ``tables`` adds a ``table/`` row per map figure: its titre table against the shipped chart's
+    (:mod:`af.report.compare.tables`), which needs ``store`` to read af's chain chart.
     """
     manifest = record
     if limits.adoption.status not in ("provisional", "final"):
@@ -481,12 +492,14 @@ def compare_report(
     if limits.adoption.status == "provisional" and not limits.adoption.review:
         raise ValueError("adoption.review: a provisional set must say what re-tests it")
     known = {e.check for e in limits.expected}
-    valid = [*MAP_CHECKS, *TREE_CHECKS, *GEO_CHECKS, *STAT_CHECKS]
+    valid = [*MAP_CHECKS, *TREE_CHECKS, *GEO_CHECKS, *STAT_CHECKS, *TABLE_CHECKS]
     unknown = sorted(known - set(valid))
     if unknown:
         raise ValueError(f"expected: unknown check names {unknown}; valid: {valid}")
     stat_rows = compare_stat(*stat[:2], limits, stat[2]) if stat is not None else []
     used = {f["slot"] for f in manifest["figures"]} | {row["slot"] for row in stat_rows}
+    if tables:
+        used |= {table_slot(f["slot"]) for f in manifest["figures"] if f["slot"].startswith("map/")}
     orphans = sorted(
         ({e.slot for e in limits.expected} | {s for e in limits.excused for s in e.slots}) - used
     )
@@ -519,6 +532,9 @@ def compare_report(
                          "excused": notes,
                          "flags": list(new["map"].get("flags", [])),
                          "warnings": figure_warnings(new)})  # fmt: skip
+            if tables:
+                rows.append(table_row(slot, new, ref, store, limits.expected))
+                failed += rows[-1]["status"] == "FAIL"
         elif new["kind"] == "geo":
             res = geo_month(json.loads(ref_path.read_text()), new)
             checks = geo_checks(res, limits.geo)
@@ -543,6 +559,23 @@ def compare_report(
     rows += stat_rows
     failed += sum(row["status"] == "FAIL" for row in stat_rows)
     return rows, failed
+
+
+def table_row(
+    slot: str, new: dict[str, Any], ref: dict[str, Any], store: Store | None,
+    expected: list[Expected],
+) -> dict[str, Any]:  # fmt: skip
+    """A map figure's titre-table row; no limits are set yet, so its checks are reported, not
+    gated (FIDELITY-PLAN §6.1 item 6: Sarah sets them once Feb is measured)."""
+    row_slot = table_slot(slot)
+    try:
+        ref_chart, new_chart = figure_charts(new, ref, store)
+    except ValueError as exc:
+        return {"slot": row_slot, "status": f"not compared: {exc}"}
+    res = compare_figure(ref_chart, new_chart)
+    checks = table_checks(res, {})
+    apply_expected(row_slot, checks, expected)
+    return {"slot": row_slot, "status": slot_status(checks), "table_checks": checks, "detail": res}
 
 
 GEO_CHECKS = ("dots by location, frac diff", "dots by clade, frac diff", "same month")
@@ -870,8 +903,11 @@ def markdown(
     tree_rows = [row for row in rows if "tree_checks" in row]
     geo_rows = [row for row in rows if "geo_checks" in row]
     stat_rows = [row for row in rows if "stat_checks" in row]
+    table_rows = [row for row in rows if row["slot"].startswith("table/")]
     for row in rows:
         if "tree_checks" in row or "geo_checks" in row or "stat_checks" in row:
+            continue
+        if row["slot"].startswith("table/"):
             continue
         if "checks" in row:
             a, s = row["detail"]["antigens"], row["detail"]["sera"]
@@ -941,6 +977,11 @@ def markdown(
                       for c in row["geo_checks"] if "expected" in c]  # fmt: skip
     if stat_rows:
         lines += ["", *_stat_lines(stat_rows)]
+    if table_rows:
+        lines += ["", *table_lines(table_rows)]
+        notes += [f"- {row['slot']} / {c['check']}: {c['expected']}"
+                  for row in table_rows for c in row.get("table_checks", [])
+                  if "expected" in c]  # fmt: skip
         notes += [f"- {row['slot']} / {c['check']}: {c['expected']}"
                   for row in stat_rows for c in row["stat_checks"] if "expected" in c]  # fmt: skip
     if notes:
@@ -1122,6 +1163,10 @@ def main(argv: list[str] | None = None) -> int:
         help="the af store: needed when a tree figure's leaves are EPI_ISL keyed, to match them "
         "to the reference by sequence",
     )  # fmt: skip
+    parser.add_argument(
+        "--tables", action="store_true",
+        help="also compare each map's titre table with the shipped chart's (needs --store)",
+    )  # fmt: skip
     parser.add_argument("--stat", type=Path, help="af's stat.json (with --stat-reference)")
     parser.add_argument(
         "--stat-legacy-sera", type=Path,
@@ -1135,6 +1180,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if (args.stat is None) != (args.stat_reference is None):
         parser.error("--stat and --stat-reference go together")
+    if args.tables and args.store is None:
+        parser.error("--tables needs --store")
     if args.stat_legacy_sera is not None and args.stat is None:
         parser.error("--stat-legacy-sera needs --stat and --stat-reference")
     legacy = json.loads(args.stat_legacy_sera.read_text()) if args.stat_legacy_sera else None
@@ -1146,7 +1193,9 @@ def main(argv: list[str] | None = None) -> int:
     clades = load_clades(args.clades) if args.clades else None
     manifest = json.loads(args.record.read_text())
     store = Store.open(args.store) if args.store else None
-    rows, failed = compare_report(manifest, args.reference, limits, args.match, clades, store, stat)
+    rows, failed = compare_report(
+        manifest, args.reference, limits, args.match, clades, store, stat, args.tables
+    )
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "COMPARISON.json").write_text(json.dumps(rows, indent=1))
     # What these numbers came from (reference, build, limits, comparing af), beside the unchanged

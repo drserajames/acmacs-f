@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from af.report.compare.provenance import PROVENANCE_FILE, PROVENANCE_FORMAT, sha256_file
-from af.report.compare.run import GEO_CHECKS, MAP_CHECKS, STAT_CHECKS, TREE_CHECKS
+from af.report.compare.run import GEO_CHECKS, MAP_CHECKS, STAT_CHECKS, TABLE_CHECKS, TREE_CHECKS
 
 COMPARISON_FILE = "COMPARISON.json"
 OUT_FORMAT = 1
@@ -87,12 +87,23 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "antigens window total, rel diff": ("relative difference in antigens", "T2"),
     "antigens by region, frac diff": ("fraction of antigens, by region", "T2"),
     "sera (legacy rule), frac diff": ("fraction of sera", "T2"),
+    # titre tables (af.report.compare.tables): rows matched as shipped; cells are (antigen,
+    # serum) positions of matched rows with a titre on either side
+    "antigen rows unmatched": ("antigens", "T2"),
+    "serum columns unmatched": ("sera", "T2"),
+    "cells differ": ("cells", "T2"),
+    "cells numeric": ("cells", "T2"),
+    "cells threshold": ("cells", "T2"),
+    "cells one side only": ("cells", "T2"),
     # not a check in run.py: a slot's [[excused]] points, so a stale excuse (which fails the figure
     # with every check passing) shows in the cross-round view (Sep report B: bvic-vidrl, 27 Nov)
     EXCUSED: ("excused points no longer one-sided (stale)", "T3"),
 }
 # For a slot with no checks at all (no reference, placeholder): which checks it would have had.
-KIND_CHECKS = {"map": MAP_CHECKS, "tree": TREE_CHECKS, "geo": GEO_CHECKS, "stat": STAT_CHECKS}
+KIND_CHECKS = {
+    "map": MAP_CHECKS, "tree": TREE_CHECKS, "geo": GEO_CHECKS, "stat": STAT_CHECKS,
+    "table": TABLE_CHECKS,
+}  # fmt: skip
 
 
 class AggregateError(ValueError):
