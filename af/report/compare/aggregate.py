@@ -52,6 +52,8 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "antigens jaccard": ("Jaccard index over antigens", "T2"),
     "sera jaccard": ("Jaccard index over sera", "T2"),
     "clade ARI": ("adjusted Rand index over antigens", "T2"),
+    # added with the check itself (08, Q391); same quantity and tier as the other displacements
+    "median displacement (not gated)": (ANTIGENIC, "T2"),
     "p95 displacement": (ANTIGENIC, "T2"),
     "max displacement (not gated)": (ANTIGENIC, "T2"),
     "frac moved > 1": ("fraction of common points", "T2"),
