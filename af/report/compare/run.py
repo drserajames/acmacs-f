@@ -356,7 +356,7 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
         why = recorded_orientation_why(recorded)
         for check in checks:
             if check["check"] in ORIENTATION_CHECK_NAMES:
-                check.update(value=float("nan"), ok=None, not_tested=why)
+                check.update(ok=None, not_tested=why)  # the fitted value stays
     return checks
 
 
@@ -366,7 +366,9 @@ ORIENTATION_CHECK_NAMES = ("rotation deg", "reflected")
 def recorded_orientation_why(recorded: dict[str, Any]) -> str:
     """Why rotation and reflection are unmeasured when af drew the chart's own orientation
     (00-v25, 30 Nov 2026): the angle was copied from the round's chart, not derived by af, so a
-    pass would compare the copy with its source. They never pass (``ok`` None, no value)."""
+    pass would compare the copy with its source. They never pass (``ok`` None: UNMEASURED); the
+    fitted value is kept, because a replay that went wrong (the 76.4 degree bring-up smoke) shows
+    there and nowhere else (08, 30 Nov 2026)."""
     return (
         "orientation recorded in the chart and replayed, not fitted by af "
         f"({recorded.get('degrees')} deg, det {recorded.get('transformation_det')}): "
