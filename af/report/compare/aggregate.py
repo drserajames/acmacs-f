@@ -101,6 +101,20 @@ CHECK_META: dict[str, tuple[str, str]] = {
     # with every check passing) shows in the cross-round view (Sep report B: bvic-vidrl, 27 Nov)
     EXCUSED: ("excused points no longer one-sided (stale)", "T3"),
 }
+# A check's name is stored in every COMPARISON.json, so renaming a check leaves the records
+# written before the rename naming something this module no longer knows. They are read under the
+# new name, NOT given a second CHECK_META entry: cells are keyed (slot, check), so two names for
+# one quantity would put two half-empty rows in the cross-round table and read as two different
+# measurements. "max displacement" was "max displacement (not gated)" until a round could gate it
+# (Q398 a, 30 Nov 2026). Add a line here, never a rename in place, when a check is renamed.
+LEGACY_CHECK_NAMES = {"max displacement (not gated)": "max displacement"}
+
+
+def check_name(stored: str) -> str:
+    """The current name of a check as a record stores it; see :data:`LEGACY_CHECK_NAMES`."""
+    return LEGACY_CHECK_NAMES.get(stored, stored)
+
+
 # For a slot with no checks at all (no reference, placeholder): which checks it would have had.
 KIND_CHECKS = {
     "map": MAP_CHECKS, "tree": TREE_CHECKS, "geo": GEO_CHECKS, "stat": STAT_CHECKS,
@@ -265,7 +279,7 @@ def round_cells(rnd: Round) -> dict[tuple[str, str], dict[str, Any]]:
                 }
             continue
         for check in checks:
-            name = check["check"]
+            name = check_name(check["check"])
             if name not in CHECK_META:
                 raise AggregateError(
                     f"round {rnd.name}, {slot}: unknown check {name!r} "

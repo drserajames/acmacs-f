@@ -170,6 +170,31 @@ def test_a_fail_with_nothing_failing_is_refused(tmp_path: Path) -> None:
         aggregate.aggregate([aggregate.read_round("R", out)])
 
 
+def test_a_record_written_before_a_check_was_renamed_still_aggregates(tmp_path: Path) -> None:
+    """A check's name is stored in every COMPARISON.json. "max displacement (not gated)" became
+    "max displacement" when a round could gate it (Q398 a), and records from before that are read
+    under the new name -- in ONE row with the new records, not a second half-empty one."""
+    old = _map_row("map/alpha/all", "ok")
+    for check in old["checks"]:
+        if check["check"] == "max displacement":
+            check["check"] = "max displacement (not gated)"
+            check["limit"] = None  # as it was written: reported, nothing gated
+    before = _round(tmp_path, "before", [old])
+    after = _round(tmp_path, "after", [_map_row("map/alpha/all", "ok")])
+    view = aggregate.aggregate(
+        [aggregate.read_round("BEFORE", before), aggregate.read_round("AFTER", after)]
+    )
+    cells = {(c["slot"], c["check"]): c for c in view["cells"]}
+    assert ("map/alpha/all", "max displacement (not gated)") not in cells  # not a second row
+    cell = cells[("map/alpha/all", "max displacement")]
+    assert cell["unit"] == aggregate.ANTIGENIC and cell["tier"] == "T2"
+    # both rounds in the one row, and each keeps its own gating state
+    assert cell["rounds"]["BEFORE"]["limit"] is None
+    assert cell["rounds"]["AFTER"]["limit"] == 1.0
+    assert aggregate.check_name("max displacement (not gated)") == "max displacement"
+    assert aggregate.check_name("sera jaccard") == "sera jaccard"  # anything else is itself
+
+
 def test_an_unknown_check_or_slot_kind_is_refused(tmp_path: Path) -> None:
     row = _map_row("map/alpha/all", "ok")
     row["checks"].append(_check("new measure", 0.1, True))
