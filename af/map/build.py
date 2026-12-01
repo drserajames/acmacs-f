@@ -669,8 +669,14 @@ def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
     by_designation: dict[str, list[int]] = {}
     for i, a in enumerate(chart.antigens):
         by_designation.setdefault(designation(a), []).append(i)
+    by_preparation: dict[tuple[str, str], list[int]] = {}
+    for i, a in enumerate(chart.antigens):
+        by_preparation.setdefault((designation(a), a.passage), []).append(i)
     for rule in cfg.hides:
-        wanted = rule.load()
+        try:
+            wanted, preparations = rule.load(), rule.load_preparations()
+        except ValueError as exc:
+            raise BuildError(f"{cfg.folder}: {exc}") from exc
         missing = [d for d in wanted if d not in by_designation]
         if missing:
             raise BuildError(
@@ -680,6 +686,17 @@ def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
         for d in wanted:
             for i in by_designation[d]:
                 hidden[i] = rule.name
+        # one named preparation, one antigen: a selector that matches none, or several it cannot
+        # tell apart, is an error, so it can neither rot nor silently take a twin with it
+        for prep in preparations:
+            rows = by_preparation.get((prep.designation, prep.passage), [])
+            if len(rows) != 1:
+                raise BuildError(
+                    f"{cfg.folder}: hide {rule.name!r} names preparation {prep.designation!r} "
+                    f"passage {prep.passage!r}, which matches {len(rows)} antigens; it must "
+                    "match exactly one"
+                )
+            hidden[rows[0]] = rule.name
     return hidden
 
 
