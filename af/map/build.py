@@ -883,11 +883,15 @@ class MapResult:
     lineage_minority: dict[str, int] = field(default_factory=dict)
     # Sera on the chart that are not ferret (species or marker): drawn, reported, counted here.
     non_ferret_sera: int = 0
-    # Sentences for antigens left unpainted by clade evidence (af.geo.colours.unpainted_warning),
-    # also in each figure's decisions.unpainted_clades; printed in the build log.
+    # Sentences for antigens left unpainted by clade evidence (af.geo.colours.unpainted_warning)
+    # or by a clade the scheme lacks (scheme_gap_warning), also in each figure's decisions
+    # (unpainted_clades) or provenance (clades_not_in_scheme); printed in the build log.
     warnings: tuple[str, ...] = ()
     # What an addendum draws from the map (af.map.addenda); kept only when addenda are built.
     page: MapPage | None = None
+    # The map's clades-not-in-scheme record (scheme_gap_clades), zero included, its counter printed
+    # in the build log; None for a stand-in chart, which measures none.
+    scheme_gaps: dict[str, Any] | None = None
 
 
 def build_map(
@@ -1190,6 +1194,9 @@ def build_map(
     unpainted = unpainted_clades(chart, points, dots, scheme.name)
     if unpainted:
         decisions["unpainted_clades"] = unpainted
+    # A stand-in chart's dots are the round's own colours, never looked up in the scheme: no gap
+    # could be seen, so nothing is counted, and it says so rather than a 0 that was not measured.
+    gaps = scheme_gap_clades(chart, points, dots, scheme.name) if colours is not None else None
     placed = placement_clades(chart, points, dots)
     if placed:
         decisions["painted_by_placement"] = placed
@@ -1245,6 +1252,9 @@ def build_map(
     }
     if decisions:
         provenance["decisions"] = decisions
+    provenance["clades_not_in_scheme"] = (
+        gaps if gaps is not None else {"not_measured": "stand-in colouring"}
+    )
     if store_refs:
         provenance["store_refs"] = store_refs
     if guard is not None:  # the guarded read this figure came from (af.store.busy)
@@ -1339,7 +1349,11 @@ def build_map(
         time.monotonic() - started,
         dict(decisions.get("lineage_minority", {}).get("other", {})),
         non_ferret_count,
-        (*(u["warning"] for u in [*unpainted, *placed]), *vaccine_flags),
+        (
+            *(u["warning"] for u in [*unpainted, *placed]),
+            *(g["warning"] for g in (gaps or {}).get("clades", []) if g["warning"] is not None),
+            *vaccine_flags,
+        ),
         _map_page(
             cfg,
             chart,
@@ -1355,6 +1369,7 @@ def build_map(
         )  # fmt: skip
         if keep_page
         else None,
+        gaps,
     )
 
 
@@ -1491,9 +1506,8 @@ def unpainted_clades(
     same antigens (windows only grey), so one record serves all of them.
 
     Only the contradicted path's gap (STATE_NO_SCHEME_ROW), as the sentence's words require. A
-    gap found on the ordinary path (STATE_NO_SCHEME_ROW_OWN_CLADE) is counted per clade in the
-    colouring's provenance and keyed apart on a geo page, but is not warned about here: it has no
-    supported clade and no contradicted loci to speak of (Q395; Sarah's Q402 open)."""
+    gap found on the ordinary path (STATE_NO_SCHEME_ROW_OWN_CLADE) has no supported clade and no
+    contradicted loci to speak of: :func:`scheme_gap_clades` counts and warns of those."""
     from af.geo.colours import STATE_NO_SCHEME_ROW, STATE_NO_SUPPORTED, unpainted_warning
 
     groups: dict[str | None, dict[str, Any]] = {}
@@ -1520,6 +1534,27 @@ def unpainted_clades(
             }
         )
     return out
+
+
+def scheme_gap_clades(
+    chart: Chart, points: Sequence[PointIn], styles: Sequence[DotStyle], scheme: str
+) -> dict[str, Any]:
+    """af.geo.colours.scheme_gap_report over the antigens this map draws whose own clade the
+    scheme has no row for (the ordinary path, STATE_NO_SCHEME_ROW_OWN_CLADE). Always made, zero
+    included (Q408; 00, 2 Dec 2026). Drawn as for :func:`unpainted_clades`, and the share is of
+    the antigens this map draws, whatever their state."""
+    from af.geo.colours import STATE_NO_SCHEME_ROW_OWN_CLADE, scheme_gap_report
+
+    drawn = 0
+    counts: dict[str, tuple[int, int | None]] = {}
+    for p, dot in zip(points[: chart.n_antigens], styles, strict=False):
+        if p.xy is None or p.hide:
+            continue
+        drawn += 1
+        if dot.state == STATE_NO_SCHEME_ROW_OWN_CLADE:
+            n, reference = counts.get(dot.clade, (0, 0))
+            counts[dot.clade] = (n + 1, (reference or 0) + bool(p.reference))
+    return scheme_gap_report(counts, drawn, scheme)
 
 
 def placement_clades(
@@ -1722,6 +1757,13 @@ def build(
                 log(f"    flag: {f}")
             for w in result.warnings:
                 log(f"    {w}")
+            g = result.scheme_gaps
+            log(
+                "    clades not in the scheme: not measured (stand-in colouring)"
+                if g is None
+                else f"    clades not in the scheme: {g['warned_clades']} warned about; "
+                f"{g['gap']} of {g['drawn']} {g['unit']}"
+            )
         if addenda_config is not None:
             _build_addenda(addenda_config, results, colours, config, out_root, created, log)
         return results

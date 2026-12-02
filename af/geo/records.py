@@ -32,6 +32,7 @@ from af.geo.colours import (
     SCHEME_GAP_STATES,
     STATE_NO_ASSIGNMENT,
     STATE_NO_SCHEME_ROW,
+    STATE_NO_SCHEME_ROW_OWN_CLADE,
     STATE_NO_SEQUENCE,
     STATE_NO_SUPPORTED,
     STATE_NOMENCLATURE_NONE,
@@ -62,13 +63,13 @@ VirusKey = tuple[str, str, str, tuple[str, ...]]
 # drawn dot is warned about (Sarah, 8 Oct 2026; af.geo.colours.unpainted_warning). The ordinary
 # path's scheme gap (STATE_NO_SCHEME_ROW_OWN_CLADE) is deliberately NOT here: it is keyed and
 # counted, but unpainted_warning's sentence speaks of a supported clade and contradicted loci,
-# which it does not have, so warning about it waits on Sarah's Q402.
+# which it does not have. It has a sentence of its own, above a share of the page's dots (Q408).
 UNPAINTED_STATES = frozenset({STATE_NO_SCHEME_ROW, STATE_NO_SUPPORTED})
 
 # What kind of uncoloured dot a virus is, drawn and keyed apart (Sarah, Q215, 17 Oct 2026: "mark
 # unsequenced & clade not defined on different lines"), in the key's order. The third is neither:
 # its clade is known but the scheme has no row for it (either SCHEME_GAP_STATES; the supported-clade
-# one is also a WARNING, the ordinary one is counted and keyed, Q395/Q402).
+# one is also a WARNING; the ordinary one is keyed and counted, and warned about above 1%, Q408).
 NOT_SEQUENCED = "not_sequenced"  # none of its preparations reached a sequence
 CLADE_NOT_DEFINED = "clade_not_defined"  # sequenced, but no clade can be shown
 CLADE_NOT_IN_SCHEME = "clade_not_in_scheme"
@@ -144,6 +145,9 @@ class GeoCounts:
     # drawn dots painted by tree placement alone, flagged (Q183 b): (subtype, month) -> Unpainted
     # (the same counts: dots, their placement-painted preparations, the tree's labels)
     placement: dict[tuple[str, Month], Unpainted] = field(default_factory=dict)
+    # drawn dots uncoloured because the scheme has no row for their own clade (the ordinary path,
+    # Q408): (subtype, month, location, clade) -> dots
+    scheme_gaps: Counter[tuple[str, Month, str, str]] = field(default_factory=Counter)
     # drawn dots whose clade is not defined (Q215): (subtype, month, why: UNDEFINED_STATES id)
     undefined: Counter[tuple[str, Month, str]] = field(default_factory=Counter)
 
@@ -187,6 +191,8 @@ def geo_counts(
             shown = drawn(dot, [dot])
             if _place(result, prep.subtype, prep.name, prep.collection_date, shown, location_of):
                 _note_unpainted(result, prep.subtype, prep.collection_date, dot, [dot])
+                where = location_of(prep.name)
+                _note_scheme_gap(result, prep.subtype, prep.collection_date, where, dot, [dot])
                 _note_undefined(result, prep.subtype, prep.collection_date, shown, [dot])
         return result
     if rule is not DotRule.VIRUS:
@@ -207,6 +213,8 @@ def geo_counts(
             result.merges.setdefault(subtype, Counter())[case] += 1
             result.merged_preparations[subtype] += len(preps)
             _note_unpainted(result, subtype, first_date, dot, [s for s, _ in styles])
+            where = location_of(name)
+            _note_scheme_gap(result, subtype, first_date, where, dot, [s for s, _ in styles])
             _note_placement(result, subtype, first_date, dot, [s for s, _ in styles])
     return result
 
@@ -233,6 +241,26 @@ def _note_unpainted(
     entry.points += 1
     entry.preparations += len(gaps)
     entry.tree_clades[first.tree_clade] += 1
+
+
+def _note_scheme_gap(
+    result: GeoCounts,
+    subtype: str,
+    date: datetime.date | None,
+    location: str | None,
+    dot: DotStyle,
+    styles: list[DotStyle],
+) -> None:
+    """Count a drawn dot uncoloured because the scheme has no row for its own clade, the clade
+    not being contradicted (Q408). A dot that the contradicted path's gap explains is counted
+    there (:func:`_note_unpainted`), never in both; its clade is its first such preparation's."""
+    if dot.colour is not None or date is None or location is None:
+        return
+    if any(s.colour is not None or s.state in UNPAINTED_STATES for s in styles):
+        return
+    gaps = [s for s in styles if s.state == STATE_NO_SCHEME_ROW_OWN_CLADE]
+    if gaps:
+        result.scheme_gaps[subtype, Month.of(date), location, gaps[0].clade] += 1
 
 
 def _note_placement(
@@ -366,6 +394,14 @@ def to_i7(counts: GeoCounts, subtype: str) -> dict[str, Any]:
                 ],
                 "unpainted": _unpainted(counts, subtype, month),
                 "painted_by_placement": _placement(counts, subtype, month),
+                # per location, so the figure can leave out the ones it cannot place (Q408)
+                "scheme_gaps": [
+                    {"clade": clade, "location": location, "points": n}
+                    for (s, m, location, clade), n in sorted(
+                        counts.scheme_gaps.items(), key=lambda kv: kv[0][2:]
+                    )
+                    if s == subtype and m == month
+                ],
                 # why each clade-not-defined dot is so (Q215), by UNDEFINED_STATES id
                 "clade_not_defined": dict(
                     sorted(

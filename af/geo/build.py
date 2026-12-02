@@ -178,6 +178,8 @@ def build_geo(
             # per month, the dots neighbouring locations cover (af.geo.render.Hiding, Q280)
             "hidden_by_neighbours": {m: h.to_json() for m, h in sorted(written.hiding.items())},
             "no_coordinates": dict(sorted(written.no_coordinates.items())),
+            # per month page, the clades its scheme has no row for: drawn dots, gap, warned (Q408)
+            "clades_not_in_scheme": dict(sorted(written.scheme_gaps.items())),
             "moved_inside_edge": dict(sorted(written.moved_inside.items())),
             # per month, the placement rule and its cost, when the slot names one (Q280)
             **({"placement": dict(sorted(written.placement.items()))} if written.placement else {}),

@@ -279,11 +279,11 @@ def test_a_month_cut_off_before_its_end_says_so_in_its_title() -> None:
     assert partial_title(Month(2026, 2), datetime.date(2026, 2, 28)) == "February 2026"
 
 
-def test_a_gap_found_on_the_ordinary_path_is_keyed_apart_but_not_warned_about() -> None:
-    """Q395: on a geo page, a virus whose own clade the scheme has no row for is drawn and keyed
-    as a clade the scheme lacks (not as a clade that is not defined, which is what it said
-    before), and it adds no "unpainted" record: that warning's sentence is for the contradicted
-    path, and Sarah's Q402 decides whether this one gets words of its own.
+def test_a_gap_found_on_the_ordinary_path_is_keyed_apart_and_counted_apart() -> None:
+    """Q395, Q408: on a geo page, a virus whose own clade the scheme has no row for is drawn and
+    keyed as a clade the scheme lacks (not as a clade that is not defined, which is what it said
+    before), and adds no "unpainted" record: that warning's sentence is for the contradicted path.
+    It is counted on its own, with its location; whether the page warns is the figure's.
     """
     from af.geo.colours import (
         NOT_SEQUENCED,
@@ -316,7 +316,34 @@ def test_a_gap_found_on_the_ordinary_path_is_keyed_apart_but_not_warned_about() 
         "Gamma": ["not_sequenced"],
     }
     assert january["clade_not_defined"] == {}  # neither dot is one, so no reason to give
-    # only the contradicted path's gap is warned about
+    # the contradicted path's gap is its own record, and the ordinary one's is counted apart
     assert january["unpainted"] == [
         {"clade": "Q.1", "tree_clades": {"Q.1.2": 1}, "points": 1, "preparations": 1}
     ]
+    assert january["scheme_gaps"] == [{"clade": "Q.2", "location": "Alpha", "points": 1}]
+
+
+def test_a_virus_is_counted_once_as_a_scheme_gap_and_not_when_it_is_painted() -> None:
+    """Q408: the dot's unit is the virus, so its preparations are not added up; a painted
+    preparation makes it no gap, and a contradicted one makes it an "unpainted" dot instead."""
+    from af.geo.colours import STATE_NO_SCHEME_ROW, STATE_NO_SCHEME_ROW_OWN_CLADE, DotStyle
+    from af.geo.records import DotRule
+
+    d = datetime.date
+    own = DotStyle("", None, state=STATE_NO_SCHEME_ROW_OWN_CLADE, clade="Q.2")
+    supported = DotStyle("", None, state=STATE_NO_SCHEME_ROW, clade="Q.1", tree_clade="Q.1.2")
+    painted = DotStyle("Clade R", "#aa0000", "clade")
+    styles = {
+        ("Alpha-1", "E3"): own, ("Alpha-1", "MDCK1"): own,  # one virus, one dot
+        ("Alpha-2", "E3"): own, ("Alpha-2", "MDCK1"): painted,  # painted: no gap
+        ("Alpha-3", "E3"): own, ("Alpha-3", "MDCK1"): supported,  # the other path's dot
+        ("Nowhere-4", "E3"): own,  # not drawn: no location
+    }  # fmt: skip
+    preps = [prep(n, p, d(2021, 1, 9)) for n, p in styles]
+    result = geo_counts(
+        preps, Month(2021, 1), Month(2021, 2), place, DotRule.VIRUS,
+        lambda p: styles[p.name, p.passage], lambda p: "cell",
+    )  # fmt: skip
+    january, february = to_i7(result, "A(H3N2)")["periods"]
+    assert january["scheme_gaps"] == [{"clade": "Q.2", "location": "Alpha", "points": 1}]
+    assert february["scheme_gaps"] == []

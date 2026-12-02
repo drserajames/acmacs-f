@@ -38,6 +38,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from af.clades.colours import ColourScheme
 from af.clades.groups import GroupSet
@@ -81,12 +82,18 @@ STATE_NO_SCHEME_ROW = "supported clade not in the colour scheme"
 #: :data:`STATE_NO_SCHEME_ROW` and so OUT of :data:`af.geo.records.UNPAINTED_STATES`, because
 #: :func:`unpainted_warning`'s sentence speaks of a supported clade and contradicted loci, which
 #: these points do not have. They are keyed as a clade the scheme lacks and counted by clade
-#: (ColourCounts.unpainted_clades); whether and above what volume to warn about them is Sarah's
-#: (Q402), and nothing here answers it.
+#: (ColourCounts.unpainted_clades), and have a sentence of their own (:func:`scheme_gap_warning`)
+#: above :data:`SCHEME_GAP_WARNING_SHARE` of a map's drawn antigens (Sarah, Q408).
 STATE_NO_SCHEME_ROW_OWN_CLADE = "own clade not in the colour scheme"
 #: Both ways a dot can be left uncoloured by a gap in the scheme; each names the clade the scheme
 #: has no row for in ``DotStyle.clade``, and both are counted in ``ColourCounts.unpainted_clades``.
 SCHEME_GAP_STATES = frozenset({STATE_NO_SCHEME_ROW, STATE_NO_SCHEME_ROW_OWN_CLADE})
+#: A map, or a geo month page, warns about ordinary-path scheme gaps when they are MORE than this
+#: share of what it draws: a map's antigens, a page's dots (one per virus) (Sarah, 2 Dec 2026, Q408
+#: b: above 1%; 00, same day, for geo: "one page is one map, one dot is one virus"). At or below it
+#: they are only counted per clade. The contradicted path's warnings (Sarah, 8 Oct 2026) have no
+#: threshold and are not touched.
+SCHEME_GAP_WARNING_SHARE = 0.01
 #: ColourCounts.evidence for a preparation whose tied or several-row candidates differ in evidence.
 EVIDENCE_MIXED = "mixed"
 #: A tie whose observed candidates disagree while ae's ranked one is unobserved (it abstains).
@@ -336,6 +343,73 @@ def unpainted_warning(
         f"{clade} (tree labels: {labels}; own loci contradicted), and colour scheme {scheme} "
         f"has no row for {clade}."
     )
+
+
+def scheme_gap_warning(
+    count: int,
+    clade: str,
+    scheme: str,
+    *,
+    gap: int,
+    drawn: int,
+    reference: int | None = None,
+    unit: tuple[str, str] = ("antigen", "antigens"),
+    where: str = "this map",
+) -> str:
+    """The one sentence for points of one clade the scheme has no row for, their tree's clade
+    not contradicted (Sarah, Q402 a and Q408 b, 2 Dec 2026). Not :func:`unpainted_warning`'s
+    sentence, which speaks of a supported clade and contradicted loci: these points have neither.
+    Composed here only; maps, geo and the report copy it verbatim.
+
+    ``gap`` of the ``drawn`` points have such a clade, over all its clades: the share the threshold
+    is on (:data:`SCHEME_GAP_WARNING_SHARE`). ``reference`` and ``unit`` as in
+    :func:`unpainted_warning`; ``where`` names the map or page the share is of.
+    """
+    noun, verb = (unit[0], "is") if count == 1 else (unit[1], "are")
+    refs = f", {reference} of them reference antigens," if reference is not None else ""
+    return (
+        f"WARNING: {count} {noun}{refs} {verb} not painted: colour scheme {scheme} has no row "
+        f"for their clade, {clade} (clades without a row: {gap} of the {drawn} {unit[1]} drawn on "
+        f"{where}, {100 * gap / drawn:.1f}%)."
+    )
+
+
+def scheme_gap_report(
+    clades: Mapping[str, tuple[int, int | None]],
+    drawn: int,
+    scheme: str,
+    *,
+    unit: tuple[str, str] = ("antigen", "antigens"),
+    where: str = "this map",
+) -> dict[str, Any]:
+    """What one map or page says of the clades its scheme has no row for (Q408): always the
+    counts, zero included, with the unit of the share stated; per clade the warning sentence, or
+    null when the share is at or below the threshold. ``clades``: clade -> (points, reference
+    antigens, None where the unit has none). The share is over all the clades together."""
+    gap = sum(n for n, _ in clades.values())
+    warn = gap > SCHEME_GAP_WARNING_SHARE * drawn
+    found = []
+    for clade, (n, reference) in sorted(clades.items()):
+        entry: dict[str, Any] = {"clade": clade, "points": n}
+        if reference is not None:
+            entry["reference_antigens"] = reference
+        entry["warning"] = (
+            scheme_gap_warning(
+                n, clade, scheme, gap=gap, drawn=drawn, reference=reference, unit=unit, where=where
+            )
+            if warn
+            else None
+        )
+        found.append(entry)
+    return {
+        "unit": f"{unit[1]} drawn on {where}",
+        "warn_above_share": SCHEME_GAP_WARNING_SHARE,
+        "drawn": drawn,
+        "gap": gap,
+        "warned_clades": len(found) if warn else 0,
+        "scheme": scheme,
+        "clades": found,
+    }
 
 
 def placement_warning(

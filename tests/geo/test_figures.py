@@ -157,6 +157,66 @@ def test_unpainted_dots_get_the_warning_in_the_figure_and_the_key(
     assert clade_key(_doc(), [scheme])["unpainted_clades"] == []
 
 
+def _gap_doc(dots: int, gaps: list[dict]) -> dict:
+    doc = _doc()
+    doc["periods"][0]["locations"] = [
+        {"name": "ALPHA", "points": [{"color": "transparent", "count": dots}]}
+    ]
+    doc["periods"][0]["scheme_gaps"] = gaps
+    return doc
+
+
+def _page_gaps(doc: dict, tmp_path: Path, month: str, **kw) -> dict:
+    write_geo_figures(doc, "h3", kw.pop("at", lambda _: (0.0, 0.0)), coastline_file(tmp_path),
+                      tmp_path / "f", {}, scheme="h3 test")  # fmt: skip
+    i7 = tmp_path / "f" / "geo" / "h3" / month / "af" / "figure.i7.json"
+    page = json.loads(i7.read_text())
+    validate(page)
+    return page["provenance"]["clades_not_in_scheme"]
+
+
+def test_warned_above_one_percent_of_the_dots_drawn_on_the_month_page(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Q408; 00, 2 Dec 2026: the share is of the dots on that month page, one per virus."""
+    doc = _gap_doc(99, [{"clade": "Q.2", "location": "ALPHA", "points": 2}])  # 2.0%
+    got = _page_gaps(doc, tmp_path, "2021-01")
+    assert got["unit"] == "viruses drawn on this month page"
+    assert (got["drawn"], got["gap"], got["warned_clades"]) == (99, 2, 1)
+    sentence = (
+        "WARNING: 2 viruses are not painted: colour scheme h3 test has no row for their clade, "
+        "Q.2 (clades without a row: 2 of the 99 viruses drawn on this month page, 2.0%)."
+    )
+    assert [c["warning"] for c in got["clades"]] == [sentence]
+    assert sentence in capsys.readouterr().out
+    february = tmp_path / "f" / "geo" / "h3" / "2021-02" / "af" / "figure.i7.json"
+    empty = json.loads(february.read_text())["provenance"]["clades_not_in_scheme"]
+    assert (empty["drawn"], empty["gap"], empty["warned_clades"]) == (0, 0, 0)  # 0, not nothing
+
+
+def test_only_counted_at_one_percent_or_less_of_the_dots_drawn_on_the_month_page(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    got = _page_gaps(
+        _gap_doc(100, [{"clade": "Q.2", "location": "ALPHA", "points": 1}]), tmp_path, "2021-01"
+    )
+    assert (got["gap"], got["warned_clades"]) == (1, 0)
+    assert got["clades"] == [{"clade": "Q.2", "points": 1, "warning": None}]
+    assert "WARNING" not in capsys.readouterr().out
+
+
+def test_a_location_the_page_could_not_place_is_in_neither_count(tmp_path: Path) -> None:
+    doc = _gap_doc(100, [
+        {"clade": "Q.2", "location": "ALPHA", "points": 1},
+        {"clade": "Q.2", "location": "BETA", "points": 5},
+    ])  # fmt: skip
+    doc["periods"][0]["locations"].append(
+        {"name": "BETA", "points": [{"color": "transparent", "count": 5}]}
+    )
+    got = _page_gaps(doc, tmp_path, "2021-01", at=lambda n: None if n == "BETA" else (0.0, 0.0))
+    assert (got["drawn"], got["gap"], got["warned_clades"]) == (100, 1, 0)
+
+
 def test_dots_painted_by_placement_get_their_flag_in_the_figure_and_the_key(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

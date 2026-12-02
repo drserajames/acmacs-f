@@ -451,6 +451,13 @@ def test_the_map_steps_warnings_are_listed_verbatim_per_window_and_counted(tmp_p
     vaccines = [{"name": "kept", "warning": "WARNING: kept."}, {"name": "recoloured"}]  # Q184
     flagged["provenance"]["decisions"]["vaccine_colours"] = vaccines
     assert howmade.figure_warnings(flagged) == [WARNING, "WARNING: placed.", "WARNING: kept."]
+    # a clade the scheme lacks (Q408): shown where the map warned, not where it only counted
+    flagged["provenance"]["clades_not_in_scheme"] = {
+        "clades": [{"clade": "A", "warning": "WARNING: gap."}, {"clade": "B", "warning": None}]
+    }
+    assert howmade.figure_warnings(flagged) == [
+        WARNING, "WARNING: placed.", "WARNING: gap.", "WARNING: kept."
+    ]  # fmt: skip
     del figures[1]["map"]["window"]  # a window the figure doesn't name is counted, never "?"
     note = howmade.map_note("labx-hi", figures, store, None, [])
     assert "the warned figure's window" in note.missing
