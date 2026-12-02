@@ -105,6 +105,10 @@ class Section:
     # Why a clade can be not defined (the key's "states" ids) that the intro's words explain
     # (Q215: "explain why clade not defined"); a dot so for any other reason refuses the build.
     clade_not_defined_states: list[str] = field(default_factory=list)
+    # Uncoloured classes drawn with no key row, each with the reason (Sarah, Q412: a report that
+    # reproduces a delivered one keys only what it keyed). Empty: every class the key lists needs
+    # words. The dots stay as drawn; the build record and the how-made note count them.
+    clade_key_unkeyed: dict[str, str] = field(default_factory=dict)
 
     def pages(self, months: list[str]) -> list[tuple[str, list[str | None]]]:
         """(heading, cells) per page for a grid section; a blank cell is None.
@@ -222,6 +226,18 @@ def _key_class_problems(where: str, section: Section) -> list[str]:
         problems.append(f"{where}.clade_key_classes: unknown {unknown} (of {UNCOLOURED_CLASSES})")
     if any(not label.strip() for label in classes.values()):
         problems.append(f"{where}.clade_key_classes: an empty label")
+    unkeyed = section.clade_key_unkeyed
+    if unkeyed and not section.clade_key:
+        problems.append(f"{where}.clade_key_unkeyed: needs clade_key")
+    unknown = sorted(set(unkeyed) - set(UNCOLOURED_CLASSES))
+    if unknown:
+        problems.append(f"{where}.clade_key_unkeyed: unknown {unknown} (of {UNCOLOURED_CLASSES})")
+    empty = sorted(cls for cls, reason in unkeyed.items() if not reason.strip())
+    if empty:
+        problems.append(f"{where}.clade_key_unkeyed: no reason for {empty}")
+    both = sorted(set(unkeyed) & set(classes))
+    if both:
+        problems.append(f"{where}: {both} in both clade_key_classes and clade_key_unkeyed")
     if section.clade_not_defined_states and CLADE_NOT_DEFINED not in classes:
         problems.append(f"{where}.clade_not_defined_states: needs a {CLADE_NOT_DEFINED} key row")
     unknown = sorted(set(section.clade_not_defined_states) - set(UNDEFINED_STATE_IDS))

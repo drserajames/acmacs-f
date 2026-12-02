@@ -718,6 +718,26 @@ def test_a_geo_slot_note_reads_every_fact_from_its_month_figures(tmp_path: Path)
     assert "another subtype's" not in text  # the build's record for the other slots
 
 
+def test_a_geo_note_names_each_unkeyed_class_its_reason_and_its_dots(tmp_path: Path) -> None:
+    """A class left out of the key that was drawn reads differently from one that never occurred
+    (Sarah, Q412)."""
+    store, refs = _geo_store(tmp_path)
+    figures = [_geo_figure(refs, "2026-01", full=True)]
+    key = {**CLADE_KEY, "unkeyed": {"HX geographic data": {
+        "clade_not_defined": {"reason": "as delivered", "listed": True, "dots": 1,
+                              "dots_in_figures": 1},
+        "clade_not_in_scheme": {"reason": "as delivered", "listed": False, "dots": 0,
+                                "dots_in_figures": 0},
+    }}}  # fmt: skip
+    text = "\n".join(howmade.geo_note("x1", figures, store, [], None, key).lines)
+    assert ("Left out of the key, clade not defined: 1 dot(s) drawn with no key row (1 in the "
+            "placed figures); reason: as delivered") in text  # fmt: skip
+    assert ("Left out of the key, clade not in scheme: the geo build's key does not list it "
+            "(no such dot); reason: as delivered") in text  # fmt: skip
+    plain = "\n".join(howmade.geo_note("x1", figures, store, [], None, CLADE_KEY).lines)
+    assert "Left out of the key" not in plain
+
+
 def test_a_geo_figure_drawn_before_the_slot_facts_says_what_it_lacks(tmp_path: Path) -> None:
     store, refs = _geo_store(tmp_path)
     figures = [_geo_figure(refs, "2026-01", full=False)]

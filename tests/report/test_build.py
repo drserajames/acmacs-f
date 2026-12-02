@@ -1115,6 +1115,110 @@ def test_every_listed_class_needs_words_and_every_worded_class_a_listing(tmp_pat
     assert "2 clade key problem(s)" in str(err.value) and "before Q215" in str(err.value)
 
 
+# ---- clade_key_unkeyed: a class drawn with no key row (Sarah, Q412) -------------------------
+
+# not_sequenced keyed; clade_not_defined and clade_not_in_scheme drawn, not keyed
+UNKEYED = (
+    GEO_KEY.replace(', clade_not_defined = "no clade"', "")
+    .replace('clade_not_defined_states = ["not_observable"]', "")
+    .replace(" Undefined: {clade_not_defined}.", "")
+    .replace('clade_key = "x"\n', 'clade_key = "x"\nclade_key_unkeyed = {clade_not_defined = '
+             '"as delivered", clade_not_in_scheme = "as delivered"}\n')
+)  # fmt: skip
+IN_SCHEME_GAP = {"class": "clade_not_in_scheme", **UNDEFINED, "per_month": {"2026-01": 3},
+                 "window": 3}  # fmt: skip
+
+
+def _unkeyed_setup(tmp: Path, classes: list[dict[str, Any]], text: str = UNKEYED) -> Any:
+    cfg_path, root = _geo_key_setup(tmp, {"x": {**KEY["x"], "uncoloured_classes": classes}})
+    cfg_path.write_text(text)
+    cfg = load(cfg_path)
+    return cfg, root, build.resolve_all(cfg, root)
+
+
+def test_unkeyed_default_empty_a_listed_class_without_words_is_refused(tmp_path: Path) -> None:
+    text = "".join(
+        line + "\n" for line in UNKEYED.splitlines() if not line.startswith("clade_key_unkeyed")
+    )
+    cfg, root, figs = _unkeyed_setup(tmp_path, KEY["x"]["uncoloured_classes"], text)
+    assert cfg.sections[0].clade_key_unkeyed == {}
+    with pytest.raises(build.BuildError, match="lists uncoloured class 'clade_not_defined'"):
+        build.clade_keys(cfg, figs, root)
+
+
+def test_an_unkeyed_class_has_no_row_and_is_recorded_with_its_reason_and_dots(
+    tmp_path: Path,
+) -> None:
+    classes = [*KEY["x"]["uncoloured_classes"], IN_SCHEME_GAP]
+    cfg, root, figs = _unkeyed_setup(tmp_path, classes)
+    drawn = {"color": "#ffffff", "edge": "#606060", "edge_width": 0.6}
+    figs["geo/x/2026-01"].figure.doc["geo"] = _dots(
+        {"count": 2, "uncoloured": "clade_not_defined", **drawn},
+        {"count": 3, "uncoloured": "clade_not_in_scheme", **drawn},
+    )
+    keys, record = build.clade_keys(cfg, figs, root)
+    assert [row.label for row in keys[0]] == ["New 9Z", "Old (q1)", "no seq"]
+    assert record is not None
+    assert record["unkeyed"] == {"X geographic data": {
+        "clade_not_defined": {"reason": "as delivered", "listed": True, "dots": 2,
+                              "dots_in_figures": 2},
+        "clade_not_in_scheme": {"reason": "as delivered", "listed": True, "dots": 3,
+                                "dots_in_figures": 3},
+    }}  # fmt: skip
+    # every class stays counted, keyed or not
+    assert record["uncoloured_classes"]["X geographic data"] == {
+        "not_sequenced": 4, "clade_not_defined": 2, "clade_not_in_scheme": 3}  # fmt: skip
+
+
+def test_an_unkeyed_dot_is_still_checked_against_the_geo_key(tmp_path: Path) -> None:
+    cfg, root, figs = _unkeyed_setup(tmp_path, KEY["x"]["uncoloured_classes"])
+    figs["geo/x/2026-01"].figure.doc["geo"] = _dots(
+        {"count": 2, "uncoloured": "clade_not_defined", "color": "#ffffff", "edge": "#a0a0a0",
+         "edge_width": 0.6})  # fmt: skip
+    with pytest.raises(build.BuildError, match="'clade_not_defined' drawn .*key has"):
+        build.clade_keys(cfg, figs, root)
+
+
+def test_an_unkeyed_class_the_key_does_not_list_is_refused(tmp_path: Path) -> None:
+    cfg, root, figs = _unkeyed_setup(tmp_path, KEY["x"]["uncoloured_classes"][:1])
+    with pytest.raises(build.BuildError) as err:
+        build.clade_keys(cfg, figs, root)
+    assert "clade_key_unkeyed has 'clade_not_defined', the key does not list it" in str(err.value)
+    assert "1 clade key problem(s)" in str(err.value)  # clade_not_in_scheme alone may go unlisted
+
+
+def test_an_unlisted_unkeyed_scheme_gap_is_recorded_as_not_listed(tmp_path: Path) -> None:
+    cfg, root, figs = _unkeyed_setup(tmp_path, KEY["x"]["uncoloured_classes"])
+    _, record = build.clade_keys(cfg, figs, root)
+    assert record is not None
+    unkeyed = record["unkeyed"]["X geographic data"]
+    assert unkeyed["clade_not_in_scheme"] == {
+        "reason": "as delivered", "listed": False, "dots": 0, "dots_in_figures": 0}  # fmt: skip
+    assert unkeyed["clade_not_defined"]["listed"] is True
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("{clade_not_defined =", "{sequenced =", r"clade_key_unkeyed: unknown \['sequenced'\]"),
+        ('{clade_not_defined = "as delivered"', '{clade_not_defined = " "',
+         r"clade_key_unkeyed: no reason for \['clade_not_defined'\]"),
+        ("{clade_not_defined =", "{not_sequenced =",
+         r"\['not_sequenced'\] in both clade_key_classes and clade_key_unkeyed"),
+        ('clade_key = "x"\n', "", r"clade_key_unkeyed: needs clade_key"),
+    ],
+    ids=["unknown class", "empty reason", "worded and unkeyed", "no clade_key"],
+)  # fmt: skip
+def test_unkeyed_config_problems_are_refused(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    cfg_path = tmp_path / "v.toml"
+    assert old in UNKEYED
+    cfg_path.write_text(UNKEYED.replace(old, new, 1))
+    with pytest.raises(ConfigError, match=message):
+        load(cfg_path)
+
+
 def test_a_clade_not_defined_for_an_unexplained_reason_is_refused(tmp_path: Path) -> None:
     key = json.loads(json.dumps(KEY))
     key["x"]["uncoloured_classes"][1]["states"] = {"not_observable": 1, "no_assignment": 1}

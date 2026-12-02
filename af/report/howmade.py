@@ -1082,6 +1082,12 @@ def _geo_colours(
     note.item(
         f"Uncoloured dots in the window, by class (the key on the {sections[0]} page): {counts}"
     )
+    for cls, u in sorted((clade_key or {}).get("unkeyed", {}).get(sections[0], {}).items()):
+        drawn = "the geo build's key does not list it (no such dot)"
+        if u["listed"]:
+            drawn = (f"{u['dots']} dot(s) drawn with no key row "
+                     f"({u['dots_in_figures']} in the placed figures)")  # fmt: skip
+        note.item(f"Left out of the key, {cls.replace('_', ' ')}: {drawn}; reason: {u['reason']}")
 
 
 def _geo_comparison(note: Note, rows: list[dict[str, Any]]) -> None:
