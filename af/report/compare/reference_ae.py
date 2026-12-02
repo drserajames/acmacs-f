@@ -212,6 +212,15 @@ def map_i7(
         attrs = entry.get("T", {})
         rec: dict[str, Any] = {
             "id": designation(entry), "name": entry["N"], "passage_class": passage_class(entry),
+            # The full passage as the chart writes it, date and all ("SIAT4 (2021-11-20)"), which
+            # af's own I7 has always recorded (af.map.i7). It is here because the class alone
+            # cannot tell apart two preparations of one isolate, and Sarah ruled on 30 Nov 2026
+            # that af must be able to hide a particular virus rather than everything sharing a
+            # designation: "by name is sloppy as there can be many passages/variations & only one
+            # or two should be hidden". A record cannot describe a decision it cannot express.
+            # Measured on Feb's h3-hint-cdc: three cell passages of one isolate, same designation
+            # and same isolation date, separated by this field and by nothing else in the I7.
+            "passage": entry.get("P"),
             "date": entry.get("D"), "xy": None if p is None else [p[0], -p[1]],  # y up (Q105)
             "shown": plot.get("+", True) is not False and p is not None,
             "in_viewport": inside, "colour": colour, "clade": labels.get(colour),

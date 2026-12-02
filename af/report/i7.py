@@ -28,6 +28,12 @@ OPTIONAL_TOP = {"map", "tree", "geo", "notes"}
 REQUIRED_FIGURE = {"pdf", "sha256", "pages"}
 REQUIRED_MAP = {"chart", "window", "viewport", "clade_scheme", "antigens", "sera", "legend"}
 REQUIRED_POINT = {"id", "name", "passage_class", "xy", "shown", "in_viewport", "clade", "colour"}
+# "passage" (the full passage string, date and all) is written by BOTH sides -- af.map.i7 always
+# has, and af.report.compare.reference_ae from 30 Nov 2026 -- but it is deliberately NOT required:
+# the four frozen reference snapshots were extracted before it and would all become invalid, and
+# they are hash-pinned, so requiring it here would break every comparison to make a point. Anything
+# keying on it must tolerate its absence and say so, as the column-base check already does.
+OPTIONAL_POINT = {"passage"}
 REQUIRED_TREE = {"subtype", "leaves", "sections", "time_series"}
 REQUIRED_LEAF = {"id", "name", "date", "clade", "shown", "order"}
 REQUIRED_GEO = {"subtype", "month", "locations"}
