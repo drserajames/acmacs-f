@@ -28,6 +28,7 @@ import re
 import shutil
 import sys
 import zoneinfo
+from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -213,7 +214,9 @@ def clade_keys(
     them (the key file is in scheme order), then the uncoloured classes in the key's order, each
     in the section's words (Sarah, Q215: "mark unsequenced & clade not defined on different
     lines"). A class the figures draw or the key lists needs words; a dot whose clade is not
-    defined for a reason the intro does not explain (clade_not_defined_states) is refused."""
+    defined for a reason the intro does not explain (clade_not_defined_states) is refused.
+    A class the section names in clade_key_unkeyed is drawn with no row and needs no words; the
+    record names it with its reason and its dots, whether or not the key lists it."""
     shown = {i: section for i, section in enumerate(cfg.sections) if section.clade_key}
     if not shown:
         return {}, None
@@ -223,6 +226,7 @@ def clade_keys(
     doc = json.loads(path.read_text())
     keys: dict[int, Key] = {}
     counts: dict[str, dict[str, int]] = {}
+    unkeyed: dict[str, dict[str, dict[str, Any]]] = {}
     errors: list[str] = []
     for i, section in shown.items():
         where = f"sections[{i}] ({section.title})"
@@ -235,10 +239,14 @@ def clade_keys(
                    for e in entries if not HEX.fullmatch(e["colour"])]  # fmt: skip
         classes = {c["class"]: c for c in doc[section.clade_key].get("uncoloured_classes", [])}
         errors += _class_problems(where, section, classes)
+        placed: Counter[str] = Counter()  # dots the placed figures draw, by uncoloured class
         for _, cells in section.pages(cfg.months()):
             for slot in (c for c in cells if c is not None):
                 for loc in figs[slot].figure.doc.get("geo", {}).get("locations", []):
                     errors += _dot_problems(slot, loc["points"], colours, classes, section)
+                    for dot in loc["points"]:
+                        if dot.get("uncoloured"):
+                            placed[dot["uncoloured"]] += dot["count"]
         rows = [KeyRow(e["legend"], e["colour"][1:]) for e in reversed(entries)]
         # A class no dot in the window is drawn in has no row (00, 18 Oct 2026: a key row for
         # nothing, as "clade not defined (0 viruses)" on B/Vic, says nothing).
@@ -246,6 +254,13 @@ def clade_keys(
                  if cls in section.clade_key_classes and c["window"] > 0]  # fmt: skip
         keys[i] = rows
         counts[section.title] = {cls: c["window"] for cls, c in classes.items()}
+        if section.clade_key_unkeyed:
+            unkeyed[section.title] = {
+                cls: {"reason": reason, "listed": cls in classes,
+                      "dots": classes[cls]["window"] if cls in classes else 0,
+                      "dots_in_figures": placed[cls]}
+                for cls, reason in section.clade_key_unkeyed.items()
+            }  # fmt: skip
     if errors:
         found = sorted(set(errors))
         raise BuildError(f"{len(found)} clade key problem(s):\n  " + "\n  ".join(found))
@@ -253,23 +268,27 @@ def clade_keys(
         "path": str(path), "sha256": sha256_path(path),
         "sections": {cfg.sections[i].title: cfg.sections[i].clade_key for i in shown},
         "uncoloured_classes": counts,  # dots per class over the window, per section
+        "unkeyed": unkeyed,  # the classes drawn with no key row, per section (clade_key_unkeyed)
     }  # fmt: skip
     return keys, record
 
 
 def _class_problems(where: str, section: Section, classes: dict[str, Any]) -> list[str]:
-    """Words for every class the key lists, a listed class for every one worded (the key
-    always lists not_sequenced and clade_not_defined, clade_not_in_scheme only when drawn), a
+    """Words for every class the key lists and the section does not leave unkeyed, a listed
+    class for every one worded or unkeyed (the key always lists not_sequenced and
+    clade_not_defined, clade_not_in_scheme only when drawn), a
     drawable swatch, and every recorded reason for a clade not defined explained."""
     errors = []
     for cls in classes:
-        if cls not in section.clade_key_classes:
+        if cls not in section.clade_key_classes and cls not in section.clade_key_unkeyed:
             errors.append(f"{where}: the key lists uncoloured class {cls!r}; clade_key_classes "
                           "has no words for it")  # fmt: skip
-    for cls in section.clade_key_classes:
-        if cls not in classes and cls != CLADE_NOT_IN_SCHEME:
-            errors.append(f"{where}: clade_key_classes has {cls!r}, the key does not list it "
-                          "(a geo build before Q215?)")  # fmt: skip
+    for name, named in (("clade_key_classes", section.clade_key_classes),
+                        ("clade_key_unkeyed", section.clade_key_unkeyed)):  # fmt: skip
+        for cls in named:
+            if cls not in classes and cls != CLADE_NOT_IN_SCHEME:
+                errors.append(f"{where}: {name} has {cls!r}, the key does not list it "
+                              "(a geo build before Q215?)")  # fmt: skip
     for cls, c in classes.items():
         fill_ok = c.get("fill") == "transparent" or HEX.fullmatch(str(c.get("fill")))
         width = c.get("edge_width")
