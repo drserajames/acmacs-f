@@ -215,6 +215,31 @@ class TestLabNumber:
         match = idx.match(self.ANTIGEN, M.CELL, lab="lab-n")
         assert match.method == "number" and match.suggested is None
 
+    def test_a_refused_suggestion_is_never_in_the_tie_colouring_may_use(self) -> None:
+        # The name left a tie (Q81: colouring may use its candidates and ae's pick) and the
+        # number suggests another district. The tie survives the refusal, but it holds only
+        # deposits of the antigen's own name: the refused one is never tied and never ranked.
+        name = "A/EXAMPLEPROV EXAMPLESPELLING/31/2024"
+        x = M.Candidate("EPI_ISL_1", "EPI1", "h3", name, "MDCK1", M.CELL, "a", "Someone Else")
+        y = M.Candidate("EPI_ISL_2", "EPI2", "h3", name, "SIAT1", M.CELL, "b", "Someone Else")
+        own = self.dep(3, "A/EXAMPLEPROV EXAMPLEOTHER/31/2024", "c")
+        match = self.idx(x, y, own).match(self.ANTIGEN, M.CELL, lab="lab-n")
+        assert match.chosen is None and match.suggested == own
+        assert M.LAB_NUMBER_REFUSED in match.flags and M.AMBIGUOUS in match.flags
+        assert set(match.tied) == {x, y} and match.ranked in (x, y)
+        assert own not in match.tied and match.ranked != own
+
+    def test_a_listed_equivalent_spelling_is_the_same_district(self) -> None:
+        # A location equivalent declares two spellings one place (verified, Q44): the number
+        # tier must not refuse what the equivalents list says is the table's own district.
+        idx = self.idx()
+        idx.equivalents = {("lab-n", "EXAMPLEPROV EXAMPLESPELLING"): ("EXAMPLEPROV EXAMPLEROMAN",)}
+        same = idx._same_district("lab-n", "EXAMPLEPROV EXAMPLESPELLING")
+        assert same == {"EXAMPLEPROVEXAMPLESPELLING", "EXAMPLEPROVEXAMPLEROMAN"}
+        assert idx._same_district("lab-x", "EXAMPLEPROV EXAMPLESPELLING") == {
+            "EXAMPLEPROVEXAMPLESPELLING"
+        }
+
     def test_only_the_labs_own_deposits_and_only_that_lab(self) -> None:
         other = self.dep(1, "A/EXAMPLEPROV EXAMPLEOTHER/31/2024", lab="Someone Else")
         assert self.idx(other).match(self.ANTIGEN, M.CELL, lab="lab-n").chosen is None

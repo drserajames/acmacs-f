@@ -351,6 +351,11 @@ class SequenceIndex:
             found_result, method="equivalent", flags=(*found_result.flags, LOCATION_EQUIVALENT)
         )
 
+    def _same_district(self, lab: str, location: str) -> set[str]:
+        """The table location's forms that name its own district: itself, however spaced, and
+        each GISAID spelling the location equivalents list for it (the same place, verified)."""
+        return {_location_form(x) for x in (location, *self.equivalents.get((lab, location), ()))}
+
     def _from_number(
         self,
         result: Match,
@@ -371,9 +376,12 @@ class SequenceIndex:
         chosen = _one_sequence(tier, flags, AMBIGUOUS, passage=passage, antigen_class=antigen_class)
         if chosen is None:
             return result  # the number finds the same tie: nothing gained
-        if _location_form(chosen.name.split("/")[1]) != _location_form(key[0]):
+        if _location_form(chosen.name.split("/")[1]) not in self._same_district(lab, key[0]):
             # The number SUGGESTS this deposit, but under another district the name does not
-            # make sense, so it is not accepted (Sarah, Q403). It stays visible, never used.
+            # make sense, so it is not accepted (Sarah, Q403). It stays visible, never used:
+            # the result's own tie, if any, holds only candidates of the table's district (its
+            # name, its spacing, or a listed equivalent), so the refused deposit is never in
+            # ``tied`` or ``ranked`` for colouring to take.
             return replace(result, flags=(*result.flags, LAB_NUMBER_REFUSED), suggested=chosen)
         flags = [f for f in flags if f != AMBIGUOUS]
         return Match("number", chosen, tuple(found), (*flags, LAB_NUMBER))
