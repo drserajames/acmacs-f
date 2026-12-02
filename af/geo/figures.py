@@ -192,8 +192,10 @@ def clade_key(
     drawing several subtype rows (B: both lineages on one map) lists each row's scheme in turn.
 
     The uncoloured dots are listed by class (Q215) in print order with the swatch ``look``
-    draws them in: not sequenced and clade not defined always, a supported clade the scheme
-    lacks only when drawn. ``uncoloured`` stays as their total.
+    draws them in: not sequenced and clade not defined always, a clade the scheme lacks only when
+    drawn. ``uncoloured`` stays as their total. A round whose geo window first draws that third
+    class needs words for it in its report section (``clade_key_classes``), or the report build
+    refuses: it will not print a key line it has no words for.
     """
     per_label: dict[str, Counter[str]] = {}
     per_class: dict[str, Counter[str]] = {}

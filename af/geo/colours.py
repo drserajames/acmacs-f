@@ -76,6 +76,17 @@ STATE_UNOBSERVED = "clade not observable in its sequence"
 STATE_NO_SUPPORTED = "contradicted, no supported clade"
 #: The supported clade has no row in the colour scheme: a scheme gap, reported as a warning.
 STATE_NO_SCHEME_ROW = "supported clade not in the colour scheme"
+#: The record's own clade has no row in the colour scheme, the tree's clade not having been
+#: contradicted: the same gap on the ordinary path (Q395, 1 Dec 2026). Kept apart from
+#: :data:`STATE_NO_SCHEME_ROW` and so OUT of :data:`af.geo.records.UNPAINTED_STATES`, because
+#: :func:`unpainted_warning`'s sentence speaks of a supported clade and contradicted loci, which
+#: these points do not have. They are keyed as a clade the scheme lacks and counted by clade
+#: (ColourCounts.unpainted_clades); whether and above what volume to warn about them is Sarah's
+#: (Q402), and nothing here answers it.
+STATE_NO_SCHEME_ROW_OWN_CLADE = "own clade not in the colour scheme"
+#: Both ways a dot can be left uncoloured by a gap in the scheme; each names the clade the scheme
+#: has no row for in ``DotStyle.clade``, and both are counted in ``ColourCounts.unpainted_clades``.
+SCHEME_GAP_STATES = frozenset({STATE_NO_SCHEME_ROW, STATE_NO_SCHEME_ROW_OWN_CLADE})
 #: ColourCounts.evidence for a preparation whose tied or several-row candidates differ in evidence.
 EVIDENCE_MIXED = "mixed"
 #: A tie whose observed candidates disagree while ae's ranked one is unobserved (it abstains).
@@ -106,8 +117,8 @@ class DotStyle:
     label: str
     colour: str | None  # None: outline only
     basis: str = ""
-    # for an uncoloured dot, a STATE_* when clade evidence left it so; with STATE_NO_SCHEME_ROW,
-    # ``clade`` names the supported clade the scheme has no row for
+    # for an uncoloured dot, a STATE_* when clade evidence left it so; with a SCHEME_GAP_STATES
+    # one, ``clade`` names the clade the scheme has no row for
     state: str = ""
     clade: str = ""
     # with STATE_NO_SCHEME_ROW / STATE_NO_SUPPORTED / BASIS_PLACEMENT: the tree's label
@@ -163,7 +174,7 @@ def dot_styles(
             evidence = _evidence(linked) if linked is not None else ""
             if evidence:
                 counts.evidence[evidence] += 1
-            if cache[key].state == STATE_NO_SCHEME_ROW:
+            if cache[key].state in SCHEME_GAP_STATES:  # both paths name the clade they lack
                 counts.unpainted_clades[cache[key].clade] += 1
             if cache[key].basis == BASIS_PLACEMENT:
                 counts.placement_clades[cache[key].tree_clade] += 1
@@ -274,7 +285,13 @@ def dot_styles(
             if basis == BASIS_PLACEMENT:
                 none = DotStyle("", None, state=STATE_NO_SUPPORTED, tree_clade=tree_clade)
                 return none, STATE_NO_SUPPORTED
-            return UNCOLOURED, "not in the colour scheme"
+            # The record's own clade has no row either: the same scheme gap, reached by the
+            # ordinary path (Q395). It carries a state of its own so the dot is keyed as a clade
+            # the scheme lacks and the clade is counted; without one it was keyed "clade not
+            # defined", under no clade, so one gap was named on one path and nowhere on the
+            # other. The reason string is unchanged, so the uncoloured counts stay comparable.
+            gap = DotStyle("", None, state=STATE_NO_SCHEME_ROW_OWN_CLADE, clade=clade)
+            return gap, "not in the colour scheme"
         if basis == BASIS_PLACEMENT:  # the tree's label rides along for the flag's sentence
             return DotStyle(entry.legend, entry.colour, basis, tree_clade=tree_clade), ""
         return DotStyle(entry.legend, entry.colour, basis), ""

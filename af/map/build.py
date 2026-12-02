@@ -1488,7 +1488,12 @@ def unpainted_clades(
     sequences support no clade), over the antigens this map draws: Sarah, 8 Oct 2026, a warning,
     never a silent count. The sentence is af.geo.colours.unpainted_warning's, copied verbatim
     downstream (11-reports). Drawn = has coordinates and no hide rule; every window draws the
-    same antigens (windows only grey), so one record serves all of them."""
+    same antigens (windows only grey), so one record serves all of them.
+
+    Only the contradicted path's gap (STATE_NO_SCHEME_ROW), as the sentence's words require. A
+    gap found on the ordinary path (STATE_NO_SCHEME_ROW_OWN_CLADE) is counted per clade in the
+    colouring's provenance and keyed apart on a geo page, but is not warned about here: it has no
+    supported clade and no contradicted loci to speak of (Q395; Sarah's Q402 open)."""
     from af.geo.colours import STATE_NO_SCHEME_ROW, STATE_NO_SUPPORTED, unpainted_warning
 
     groups: dict[str | None, dict[str, Any]] = {}

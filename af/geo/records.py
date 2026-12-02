@@ -29,6 +29,7 @@ from typing import Any
 
 from af.geo.colours import (
     BASIS_PLACEMENT,
+    SCHEME_GAP_STATES,
     STATE_NO_ASSIGNMENT,
     STATE_NO_SCHEME_ROW,
     STATE_NO_SEQUENCE,
@@ -58,12 +59,16 @@ CELL_CLASSES = frozenset({"cell", "original"})
 VirusKey = tuple[str, str, str, tuple[str, ...]]
 
 # Uncoloured because of tree-clade evidence and the scheme, not for want of a sequence: each such
-# drawn dot is warned about (Sarah, 8 Oct 2026; af.geo.colours.unpainted_warning)
+# drawn dot is warned about (Sarah, 8 Oct 2026; af.geo.colours.unpainted_warning). The ordinary
+# path's scheme gap (STATE_NO_SCHEME_ROW_OWN_CLADE) is deliberately NOT here: it is keyed and
+# counted, but unpainted_warning's sentence speaks of a supported clade and contradicted loci,
+# which it does not have, so warning about it waits on Sarah's Q402.
 UNPAINTED_STATES = frozenset({STATE_NO_SCHEME_ROW, STATE_NO_SUPPORTED})
 
 # What kind of uncoloured dot a virus is, drawn and keyed apart (Sarah, Q215, 17 Oct 2026: "mark
 # unsequenced & clade not defined on different lines"), in the key's order. The third is neither:
-# its supported clade is known but the scheme has no row for it (already a WARNING).
+# its clade is known but the scheme has no row for it (either SCHEME_GAP_STATES; the supported-clade
+# one is also a WARNING, the ordinary one is counted and keyed, Q395/Q402).
 NOT_SEQUENCED = "not_sequenced"  # none of its preparations reached a sequence
 CLADE_NOT_DEFINED = "clade_not_defined"  # sequenced, but no clade can be shown
 CLADE_NOT_IN_SCHEME = "clade_not_in_scheme"
@@ -253,13 +258,15 @@ def virus_key(prep: Preparation) -> VirusKey:
 
 def uncoloured_class(styles: Iterable[DotStyle]) -> str:
     """Which kind of uncoloured dot a virus is, from its preparations' styles (Q215): not
-    sequenced when none of them reached a sequence; clade not in the scheme when one's supported
-    clade has no row; otherwise clade not defined (not observable, contradicted with nothing
-    supported, no assignment, the nomenclature names none, or its preparations disagree)."""
+    sequenced when none of them reached a sequence; clade not in the scheme when one's clade has
+    no row, whichever path found the gap (:data:`af.geo.colours.SCHEME_GAP_STATES`: Q395 — the
+    dot said "clade not defined" when the gap was found on the ordinary path); otherwise clade not
+    defined (not observable, contradicted with nothing supported, no assignment, the nomenclature
+    names none, or its preparations disagree)."""
     states = {s.state for s in styles}
     if states == {STATE_NO_SEQUENCE}:
         return NOT_SEQUENCED
-    if STATE_NO_SCHEME_ROW in states:
+    if states & SCHEME_GAP_STATES:
         return CLADE_NOT_IN_SCHEME
     return CLADE_NOT_DEFINED
 
