@@ -133,6 +133,7 @@ def link_sequences(
         SELECT m.table_id, m.position, m.method, m.flags, m.doubtful, m.epi_isl, m.accession,
                m.dataset, coalesce(a.sequence_pairing, '') AS pairing,
                m.tied, m.ranked_epi_isl, m.ranked_accession, m.identity AS sequence_identity,
+               m.suggested_epi_isl, m.suggested_accession,
                CASE WHEN m.accession IS NULL THEN 'unmatched'
                     WHEN m.doubtful THEN 'doubtful' ELSE 'matched' END AS status,
                i.country, i.region, i.place,
@@ -202,6 +203,9 @@ def _match_rows(
         out["tied"].append([{"epi_isl": c.epi_isl, "accession": c.accession} for c in tied])
         out["ranked_epi_isl"].append(ranked.epi_isl if ranked else None)
         out["ranked_accession"].append(ranked.accession if ranked else None)
+        suggested = match.suggested if match is not None else None
+        out["suggested_epi_isl"].append(suggested.epi_isl if suggested else None)
+        out["suggested_accession"].append(suggested.accession if suggested else None)
         out["identity"].append(chosen.identity if chosen else None)
     table = pa.table({k: pa.array(v, type=_MATCH_COLUMNS[k]) for k, v in out.items()})
     con.register("antigen_matches_arrow", table)
@@ -283,6 +287,10 @@ _MATCH_COLUMNS: dict[str, pa.DataType] = {
     "tied": pa.list_(pa.struct([("epi_isl", pa.string()), ("accession", pa.string())])),
     "ranked_epi_isl": pa.string(),
     "ranked_accession": pa.string(),
+    # a pair the number tier suggested and did not accept (Sarah, Q403): kept visible so a refusal
+    # is told from a virus never matched; never used for a match, a colour or a dot state
+    "suggested_epi_isl": pa.string(),
+    "suggested_accession": pa.string(),
     # the chosen record's sequence identity (af.seq.matching.identity_sql): two records of one
     # sequence, deposited twice or trimmed differently, share it
     "identity": pa.string(),
