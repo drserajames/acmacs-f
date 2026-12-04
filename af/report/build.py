@@ -535,6 +535,10 @@ def _grid_pages(
     Placed as the delivered report's report.tex places them, each panel framed (0.4pt):
     - landscape map grids (pdflscape; 3 x 2 across): square panels (\\textheight - 70pt)/rows
       wide, 3pt column separation, 4pt between rows;
+    - portrait map grids (2 x 3 down, as the Feb 2026 VCM report: AntigenicMapTableWithSep
+      {7pt}{3.5}{9/30}): square panels (\\textheight - 20pt) x 9/30 wide for 3 rows (scaled for
+      others), 7pt column separation, rows 3.5 x stretched; sized from the height, as delivered
+      (2 x 218pt fits the 535pt line);
     - portrait geo columns: panels \\textheight x 18/30 wide for 3 rows (scaled for others),
       centred, rows 2.5 x stretched.
     A blank cell keeps its width. A placeholder figure keeps a red PLACEHOLDER line under it.
@@ -545,6 +549,10 @@ def _grid_pages(
         width = rf"\dimexpr(\textheight-70pt)/{rows}\relax"
         table = [r"\setlength{\tabcolsep}{3pt}\renewcommand{\arraystretch}{1.0}"]
         row_end = r"\\[4pt]"
+    elif section.kind == "maps":
+        width = rf"\dimexpr(\textheight-20pt)*9/{10 * rows}\relax"  # 9/30 for the delivered 3 rows
+        table = [r"\setlength{\tabcolsep}{7pt}\renewcommand{\arraystretch}{3.5}"]
+        row_end = r"\\"
     else:
         width = rf"\dimexpr\textheight*18/{10 * rows}\relax"  # 18/30 for the delivered 3 rows
         table = [r"\renewcommand{\arraystretch}{2.5}"]
@@ -716,6 +724,10 @@ def write_tex(
         if section.group and section.group != group:
             lines.append(rf"\section*{{{tex_escape(section.group)}}}")
             lines.append(rf"\addcontentsline{{toc}}{{section}}{{{tex_escape(section.group)}}}")
+            if section.kind == "maps" and i not in intros:
+                # a group opening on map pages, no intro to share: its heading is a divider page,
+                # as the delivered Appendix (a landscape grid always gave one by its page break)
+                lines.append(r"\newpage")
         group = section.group
         if i in intros:
             lines += _intro_page(section, intros[i], keys.get(i), i)
