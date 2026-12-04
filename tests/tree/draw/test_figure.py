@@ -368,7 +368,7 @@ def test_separator_rules_stop_at_the_bracket_that_ends_on_their_row(tmp_path, mo
     spec = _captured_spec(tmp_path, monkeypatch)
     g, pg = spec.geometry, _Page(spec)
     fig, ax = plt.subplots()
-    edges = _draw_brackets(ax, spec, pg, 500.0)
+    edges, _ = _draw_brackets(ax, spec, pg, 500.0)
     assert edges  # the synthetic tree has shown clades
     n_lines = len(ax.lines)
     _draw_hz_rules(ax, spec, pg, 480.0, edges)
@@ -833,3 +833,79 @@ def test_a_mono_fallback_draws_with_its_own_stroke_and_says_so(tmp_path):
     assert reports["fallback"]["font"] == "cmtt10.ttf"
     assert reports["fallback"]["label_stroke"] == 0.25
     assert "not on this machine" in reports["fallback"]["reason"]
+
+
+def test_horizontal_clade_names_are_checked_and_reported_only_when_asked(tmp_path):
+    plain = make_figure(standard_tree(), PARENTS, config(), tmp_path / "a.pdf", {})
+    assert "clade_names_horizontal" not in plain  # other figures keep their bytes
+    shown = sorted(plain["clades_shown"])
+    r = make_figure(
+        standard_tree(),
+        PARENTS,
+        config(clade_label_horizontal=frozenset({shown[0]})),
+        tmp_path / "b.pdf",
+        {},
+    )
+    (row,) = r["clade_names_horizontal"]
+    assert row["clade"] == shown[0]
+    assert set(row) == {"clade", "box", "crosses_brackets", "crosses_names"}
+    with pytest.raises(SectionOverrideError, match="horizontal clade label"):
+        make_figure(
+            standard_tree(),
+            PARENTS,
+            config(clade_label_horizontal=frozenset({"NO.SUCH"})),
+            tmp_path / "c.pdf",
+            {},
+        )
+
+
+def test_a_horizontal_clade_name_is_written_across_centred_on_its_band():
+    import matplotlib.pyplot as plt
+
+    from af.tree.draw.render import _place_clade_names
+
+    fig, ax = plt.subplots()
+    names = [(10.0, 100.0, "X.1"), (10.0, 300.0, "X.2")]
+    boxes = dict(_place_clade_names(ax, names, 10.0, horizontal=frozenset({"X.1"})))
+    across, along = ax.texts
+    assert (across.get_text(), across.get_rotation(), across.get_ha()) == ("X.1", 0.0, "left")
+    assert (along.get_text(), along.get_rotation()) == ("X.2", 270.0)
+    x0, y0, x1, y1 = boxes["X.1"]
+    assert x0 >= 10.0 - 1 and x1 - x0 > y1 - y0  # starts at the name's left edge, wider than tall
+    assert (y0 + y1) / 2 == pytest.approx(100.0)  # glyphs centred on the band, not the baseline
+    x0, y0, x1, y1 = boxes["X.2"]
+    assert y1 - y0 > x1 - x0 and (y0 + y1) / 2 == pytest.approx(300.0)
+    plt.close(fig)
+
+
+def test_stacked_horizontal_names_slide_by_their_height_not_their_width():
+    import matplotlib.pyplot as plt
+
+    from af.tree.draw.render import _place_clade_names
+
+    fig, ax = plt.subplots()
+    names = [(10.0, 100.0, "LONGNAME.1"), (10.0, 104.0, "LONGNAME.2")]
+    both = frozenset({"LONGNAME.1", "LONGNAME.2"})
+    boxes = dict(_place_clade_names(ax, names, 10.0, gap=2.0, horizontal=both))
+    upper, lower = boxes["LONGNAME.1"], boxes["LONGNAME.2"]
+    assert lower[1] >= upper[3]  # the second clears the first ...
+    assert lower[1] - upper[3] < 4.0  # ... by about the gap, not by the text's width
+    assert len(ax.lines) == 1  # and a leader points back to its band
+    plt.close(fig)
+
+
+def test_a_horizontal_name_that_runs_across_the_next_bracket_or_name_is_reported():
+    from af.tree.draw.render import _horizontal_name_report
+
+    boxes = [("P.1", (10.0, 95.0, 40.0, 105.0)), ("P", (25.0, 60.0, 33.0, 140.0))]
+    brackets = [("P.1", 5.0, 90.0, 110.0), ("P", 20.0, 50.0, 150.0), ("Q", 60.0, 0.0, 200.0)]
+    (row,) = _horizontal_name_report(boxes, brackets, frozenset({"P.1"}))
+    assert row == {
+        "clade": "P.1",
+        "box": [10.0, 95.0, 40.0, 105.0],
+        "crosses_brackets": ["P"],
+        "crosses_names": ["P"],
+    }
+    clear = [("P.1", (10.0, 95.0, 18.0, 105.0)), ("P", (25.0, 60.0, 33.0, 140.0))]
+    (row,) = _horizontal_name_report(clear, brackets, frozenset({"P.1"}))
+    assert row["crosses_brackets"] == [] and row["crosses_names"] == []

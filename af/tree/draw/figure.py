@@ -115,6 +115,9 @@ class FigureConfig:
     marked_name: str = ""
     geometry: Geometry = field(default_factory=Geometry)
     clade_label_sizes: dict[str, float] = field(default_factory=dict)  # clade -> label size
+    # Clades whose name is written across the page beside the bracket, not along it (the shipped
+    # H1 page writes its short D sub-clade names across). Each must be a shown clade.
+    clade_label_horizontal: frozenset[str] = frozenset()
     leaf_names: bool = False  # searchable name layer, one per drawn leaf (render.FigureSpec)
     # The title drawn on the figure, when it differs from ``title`` ("" = none). Separate, so
     # matching the shipped page (no B/Vic title, "A(H1N1)" on H1) never renames the figure
@@ -153,6 +156,9 @@ def make_figure(
     unknown = sorted(set(config.clade_label_sizes) - shown)
     if unknown:  # design rule 1: a size for a clade that is not drawn is a stale setting
         raise SectionOverrideError(f"clade label size(s) for clade(s) not shown: {unknown}")
+    unknown = sorted(set(config.clade_label_horizontal) - shown)
+    if unknown:  # the same rule for the names written across
+        raise SectionOverrideError(f"horizontal clade label(s) for clade(s) not shown: {unknown}")
     bands = [(b.first, b.last) for cs in selection.shown for b in cs.bands]
     labels, label_counts = select_labels(tree, layout, bands, config.labels)
     hand_hidden: list[tuple[AALabel, LabelHide]] = []
@@ -203,6 +209,7 @@ def make_figure(
         strain_dy=_strain_dy(config),
         label_pins=pins,
         label_hand=frozenset(hand),
+        clade_label_horizontal=frozenset(config.clade_label_horizontal),
     )
     editor = None
     if config.label_editor:
@@ -293,6 +300,8 @@ def make_figure(
         report["label_pins"] = pin_report
     if drawn.layout is not None:
         report["aa_label_layout"] = drawn.layout
+    if drawn.clade_names_horizontal is not None:  # only when asked, so other figures keep bytes
+        report["clade_names_horizontal"] = drawn.clade_names_horizontal
     pdf.with_suffix(".draw.json").write_text(json.dumps(report, indent=1, default=str))
     return report
 
