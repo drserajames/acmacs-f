@@ -312,7 +312,8 @@ def draw_pdf(
         caption_size=caption_size,
     )
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_pdf)
+    # no creation date: the same page drawn a second later is the same bytes (as geo and trees)
+    fig.savefig(out_pdf, metadata={"CreationDate": None, "Creator": "acmacs-f"})
     plt.close(fig)
     if not out_pdf.is_file() or out_pdf.stat().st_size == 0:
         raise RuntimeError(f"map PDF not written: {out_pdf}")
