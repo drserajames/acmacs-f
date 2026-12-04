@@ -874,7 +874,11 @@ def test_a_horizontal_clade_name_is_written_across_centred_on_its_band():
     names = [(10.0, 100.0, "X.1"), (10.0, 300.0, "X.2")]
     boxes = dict(_place_clade_names(ax, names, 10.0, horizontal=frozenset({"X.1"})))
     across, along = ax.texts
-    assert (across.get_text(), across.get_rotation(), across.get_ha()) == ("X.1", 0.0, "left")
+    assert (across.get_text(), across.get_rotation(), across.get_horizontalalignment()) == (
+        "X.1",
+        0.0,
+        "left",
+    )
     assert (along.get_text(), along.get_rotation()) == ("X.2", 270.0)
     x0, y0, x1, y1 = boxes["X.1"]
     assert x0 >= 10.0 - 1 and x1 - x0 > y1 - y0  # starts at the name's left edge, wider than tall
@@ -948,7 +952,7 @@ def test_a_selector_bar_counts_each_rule_and_the_last_match_shows(tmp_path):
 
 def test_a_selector_bar_draws_one_dash_per_matched_row_in_the_winning_colour(tmp_path, monkeypatch):
     import matplotlib.pyplot as plt
-    from matplotlib.colors import to_hex
+    from matplotlib.colors import to_rgba
 
     from af.tree.draw.render import _draw_dash_bars, _Page
 
@@ -956,8 +960,8 @@ def test_a_selector_bar_draws_one_dash_per_matched_row_in_the_winning_colour(tmp
     fig, ax = plt.subplots()
     _draw_dash_bars(ax, spec, _Page(spec), 500.0)
     (lines,) = ax.collections
-    colours = [to_hex(c) for c in lines.get_colors()]
-    assert colours == ["#e72f27"] * 10 + ["#03569b"] * 10 + ["#ffc808"] * 20
+    want = [to_rgba(c) for c in ["#e72f27"] * 10 + ["#03569b"] * 10 + ["#ffc808"] * 20]
+    assert np.allclose(np.asarray(lines.get_edgecolor()), want)
     assert [t.get_text() for t in ax.texts] == ["2N", "7F", "6S"]
     plt.close(fig)
 
