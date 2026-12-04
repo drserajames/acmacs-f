@@ -503,6 +503,65 @@ def test_vcm_layout_builds(tmp_path: Path) -> None:
     assert record["output"]["pages"] == 5 and pdf.is_file()
 
 
+PORTRAIT = VCM.replace(
+    'landscape = true\ngrid = [3, 2]\nslots = ["map/a", "map/b", "-", "map/c", "-", "-"]\n'
+    'windows = [{ name = "all", title = "" }]',
+    'grid = [2, 3]\n'
+    'slots = ["map/a", "map/b", "map/c", "map/d", "map/e", "-", "map/f", "map/g", "map/h"]\n'
+    'windows = [{ name = "all", title = "" }, { name = "6m", title = "(6m)" }]',
+)  # fmt: skip
+
+
+@needs_latex
+def test_a_portrait_map_grid_is_set_as_delivered_two_across_three_down(tmp_path: Path) -> None:
+    """The Feb 2026 VCM report sets its map pages portrait, 2 x 3, panels (\\textheight - 20pt) x
+    9/30 wide, 7pt apart, rows 3.5 x stretched, heading on the page. af's portrait sizing was the
+    geo columns' (\\textheight x 18/30), which ran two map panels off the page (Sarah's
+    side-by-side review, 4 Dec 2026). 9 cells over 2 windows: 2 pages each, nothing spills."""
+    assert PORTRAIT != VCM
+    cfg = tmp_path / "v.toml"
+    cfg.write_text(PORTRAIT)
+    root = tmp_path / "figs"
+    for slot in load(cfg).all_slots():
+        placeholder.make(root, slot, slot, T0)
+    pdf = build.build(cfg, root, tmp_path / "out")
+    tex = (tmp_path / "out" / "build" / "report.tex").read_text()
+    assert r"\begin{landscape}" not in tex
+    maps = tex[tex.index(r"\subsection{X maps}") :]
+    panel = r"\includegraphics[width=\dimexpr(\textheight-20pt)*9/30\relax,frame]"
+    assert maps.count(panel) == 16 and maps.count(r"\hspace*{\dimexpr(\textheight-20pt)") == 2
+    assert maps.count(r"\setlength{\tabcolsep}{7pt}\renewcommand{\arraystretch}{3.5}") == 4
+    # the geo columns keep their own sizing
+    assert r"\includegraphics[width=\dimexpr\textheight*18/30\relax,frame]" in tex
+    record = json.loads((tmp_path / "out" / "vcm-test.build.json").read_text())
+    # cover, contents, 2 geo pages, 2 x 2 map pages: no heading alone, no panel spilled
+    assert record["output"]["pages"] == 8 and pdf.is_file()
+
+
+@needs_latex
+@pytest.mark.parametrize("landscape", [False, True])
+def test_a_group_opening_on_map_pages_has_its_heading_on_a_divider_page(
+    tmp_path: Path, landscape: bool
+) -> None:
+    """As the delivered Appendix: the group heading alone, then the maps. A landscape grid gave
+    the divider by its page break; a portrait one must too, and landscape gains no blank page."""
+    config = PORTRAIT.replace('group = "Subtype X"\nkind = "maps"', 'group = "Y"\nkind = "maps"')
+    assert config != PORTRAIT
+    if landscape:
+        config = config.replace("grid = [2, 3]\n", "landscape = true\ngrid = [3, 2]\n")
+    cfg = tmp_path / "v.toml"
+    cfg.write_text(config)
+    root = tmp_path / "figs"
+    for slot in load(cfg).all_slots():
+        placeholder.make(root, slot, slot, T0)
+    pdf = build.build(cfg, root, tmp_path / "out")
+    tex = (tmp_path / "out" / "build" / "report.tex").read_text()
+    assert "\\section*{Y}\n\\addcontentsline{toc}{section}{Y}\n\\newpage\n" in tex
+    record = json.loads((tmp_path / "out" / "vcm-test.build.json").read_text())
+    # cover, contents, 2 geo pages, the divider, 2 x 2 map pages (2 x 2 landscape too: 7 + 2)
+    assert record["output"]["pages"] == 9 and pdf.is_file()
+
+
 def test_a_window_continues_in_the_same_landscape_and_the_geometry_is_set_in_the_body(
     tmp_path: Path,
 ) -> None:
