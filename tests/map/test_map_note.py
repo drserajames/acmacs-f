@@ -171,6 +171,20 @@ def test_without_a_note_the_page_is_as_before(
     assert doc_a == doc_b
 
 
+def test_the_same_map_is_the_same_bytes_on_another_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The map PDF carries no creation date, so the same page drawn a second (or a day) later is
+    the same bytes, as geo and tree pages are. Pinned clocks a day apart stand in for that second.
+    """
+    pytest.importorskip("matplotlib")
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1600000000")
+    a = finish(tmp_path, "day1", synthetic_points())
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1600086400")
+    b = finish(tmp_path, "day2", synthetic_points())
+    assert a.pdf.read_bytes() == b.pdf.read_bytes()
+
+
 def test_a_note_and_a_caption_cannot_share_the_place(tmp_path: Path) -> None:
     pytest.importorskip("matplotlib")
     with pytest.raises(ValueError, match="give one"):
