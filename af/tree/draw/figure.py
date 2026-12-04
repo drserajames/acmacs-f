@@ -30,7 +30,7 @@ from .editor import EditorRequest
 from .i7 import tree_block, write_i7
 from .layout import HideRules, Layout, compute_layout, rows_matching
 from .model import DrawTree
-from .render import DashBar, FigureSpec, Geometry, render, with_centre_column
+from .render import DashBar, DashBarRules, FigureSpec, Geometry, render, with_centre_column
 from .sections import (
     BandParams,
     HzBand,
@@ -101,7 +101,7 @@ class FigureConfig:
     # Labels a round chooses not to print, by name (design rule 9): counted in the draw report.
     hide_labels: list[LabelHide] = field(default_factory=list)
     overrides: Overrides = field(default_factory=Overrides)
-    dash_bars: list[DashBar] = field(default_factory=list)
+    dash_bars: list[DashBar | DashBarRules] = field(default_factory=list)
     strains: list[tuple[str, str]] = field(default_factory=list)  # (leaf id, label text)
     # Strain label leaf id -> its offset below its row, in figure units: the shipped .tal's
     # hand offsets, which set two near strains' order (named data, rule 9; an id that is not
@@ -115,6 +115,9 @@ class FigureConfig:
     marked_name: str = ""
     geometry: Geometry = field(default_factory=Geometry)
     clade_label_sizes: dict[str, float] = field(default_factory=dict)  # clade -> label size
+    # Clades whose name is written across the page beside the bracket, not along it (the shipped
+    # H1 page writes its short D sub-clade names across). Each must be a shown clade.
+    clade_label_horizontal: frozenset[str] = frozenset()
     leaf_names: bool = False  # searchable name layer, one per drawn leaf (render.FigureSpec)
     # The title drawn on the figure, when it differs from ``title`` ("" = none). Separate, so
     # matching the shipped page (no B/Vic title, "A(H1N1)" on H1) never renames the figure
@@ -153,6 +156,9 @@ def make_figure(
     unknown = sorted(set(config.clade_label_sizes) - shown)
     if unknown:  # design rule 1: a size for a clade that is not drawn is a stale setting
         raise SectionOverrideError(f"clade label size(s) for clade(s) not shown: {unknown}")
+    unknown = sorted(set(config.clade_label_horizontal) - shown)
+    if unknown:  # the same rule for the names written across
+        raise SectionOverrideError(f"horizontal clade label(s) for clade(s) not shown: {unknown}")
     bands = [(b.first, b.last) for cs in selection.shown for b in cs.bands]
     labels, label_counts = select_labels(tree, layout, bands, config.labels)
     hand_hidden: list[tuple[AALabel, LabelHide]] = []
@@ -203,6 +209,7 @@ def make_figure(
         strain_dy=_strain_dy(config),
         label_pins=pins,
         label_hand=frozenset(hand),
+        clade_label_horizontal=frozenset(config.clade_label_horizontal),
     )
     editor = None
     if config.label_editor:
@@ -293,6 +300,8 @@ def make_figure(
         report["label_pins"] = pin_report
     if drawn.layout is not None:
         report["aa_label_layout"] = drawn.layout
+    if drawn.clade_names_horizontal is not None:  # only when asked, so other figures keep bytes
+        report["clade_names_horizontal"] = drawn.clade_names_horizontal
     pdf.with_suffix(".draw.json").write_text(json.dumps(report, indent=1, default=str))
     return report
 
@@ -486,7 +495,7 @@ class DashBarError(ValueError):
 
 
 def dash_bar_counts(
-    tree: DrawTree, leaf_nodes: Iterable[int], bars: Sequence[DashBar]
+    tree: DrawTree, leaf_nodes: Iterable[int], bars: Sequence[DashBar | DashBarRules]
 ) -> list[dict[str, Any]]:
     """Drawn rows per residue for each bar: coloured, transparent, and with no colour.
 
@@ -496,7 +505,14 @@ def dash_bar_counts(
     not drawn. ``""`` counts rows whose sequence does not reach the position.
     """
     out, problems = [], []
+    leaf_nodes = list(leaf_nodes)
     for bar in bars:
+        if isinstance(bar, DashBarRules):
+            counted, problem = _rules_bar_counts(tree, leaf_nodes, bar)
+            out.append(counted)
+            if problem:
+                problems.append(problem)
+            continue
         rows: dict[str, int] = {}
         for i in leaf_nodes:
             a = tree.aa[i]
@@ -523,6 +539,33 @@ def dash_bar_counts(
     if problems:
         raise DashBarError("dash bars: " + "; ".join(problems))
     return out
+
+
+def _rules_bar_counts(
+    tree: DrawTree, leaf_nodes: Sequence[int], bar: DashBarRules
+) -> tuple[dict[str, Any], str]:
+    """A selector bar's drawn rows per rule: how many it matches and how many show its colour
+    (a later rule drawn over it takes the rest), and the rows no rule matches. A rule that
+    matches no drawn row is an error, as a colour key is for a one-position bar."""
+    matched = [0] * len(bar.rules)
+    shown = [0] * len(bar.rules)
+    none = 0
+    for i in leaf_nodes:
+        a = tree.aa[i]
+        hit = [k for k, rule in enumerate(bar.rules) if rule.matches(a)]
+        for k in hit:
+            matched[k] += 1
+        if hit:
+            shown[hit[-1]] += 1
+        else:
+            none += 1
+    rules = [
+        {"aa": list(r.aa), "colour": r.colour, "matched": m, "shown": n}
+        for r, m, n in zip(bar.rules, matched, shown, strict=True)
+    ]
+    unmatched = [r["aa"] for r in rules if r["matched"] == 0]
+    problem = f"rule(s) {unmatched} match no drawn leaf" if unmatched else ""
+    return {"rules": rules, "no_rule": none}, problem
 
 
 def _rows_of_names(tree: DrawTree, layout, names: frozenset[str]) -> set[int]:

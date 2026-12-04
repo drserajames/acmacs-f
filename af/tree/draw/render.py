@@ -9,6 +9,7 @@ draw report; the caller writes those.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib import resources
@@ -250,6 +251,63 @@ class DashBar:
     colours: dict[str, str]
     legend: list[tuple[str, str]] = field(default_factory=list)  # (text, colour)
 
+    def colour_of(self, aa: str | None) -> str | None:
+        """The row's colour, or None where its residue has none (or its sequence is short)."""
+        return self.colours.get(aa[self.pos - 1]) if aa and len(aa) >= self.pos else None
+
+
+_AA_AT = re.compile(r"([1-9][0-9]*)([A-Z*-])")
+
+
+class DashRuleError(ValueError):
+    """A selector-bar rule that cannot be read: empty, or not "<position><residue>"."""
+
+
+@dataclass(frozen=True)
+class DashRule:
+    """One colour of a selector bar: a row matches when its sequence has every listed residue
+    (``("156N", "155G")``: N at 156 and G at 155), as AD's ``{"select": {"aa": [...]}}`` does."""
+
+    aa: tuple[str, ...]
+    colour: str
+
+    def __post_init__(self) -> None:
+        bad = [a for a in self.aa if not _AA_AT.fullmatch(a)]
+        if not self.aa or bad or not self.colour:
+            raise DashRuleError(
+                f"dash-bar rule {list(self.aa)} -> {self.colour!r}: needs at least one "
+                f'"<position><residue>" (e.g. "155E") and a colour; not readable: {bad}'
+            )
+
+    def matches(self, aa: str | None) -> bool:
+        if not aa:
+            return False
+        for m in map(_AA_AT.fullmatch, self.aa):
+            assert m is not None  # checked in __post_init__
+            pos = int(m[1])
+            if len(aa) < pos or aa[pos - 1] != m[2]:
+                return False
+        return True
+
+
+@dataclass
+class DashBarRules:
+    """One bar coloured by several positions at once (the shipped H1 page's single 155/156
+    bar). The rules are drawn in order, each over the ones before, as AD draws its dash bar;
+    so a row shows the colour of the LAST rule it matches. 'transparent' is not drawn."""
+
+    rules: list[DashRule]
+    legend: list[tuple[str, str]] = field(default_factory=list)  # (text, colour)
+
+    def winner(self, aa: str | None) -> int | None:
+        """Index of the rule whose colour the row shows, or None if it matches none."""
+        hit = [k for k, rule in enumerate(self.rules) if rule.matches(aa)]
+        return hit[-1] if hit else None
+
+    def colour_of(self, aa: str | None) -> str | None:
+        k = self.winner(aa)
+        return None if k is None else self.rules[k].colour
+
 
 @dataclass
 class FigureSpec:
@@ -260,7 +318,7 @@ class FigureSpec:
     hz: list[HzBand]
     timeseries: TimeSeries
     labels: list[AALabel]
-    dash_bars: list[DashBar] = field(default_factory=list)
+    dash_bars: list[DashBar | DashBarRules] = field(default_factory=list)
     strains: list[tuple[str, str]] = field(default_factory=list)  # (leaf id, label text)
     marked_rows: np.ndarray | None = None  # centre-marked variant: bool per row
     marked_name: str = ""
@@ -290,6 +348,9 @@ class FigureSpec:
     # Pins placed in the label editor (LabelPin.hand): never moved by pin clearing; a clash it
     # would have moved them for raises HandLabelClash.
     label_hand: frozenset[int] = frozenset()
+    # Clades whose name is written horizontally beside the bracket instead of along it (the
+    # shipped H1 page writes the short D sub-clade names across). Every name must be a shown clade.
+    clade_label_horizontal: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -310,6 +371,9 @@ class Drawn:
     hand_leaders: list[str] | None = None
     # With the label editor: each label's node and box (figure units), as the editor reads them
     layout: list[dict] | None = None
+    # Clade names written horizontally: each one's box, and the brackets or other clade names
+    # its text runs across (a horizontal name is wider than its bracket column). None: none asked.
+    clade_names_horizontal: list[dict] | None = None
 
 
 class HandLabelClash(ValueError):
@@ -493,12 +557,16 @@ def _draw_matrix(ax: Axes, spec: FigureSpec, pg: _Page, colours: np.ndarray) -> 
     return right
 
 
-def _draw_brackets(ax: Axes, spec: FigureSpec, pg: _Page, left: float) -> dict[int, float]:
+def _draw_brackets(
+    ax: Axes, spec: FigureSpec, pg: _Page, left: float
+) -> tuple[dict[int, float], list[dict] | None]:
     """One double-headed arrow per band, filled heads touching the band's edges (the shipped
     style: 5.76 x 2.88 units). Returns, per band-edge row, the x of the outermost bracket that
-    ends there, so the separator rule at that row can stop at it."""
+    ends there, so the separator rule at that row can stop at it; and the horizontal clade
+    names' report (:func:`_horizontal_name_report`), None when no name is horizontal."""
     g, sel = pg.g, spec.selection
     names: list[tuple[float, float, str]] = []
+    brackets: list[tuple[str, float, float, float]] = []  # (clade, x, y0, y1)
     edges: dict[int, float] = {}
     style = ArrowStyle("<|-|>", head_length=g.bracket_head_length, head_width=g.bracket_head_width)
     for cs in sel.shown:
@@ -522,10 +590,58 @@ def _draw_brackets(ax: Axes, spec: FigureSpec, pg: _Page, left: float) -> dict[i
             for r in (b.first, b.last + 1):
                 edges[r] = max(edges.get(r, x), x)
             names.append((x + g.clade_name_offset, (y0 + y1) / 2, cs.clade))
-    _place_clade_names(
-        ax, names, g.clade_font, spec.clade_label_sizes, spec.clade_display, g.clade_name_gap
+            brackets.append((cs.clade, x, y0, y1))
+    boxes = _place_clade_names(
+        ax,
+        names,
+        g.clade_font,
+        spec.clade_label_sizes,
+        spec.clade_display,
+        g.clade_name_gap,
+        spec.clade_label_horizontal,
     )
-    return edges
+    if not spec.clade_label_horizontal:
+        return edges, None
+    return edges, _horizontal_name_report(boxes, brackets, spec.clade_label_horizontal)
+
+
+def _horizontal_name_report(
+    boxes: Sequence[tuple[str, Box]],
+    brackets: Sequence[tuple[str, float, float, float]],
+    horizontal: frozenset[str],
+) -> list[dict]:
+    """Per horizontal clade name: its box and what its text runs across. A name written across
+    is wider than the column pitch, so it can reach the next bracket or that bracket's name;
+    the report names each such crossing (rule 1: counted, never silent)."""
+
+    def meets(a: Box, b: Box) -> bool:
+        return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+    out = []
+    for clade, box in boxes:
+        if clade not in horizontal:
+            continue
+        lines = sorted(
+            {c for c, x, y0, y1 in brackets if c != clade and meets(box, (x, y0, x, y1))}
+        )
+        texts = sorted({c for c, b in boxes if c != clade and meets(box, b)})
+        # the room left between the text's end and the next bracket line beside it (its centre
+        # line: the drawn line is half its width nearer); None when no bracket is to its right
+        right = [
+            x - box[2]
+            for c, x, y0, y1 in brackets
+            if c != clade and x >= box[2] and box[1] < y1 and y0 < box[3]
+        ]
+        out.append(
+            {
+                "clade": clade,
+                "box": [round(v, 2) for v in box],
+                "crosses_brackets": lines,
+                "crosses_names": texts,
+                "gap_to_next_bracket": round(min(right), 2) if right else None,
+            }
+        )
+    return sorted(out, key=lambda r: r["clade"])
 
 
 def _head_scale(g: Geometry, span: float) -> float:
@@ -542,36 +658,54 @@ def _place_clade_names(
     sizes: Mapping[str, float] | None = None,
     display: Mapping[str, str] | None = None,
     gap: float = 6.0,
-) -> None:
-    """Write each clade's name beside its bracket, centred on the band.
+    horizontal: frozenset[str] = frozenset(),
+) -> list[tuple[str, Box]]:
+    """Write each clade's name beside its bracket, centred on the band; return each name's
+    glyph box (figure units).
 
-    Two small bands next to each other in one column would print their names on top of each
-    other; a name that would overlap the one above slides down just past it, with a thin
-    leader back to its band's middle, so every name stays readable, ``gap`` clear of the one
-    above.
+    A name runs down the page along its bracket, or, for a clade in ``horizontal``, across
+    it from the same left edge (the shipped H1 page writes the short D sub-clade names
+    across). Two small bands next to each other in one column would print their names on top
+    of each other; a name that would overlap the one above slides down just past it, with a
+    thin leader back to its band's middle, so every name stays readable, ``gap`` clear of the
+    one above. Along the page a name's extent is its width; across, its height.
     """
     sizes, display = sizes or {}, display or {}
-    widths = {s: _text_width(FontProperties(size=s)) for s in {size, *sizes.values()}}
+    fonts = {s: FontProperties(size=s) for s in {size, *sizes.values()}}
+    boxes: list[tuple[str, Box]] = []
     last_end: dict[float, float] = {}
     for x, mid, clade in sorted(names, key=lambda t: (t[0], t[1])):
         text_size = sizes.get(clade, size)
         text = display.get(clade, clade)
-        half = widths[text_size](text) / 2
+        ext = TextPath((0, 0), text, prop=fonts[text_size]).get_extents()
+        across = clade in horizontal
+        half = (ext.y1 - ext.y0) / 2 if across else ext.width / 2
         clear = half + gap / 2
         centre = max(mid, last_end.get(x, -1e9) + clear)
         last_end[x] = centre + clear
         if centre != mid:
             ax.plot([x - 3, x], [mid, centre - clear + (gap / 2 - 2)], color="#7f7f7f", lw=0.3)
-        ax.text(
-            x,
-            centre,
-            text,
-            rotation=-90,
-            ha="center",
-            va="baseline",
-            fontsize=text_size,
-            rotation_mode="anchor",
-        )
+        if across:
+            # y runs down the page: glyphs rise above the baseline, so the baseline sits below
+            # the band's middle by the glyphs' own centre height
+            base = centre + (ext.y0 + ext.y1) / 2
+            ax.text(x, base, text, ha="left", va="baseline", fontsize=text_size)
+            box = (x + ext.x0, base - ext.y1, x + ext.x1, base - ext.y0)
+        else:
+            ax.text(
+                x,
+                centre,
+                text,
+                rotation=-90,
+                ha="center",
+                va="baseline",
+                fontsize=text_size,
+                rotation_mode="anchor",
+            )
+            # turned a quarter clockwise: the glyphs' height lies along x, right of the baseline
+            box = (x + ext.y0, centre - ext.width / 2, x + ext.y1, centre + ext.width / 2)
+        boxes.append((clade, box))
+    return boxes
 
 
 def _draw_hz_rules(
@@ -599,8 +733,7 @@ def _draw_dash_bars(ax: Axes, spec: FigureSpec, pg: _Page, left: float) -> None:
     for bar in spec.dash_bars:
         segs, cols = [], []
         for r, i in enumerate(lay.leaf_nodes):
-            a = t.aa[i]
-            colour = bar.colours.get(a[bar.pos - 1]) if a and len(a) >= bar.pos else None
+            colour = bar.colour_of(t.aa[i])
             if colour is None or colour == "transparent":
                 continue
             y = float(pg.row_y(r))
@@ -1480,7 +1613,7 @@ def render(spec: FigureSpec, pdf_path: Path, editor: EditorRequest | None = None
     _draw_marks(ax, spec, pg)
     matrix_right = _draw_matrix(ax, spec, pg, colours)
     bracket_left = matrix_right + g.clade_gap
-    edges = _draw_brackets(ax, spec, pg, bracket_left)
+    edges, horizontal_names = _draw_brackets(ax, spec, pg, bracket_left)
     _draw_hz_rules(ax, spec, pg, matrix_right, edges)
     last_column = bracket_left + max(spec.selection.slots.values(), default=0) * g.clade_slot + 2
     _draw_dash_bars(ax, spec, pg, last_column + g.bars_gap)
@@ -1547,6 +1680,7 @@ def render(spec: FigureSpec, pdf_path: Path, editor: EditorRequest | None = None
         overprints,
         leaders,
         layout,
+        horizontal_names,
     )
 
 

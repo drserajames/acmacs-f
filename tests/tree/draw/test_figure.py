@@ -18,7 +18,7 @@ from matplotlib.collections import LineCollection  # noqa: E402
 from af.tree.draw.aa_labels import LabelHide  # noqa: E402
 from af.tree.draw.defaults import load_defaults  # noqa: E402
 from af.tree.draw.figure import DashBarError, FigureConfig, Overrides, make_figure  # noqa: E402
-from af.tree.draw.render import DashBar  # noqa: E402
+from af.tree.draw.render import DashBar, DashBarRules, DashRule, DashRuleError  # noqa: E402
 from af.tree.draw.sections import SectionOverrideError  # noqa: E402
 
 from .synthetic import PARENTS, standard_tree  # noqa: E402
@@ -368,7 +368,7 @@ def test_separator_rules_stop_at_the_bracket_that_ends_on_their_row(tmp_path, mo
     spec = _captured_spec(tmp_path, monkeypatch)
     g, pg = spec.geometry, _Page(spec)
     fig, ax = plt.subplots()
-    edges = _draw_brackets(ax, spec, pg, 500.0)
+    edges, _ = _draw_brackets(ax, spec, pg, 500.0)
     assert edges  # the synthetic tree has shown clades
     n_lines = len(ax.lines)
     _draw_hz_rules(ax, spec, pg, 480.0, edges)
@@ -833,3 +833,155 @@ def test_a_mono_fallback_draws_with_its_own_stroke_and_says_so(tmp_path):
     assert reports["fallback"]["font"] == "cmtt10.ttf"
     assert reports["fallback"]["label_stroke"] == 0.25
     assert "not on this machine" in reports["fallback"]["reason"]
+
+
+def test_horizontal_clade_names_are_checked_and_reported_only_when_asked(tmp_path):
+    plain = make_figure(standard_tree(), PARENTS, config(), tmp_path / "a.pdf", {})
+    assert "clade_names_horizontal" not in plain  # other figures keep their bytes
+    shown = sorted(plain["clades_shown"])
+    r = make_figure(
+        standard_tree(),
+        PARENTS,
+        config(clade_label_horizontal=frozenset({shown[0]})),
+        tmp_path / "b.pdf",
+        {},
+    )
+    (row,) = r["clade_names_horizontal"]
+    assert row["clade"] == shown[0]
+    assert set(row) == {
+        "clade",
+        "box",
+        "crosses_brackets",
+        "crosses_names",
+        "gap_to_next_bracket",
+    }
+    with pytest.raises(SectionOverrideError, match="horizontal clade label"):
+        make_figure(
+            standard_tree(),
+            PARENTS,
+            config(clade_label_horizontal=frozenset({"NO.SUCH"})),
+            tmp_path / "c.pdf",
+            {},
+        )
+
+
+def test_a_horizontal_clade_name_is_written_across_centred_on_its_band():
+    import matplotlib.pyplot as plt
+
+    from af.tree.draw.render import _place_clade_names
+
+    fig, ax = plt.subplots()
+    names = [(10.0, 100.0, "X.1"), (10.0, 300.0, "X.2")]
+    boxes = dict(_place_clade_names(ax, names, 10.0, horizontal=frozenset({"X.1"})))
+    across, along = ax.texts
+    assert (across.get_text(), across.get_rotation(), across.get_horizontalalignment()) == (
+        "X.1",
+        0.0,
+        "left",
+    )
+    assert (along.get_text(), along.get_rotation()) == ("X.2", 270.0)
+    x0, y0, x1, y1 = boxes["X.1"]
+    assert x0 >= 10.0 - 1 and x1 - x0 > y1 - y0  # starts at the name's left edge, wider than tall
+    assert (y0 + y1) / 2 == pytest.approx(100.0)  # glyphs centred on the band, not the baseline
+    x0, y0, x1, y1 = boxes["X.2"]
+    assert y1 - y0 > x1 - x0 and (y0 + y1) / 2 == pytest.approx(300.0)
+    plt.close(fig)
+
+
+def test_stacked_horizontal_names_slide_by_their_height_not_their_width():
+    import matplotlib.pyplot as plt
+
+    from af.tree.draw.render import _place_clade_names
+
+    fig, ax = plt.subplots()
+    names = [(10.0, 100.0, "LONGNAME.1"), (10.0, 104.0, "LONGNAME.2")]
+    both = frozenset({"LONGNAME.1", "LONGNAME.2"})
+    boxes = dict(_place_clade_names(ax, names, 10.0, gap=2.0, horizontal=both))
+    upper, lower = boxes["LONGNAME.1"], boxes["LONGNAME.2"]
+    assert lower[1] >= upper[3]  # the second clears the first ...
+    assert lower[1] - upper[3] < 4.0  # ... by about the gap, not by the text's width
+    assert len(ax.lines) == 1  # and a leader points back to its band
+    plt.close(fig)
+
+
+def test_a_horizontal_name_that_runs_across_the_next_bracket_or_name_is_reported():
+    from af.tree.draw.render import _horizontal_name_report
+
+    boxes = [("P.1", (10.0, 95.0, 40.0, 105.0)), ("P", (25.0, 60.0, 33.0, 140.0))]
+    brackets = [("P.1", 5.0, 90.0, 110.0), ("P", 20.0, 50.0, 150.0), ("Q", 60.0, 0.0, 200.0)]
+    (row,) = _horizontal_name_report(boxes, brackets, frozenset({"P.1"}))
+    assert row == {
+        "clade": "P.1",
+        "box": [10.0, 95.0, 40.0, 105.0],
+        "crosses_brackets": ["P"],
+        "crosses_names": ["P"],
+        "gap_to_next_bracket": 20.0,  # past P's bracket, which it crosses, to Q's
+    }
+    clear = [("P.1", (10.0, 95.0, 18.0, 105.0)), ("P", (25.0, 60.0, 33.0, 140.0))]
+    (row,) = _horizontal_name_report(clear, brackets, frozenset({"P.1"}))
+    assert row["crosses_brackets"] == [] and row["crosses_names"] == []
+    assert row["gap_to_next_bracket"] == 2.0
+    alone = [("P.1", (10.0, 95.0, 18.0, 105.0))]
+    (row,) = _horizontal_name_report(alone, [("P.1", 5.0, 90.0, 110.0)], frozenset({"P.1"}))
+    assert row["gap_to_next_bracket"] is None
+
+
+# Rows of the synthetic tree: 0-9 X.1 (2N), 10-19 X.1.1 (2N and 7F), 20-39 X.2 (6S), 40-49 neither.
+RULES_BAR = DashBarRules(
+    [
+        DashRule(("2N",), "#e72f27"),
+        DashRule(("2N", "7F"), "#03569b"),
+        DashRule(("6S",), "#ffc808"),
+    ],
+    [("2N", "#e72f27"), ("7F", "#03569b"), ("6S", "#ffc808")],
+)
+
+
+def test_a_selector_bar_counts_each_rule_and_the_last_match_shows(tmp_path):
+    cfg = replace(config(), dash_bars=[RULES_BAR])
+    (bar,) = make_figure(standard_tree(), PARENTS, cfg, tmp_path / "f.pdf", {})["dash_bars"]
+    assert bar == {
+        "rules": [
+            {"aa": ["2N"], "colour": "#e72f27", "matched": 20, "shown": 10},
+            {"aa": ["2N", "7F"], "colour": "#03569b", "matched": 10, "shown": 10},
+            {"aa": ["6S"], "colour": "#ffc808", "matched": 20, "shown": 20},
+        ],
+        "no_rule": 10,
+    }
+
+
+def test_a_selector_bar_draws_one_dash_per_matched_row_in_the_winning_colour(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import to_rgba
+
+    from af.tree.draw.render import _draw_dash_bars, _Page
+
+    spec = _captured_spec(tmp_path, monkeypatch, replace(config(), dash_bars=[RULES_BAR]))
+    fig, ax = plt.subplots()
+    _draw_dash_bars(ax, spec, _Page(spec), 500.0)
+    (lines,) = ax.collections
+    want = [to_rgba(c) for c in ["#e72f27"] * 10 + ["#03569b"] * 10 + ["#ffc808"] * 20]
+    assert np.allclose(np.asarray(lines.get_edgecolor()), want)
+    assert [t.get_text() for t in ax.texts] == ["2N", "7F", "6S"]
+    plt.close(fig)
+
+
+def test_a_selector_rule_matching_no_drawn_leaf_is_an_error(tmp_path):
+    bar = DashBarRules([DashRule(("2N",), "#e72f27"), DashRule(("2N", "6S"), "#03569b")])
+    with pytest.raises(DashBarError, match=r"rule\(s\) \[\['2N', '6S'\]\] match no drawn leaf"):
+        make_figure(
+            standard_tree(), PARENTS, replace(config(), dash_bars=[bar]), tmp_path / "f.pdf", {}
+        )
+    assert not (tmp_path / "f.pdf").exists()
+
+
+@pytest.mark.parametrize("aa", [(), ("155",), ("E155",), ("0E",), ("155e",)])
+def test_an_unreadable_selector_rule_is_refused(aa):
+    with pytest.raises(DashRuleError, match="position"):
+        DashRule(aa, "#ffc808")
+
+
+def test_a_selector_rule_needs_every_residue_and_a_long_enough_sequence():
+    rule = DashRule(("2N", "7F"), "#000000")
+    assert rule.matches("KNXXXXF") and not rule.matches("KNXXXXL")
+    assert not rule.matches("KN") and not rule.matches(None) and not rule.matches("")
