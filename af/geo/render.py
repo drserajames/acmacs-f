@@ -389,7 +389,8 @@ def _render_period(
             ]  # fmt: skip
             drawn += len(xs)
         _title(fig, ax, period.get("title", period["period"]), look)
-        fig.savefig(path)
+        # no wall-clock date in the PDF, as the trees: the same page must be the same bytes
+        fig.savefig(path, metadata={"CreationDate": None, "Creator": "acmacs-f"})
     finally:
         plt.close(fig)
     if not path.is_file() or path.stat().st_size == 0:
