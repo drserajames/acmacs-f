@@ -163,6 +163,21 @@ def test_piles_named_draw_the_same_page_and_record_what_they_cost(tmp_path: Path
     assert named.placement["unreadable"] == unnamed.hiding.mostly_covered
 
 
+def test_the_same_page_is_the_same_bytes_on_another_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The PDF carries no creation date: two renders a second (or a day) apart are identical,
+    which the test above relies on. Pinned clocks a day apart stand in for that second."""
+    period = _period(("ALPHA", 3))
+    coast = _coastline(tmp_path)
+    at = {"ALPHA": (10.0, 20.0)}.get
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1600000000")
+    render_period(period, at, coast, tmp_path / "day1.pdf")
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1600086400")
+    render_period(period, at, coast, tmp_path / "day2.pdf")
+    assert (tmp_path / "day1.pdf").read_bytes() == (tmp_path / "day2.pdf").read_bytes()
+
+
 def test_a_lattice_page_with_no_dots_is_drawn(tmp_path: Path) -> None:
     got = render_period(
         _period(), lambda _: None, _coastline(tmp_path), tmp_path / "e.pdf", placement=RULE

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.geo.colours import placement_warning, unpainted_warning
+from af.geo.colours import placement_warning, scheme_gap_report, unpainted_warning
 from af.geo.placement import Placement
 from af.geo.records import CLADE_NOT_DEFINED, CLADE_NOT_IN_SCHEME, NOT_SEQUENCED
 from af.geo.render import Coordinates, Hiding, Look, render_period, uncoloured_style
@@ -80,12 +80,28 @@ def placement_records(placed: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
     ]
 
 
+def page_scheme_gaps(
+    gaps: Sequence[Mapping[str, Any]], drawn: int, unplaced: Mapping[str, int], scheme: str
+) -> dict[str, Any]:
+    """The page's clades-not-in-scheme record (Q408): always made, zero included. The share is of
+    the dots DRAWN ON THIS MONTH PAGE, one per virus (00, 2 Dec 2026), never of the window's; a
+    location the page could not place is in neither count."""
+    clades: dict[str, tuple[int, int | None]] = {}
+    for g in gaps:
+        if g["location"] not in unplaced:
+            n, _ = clades.get(g["clade"], (0, None))
+            clades[g["clade"]] = (n + g["points"], None)
+    return scheme_gap_report(clades, drawn, scheme, unit=UNIT, where="this month page")
+
+
 @dataclass
 class FiguresReport:
     files: list[Path] = field(default_factory=list)
     drawn: dict[str, int] = field(default_factory=dict)  # month -> dots drawn
     # month -> how many of those dots neighbouring locations cover (af.geo.render.Hiding)
     hiding: dict[str, Hiding] = field(default_factory=dict)
+    # month -> the clades the scheme has no row for, and the share warned about (Q408)
+    scheme_gaps: dict[str, dict[str, Any]] = field(default_factory=dict)
     # month -> the placement rule and what it cost (af.geo.placement), when one was given
     placement: dict[str, dict[str, Any]] = field(default_factory=dict)
     no_coordinates: Counter[str] = field(default_factory=Counter)  # location -> dots
@@ -145,6 +161,13 @@ def write_geo_figures(
             decisions["painted_by_placement"] = placement_records(period["painted_by_placement"])
             for u in decisions["painted_by_placement"]:
                 print(f"{slot} {month}: {u['warning']}")
+        if period.get("scheme_gaps") and scheme is None:
+            raise ValueError(f"{slot} {month}: dots the scheme has no row for, no scheme to name")
+        gaps = page_scheme_gaps(period.get("scheme_gaps", ()), got.dots, unplaced, scheme or "")
+        report.scheme_gaps[month] = gaps
+        for g in gaps["clades"]:
+            if g["warning"] is not None:
+                print(f"{slot} {month}: {g['warning']}")
         i7 = {
             "i7_version": I7_VERSION,
             "kind": "geo",
@@ -163,6 +186,8 @@ def write_geo_figures(
                 # dots a neighbouring location's dots are drawn over, counted not silent (Q280)
                 "hidden_by_neighbours": got.hiding.to_json(),
                 "no_coordinates": dict(sorted(unplaced.items())),
+                # the clades the scheme has no row for, counted every month, even at 0 (Q408)
+                "clades_not_in_scheme": gaps,
                 # a cluster at the seam (168.24 W) moved inward until no dot is cut: its dots
                 "moved_inside_edge": dict(sorted(moved.items())),
                 # which rule placed the dots, and what it cost in position (Q280)
