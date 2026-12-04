@@ -9,6 +9,7 @@ draw report; the caller writes those.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib import resources
@@ -250,6 +251,63 @@ class DashBar:
     colours: dict[str, str]
     legend: list[tuple[str, str]] = field(default_factory=list)  # (text, colour)
 
+    def colour_of(self, aa: str | None) -> str | None:
+        """The row's colour, or None where its residue has none (or its sequence is short)."""
+        return self.colours.get(aa[self.pos - 1]) if aa and len(aa) >= self.pos else None
+
+
+_AA_AT = re.compile(r"([1-9][0-9]*)([A-Z*-])")
+
+
+class DashRuleError(ValueError):
+    """A selector-bar rule that cannot be read: empty, or not "<position><residue>"."""
+
+
+@dataclass(frozen=True)
+class DashRule:
+    """One colour of a selector bar: a row matches when its sequence has every listed residue
+    (``("156N", "155G")``: N at 156 and G at 155), as AD's ``{"select": {"aa": [...]}}`` does."""
+
+    aa: tuple[str, ...]
+    colour: str
+
+    def __post_init__(self) -> None:
+        bad = [a for a in self.aa if not _AA_AT.fullmatch(a)]
+        if not self.aa or bad or not self.colour:
+            raise DashRuleError(
+                f"dash-bar rule {list(self.aa)} -> {self.colour!r}: needs at least one "
+                f'"<position><residue>" (e.g. "155E") and a colour; not readable: {bad}'
+            )
+
+    def matches(self, aa: str | None) -> bool:
+        if not aa:
+            return False
+        for m in map(_AA_AT.fullmatch, self.aa):
+            assert m is not None  # checked in __post_init__
+            pos = int(m[1])
+            if len(aa) < pos or aa[pos - 1] != m[2]:
+                return False
+        return True
+
+
+@dataclass
+class DashBarRules:
+    """One bar coloured by several positions at once (the shipped H1 page's single 155/156
+    bar). The rules are drawn in order, each over the ones before, as AD draws its dash bar;
+    so a row shows the colour of the LAST rule it matches. 'transparent' is not drawn."""
+
+    rules: list[DashRule]
+    legend: list[tuple[str, str]] = field(default_factory=list)  # (text, colour)
+
+    def winner(self, aa: str | None) -> int | None:
+        """Index of the rule whose colour the row shows, or None if it matches none."""
+        hit = [k for k, rule in enumerate(self.rules) if rule.matches(aa)]
+        return hit[-1] if hit else None
+
+    def colour_of(self, aa: str | None) -> str | None:
+        k = self.winner(aa)
+        return None if k is None else self.rules[k].colour
+
 
 @dataclass
 class FigureSpec:
@@ -260,7 +318,7 @@ class FigureSpec:
     hz: list[HzBand]
     timeseries: TimeSeries
     labels: list[AALabel]
-    dash_bars: list[DashBar] = field(default_factory=list)
+    dash_bars: list[DashBar | DashBarRules] = field(default_factory=list)
     strains: list[tuple[str, str]] = field(default_factory=list)  # (leaf id, label text)
     marked_rows: np.ndarray | None = None  # centre-marked variant: bool per row
     marked_name: str = ""
@@ -675,8 +733,7 @@ def _draw_dash_bars(ax: Axes, spec: FigureSpec, pg: _Page, left: float) -> None:
     for bar in spec.dash_bars:
         segs, cols = [], []
         for r, i in enumerate(lay.leaf_nodes):
-            a = t.aa[i]
-            colour = bar.colours.get(a[bar.pos - 1]) if a and len(a) >= bar.pos else None
+            colour = bar.colour_of(t.aa[i])
             if colour is None or colour == "transparent":
                 continue
             y = float(pg.row_y(r))

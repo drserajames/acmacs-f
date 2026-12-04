@@ -30,7 +30,7 @@ from .editor import EditorRequest
 from .i7 import tree_block, write_i7
 from .layout import HideRules, Layout, compute_layout, rows_matching
 from .model import DrawTree
-from .render import DashBar, FigureSpec, Geometry, render, with_centre_column
+from .render import DashBar, DashBarRules, FigureSpec, Geometry, render, with_centre_column
 from .sections import (
     BandParams,
     HzBand,
@@ -101,7 +101,7 @@ class FigureConfig:
     # Labels a round chooses not to print, by name (design rule 9): counted in the draw report.
     hide_labels: list[LabelHide] = field(default_factory=list)
     overrides: Overrides = field(default_factory=Overrides)
-    dash_bars: list[DashBar] = field(default_factory=list)
+    dash_bars: list[DashBar | DashBarRules] = field(default_factory=list)
     strains: list[tuple[str, str]] = field(default_factory=list)  # (leaf id, label text)
     # Strain label leaf id -> its offset below its row, in figure units: the shipped .tal's
     # hand offsets, which set two near strains' order (named data, rule 9; an id that is not
@@ -495,7 +495,7 @@ class DashBarError(ValueError):
 
 
 def dash_bar_counts(
-    tree: DrawTree, leaf_nodes: Iterable[int], bars: Sequence[DashBar]
+    tree: DrawTree, leaf_nodes: Iterable[int], bars: Sequence[DashBar | DashBarRules]
 ) -> list[dict[str, Any]]:
     """Drawn rows per residue for each bar: coloured, transparent, and with no colour.
 
@@ -505,7 +505,14 @@ def dash_bar_counts(
     not drawn. ``""`` counts rows whose sequence does not reach the position.
     """
     out, problems = [], []
+    leaf_nodes = list(leaf_nodes)
     for bar in bars:
+        if isinstance(bar, DashBarRules):
+            counted, problem = _rules_bar_counts(tree, leaf_nodes, bar)
+            out.append(counted)
+            if problem:
+                problems.append(problem)
+            continue
         rows: dict[str, int] = {}
         for i in leaf_nodes:
             a = tree.aa[i]
@@ -532,6 +539,33 @@ def dash_bar_counts(
     if problems:
         raise DashBarError("dash bars: " + "; ".join(problems))
     return out
+
+
+def _rules_bar_counts(
+    tree: DrawTree, leaf_nodes: Sequence[int], bar: DashBarRules
+) -> tuple[dict[str, Any], str]:
+    """A selector bar's drawn rows per rule: how many it matches and how many show its colour
+    (a later rule drawn over it takes the rest), and the rows no rule matches. A rule that
+    matches no drawn row is an error, as a colour key is for a one-position bar."""
+    matched = [0] * len(bar.rules)
+    shown = [0] * len(bar.rules)
+    none = 0
+    for i in leaf_nodes:
+        a = tree.aa[i]
+        hit = [k for k, rule in enumerate(bar.rules) if rule.matches(a)]
+        for k in hit:
+            matched[k] += 1
+        if hit:
+            shown[hit[-1]] += 1
+        else:
+            none += 1
+    rules = [
+        {"aa": list(r.aa), "colour": r.colour, "matched": m, "shown": n}
+        for r, m, n in zip(bar.rules, matched, shown, strict=True)
+    ]
+    unmatched = [r["aa"] for r in rules if r["matched"] == 0]
+    problem = f"rule(s) {unmatched} match no drawn leaf" if unmatched else ""
+    return {"rules": rules, "no_rule": none}, problem
 
 
 def _rows_of_names(tree: DrawTree, layout, names: frozenset[str]) -> set[int]:
