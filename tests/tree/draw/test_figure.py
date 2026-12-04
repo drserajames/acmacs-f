@@ -848,7 +848,13 @@ def test_horizontal_clade_names_are_checked_and_reported_only_when_asked(tmp_pat
     )
     (row,) = r["clade_names_horizontal"]
     assert row["clade"] == shown[0]
-    assert set(row) == {"clade", "box", "crosses_brackets", "crosses_names"}
+    assert set(row) == {
+        "clade",
+        "box",
+        "crosses_brackets",
+        "crosses_names",
+        "gap_to_next_bracket",
+    }
     with pytest.raises(SectionOverrideError, match="horizontal clade label"):
         make_figure(
             standard_tree(),
@@ -905,7 +911,12 @@ def test_a_horizontal_name_that_runs_across_the_next_bracket_or_name_is_reported
         "box": [10.0, 95.0, 40.0, 105.0],
         "crosses_brackets": ["P"],
         "crosses_names": ["P"],
+        "gap_to_next_bracket": 20.0,  # past P's bracket, which it crosses, to Q's
     }
     clear = [("P.1", (10.0, 95.0, 18.0, 105.0)), ("P", (25.0, 60.0, 33.0, 140.0))]
     (row,) = _horizontal_name_report(clear, brackets, frozenset({"P.1"}))
     assert row["crosses_brackets"] == [] and row["crosses_names"] == []
+    assert row["gap_to_next_bracket"] == 2.0
+    alone = [("P.1", (10.0, 95.0, 18.0, 105.0))]
+    (row,) = _horizontal_name_report(alone, [("P.1", 5.0, 90.0, 110.0)], frozenset({"P.1"}))
+    assert row["gap_to_next_bracket"] is None

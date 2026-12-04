@@ -567,12 +567,20 @@ def _horizontal_name_report(
             {c for c, x, y0, y1 in brackets if c != clade and meets(box, (x, y0, x, y1))}
         )
         texts = sorted({c for c, b in boxes if c != clade and meets(box, b)})
+        # the room left between the text's end and the next bracket line beside it (its centre
+        # line: the drawn line is half its width nearer); None when no bracket is to its right
+        right = [
+            x - box[2]
+            for c, x, y0, y1 in brackets
+            if c != clade and x >= box[2] and box[1] < y1 and y0 < box[3]
+        ]
         out.append(
             {
                 "clade": clade,
                 "box": [round(v, 2) for v in box],
                 "crosses_brackets": lines,
                 "crosses_names": texts,
+                "gap_to_next_bracket": round(min(right), 2) if right else None,
             }
         )
     return sorted(out, key=lambda r: r["clade"])
