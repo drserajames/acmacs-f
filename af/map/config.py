@@ -476,6 +476,11 @@ class MapConfig:
             )
         if self.chain_until is not None and not self.chain:
             raise ValueError(f"map {self.folder!r}: chain_until needs a chain")
+        if self.table_only_bases is not None and not self.chain:
+            raise ValueError(
+                f"map {self.folder!r}: table_only_bases needs a chain (it relaxes from the chain's"
+                " layout)"
+            )
         if self.colouring is not None and self.colouring not in COLOUR_SOURCES:
             raise ValueError(
                 f"map {self.folder!r}: colouring {self.colouring!r}: expected one of "

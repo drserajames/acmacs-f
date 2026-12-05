@@ -30,8 +30,11 @@ TABLE_ONLY = (
 RULE = TableOnlyBasesConfig("strip", "test", DAY)
 
 
-def _load(tmp_path: Path, extra: str) -> Any:
-    return load_maps_config(write(tmp_path, GOOD.replace(ANCHOR, ANCHOR + extra, 1)))
+CHAIN = 'chain = "lab/a/main"\n'
+
+
+def _load(tmp_path: Path, extra: str, source: str = CHAIN) -> Any:
+    return load_maps_config(write(tmp_path, GOOD.replace(ANCHOR, source + extra, 1)))
 
 
 def test_the_decision_is_read(tmp_path: Path) -> None:
@@ -54,6 +57,11 @@ def test_the_decision_is_read(tmp_path: Path) -> None:
 def test_a_bad_decision_is_refused(tmp_path: Path, extra: str, message: str) -> None:
     with pytest.raises((ConfigError, ValueError), match=message):
         _load(tmp_path, extra)
+
+
+def test_the_decision_needs_a_chain_to_relax_from(tmp_path: Path) -> None:
+    with pytest.raises((ConfigError, ValueError), match="needs a chain"):
+        _load(tmp_path, TABLE_ONLY, source=ANCHOR)
 
 
 def _chart() -> Chart:
