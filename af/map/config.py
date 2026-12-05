@@ -516,6 +516,9 @@ class ColouringConfig:
     source: str
     acmacs_data: Path | None = None
     nomenclature: Path | None = None  # the influenza-clade-nomenclature clones
+    # A past round's sequence pin manifest (af.seq.round_pin): store colouring uses only the
+    # sequence records the round held. None: every stored record is a candidate.
+    sequence_pin: Path | None = None
 
     def __post_init__(self) -> None:
         if self.source not in COLOUR_SOURCES:

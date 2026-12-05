@@ -761,7 +761,8 @@ def indexes_from_store(
         # a GISAID spelling no stored sequence has would silently do nothing
         check_equivalents(store, datasets, list(rules.equivalents), read)
     indexes = {
-        d: index_from_store(store, [d], rules.passage, read, rules.withheld) for d in datasets
+        d: index_from_store(store, [d], rules.passage, read, rules.withheld, rules.pin)
+        for d in datasets
     }
     for index in indexes.values():
         index.submitters = dict(rules.submitters)
