@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from af.util.artefacts import sha256_path
+from af.util.atomic import write_atomic
 
 SEQDB_VERSION = "sequence-database-v4"
 COLUMNS = ("epi_isl", "accession")
@@ -117,9 +118,7 @@ def write(known: KnownSet, source: Path, out: Path) -> Path:
     ]
     rows = ["\t".join(COLUMNS), *("\t".join(pair) for pair in sorted(known.pairs))]
     out.parent.mkdir(parents=True, exist_ok=True)
-    temporary = out.with_name(f".{out.name}.tmp")
-    temporary.write_text("".join(f"# {line}\n" for line in header) + "\n".join(rows) + "\n")
-    temporary.replace(out)
+    write_atomic(out, "".join(f"# {line}\n" for line in header) + "\n".join(rows) + "\n")
     if (written := len(out.read_text().splitlines()) - len(header) - 1) != len(known.pairs):
         raise KnownSetError(f"{out}: {written} rows written, {len(known.pairs)} expected")
     return out

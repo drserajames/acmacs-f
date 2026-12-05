@@ -56,6 +56,7 @@ from af.store.ref import (
     check_kind,
     input_to_json,
 )
+from af.util.atomic import write_atomic
 from af.util.critical import critical
 from af.util.running import running_af
 
@@ -477,9 +478,7 @@ def _append_history(dataset_dir: Path, entry: Mapping[str, Any]) -> None:
 
 
 def _write_atomically(path: Path, text: str) -> None:
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(text)
-    temporary.replace(path)
+    write_atomic(path, text)
 
 
 def _utc(moment: datetime.datetime) -> str:

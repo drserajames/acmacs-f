@@ -20,6 +20,7 @@ from typing import Any
 import af
 from af.store.ref import StoreError, StoreRef
 from af.store.store import Store
+from af.util.atomic import write_json_atomic
 from af.util.running import running_af
 
 SNAPSHOTS = "snapshots"
@@ -58,9 +59,7 @@ def write_snapshot(store: Store, refs: Sequence[StoreRef], description: str) -> 
     path = store.root / SNAPSHOTS / f"{snapshot_id}.json"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.tmp")
-        temporary.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
-        temporary.replace(path)
+        write_json_atomic(path, document, indent=2, sort_keys=True, newline=True)
     return snapshot_id
 
 
