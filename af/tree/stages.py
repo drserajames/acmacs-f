@@ -162,7 +162,8 @@ class SubtypeInputs:
     ASR (af.tree.keep). For a tree built on a wider set than it shows, as the shipped weekly tree
     was: the extra leaves are context for the build only. Every listed leaf, the outgroup among
     them, must be in the built tree. The cut re-estimates nothing, and the step checks that the
-    tree it writes is the built tree restricted to the list. Absent: no cut."""
+    tree it writes is the built tree restricted to the list. The cut is part of the build step,
+    so a changed list re-runs CMAPLE too. Absent: no cut."""
     clade_set: str | None = None
     """The nomenclature's subtype name (one with clade labels in af/subtypes.toml)."""
     nomenclature_repository: str | None = None
@@ -297,11 +298,13 @@ def read_leaves(
     """
     table = pq.read_table(path, schema=LEAF_SCHEMA)
     records: dict[str, LeafRecord] = {}
-    skipped = 0
+    skipped: set[str] = set()
     for row in table.to_pylist():
         key = row.pop("leaf_id")
         if key in absent:
-            skipped += 1
+            if key in skipped:
+                raise StageError(f"{path}: leaf {key!r} appears twice")
+            skipped.add(key)
             continue
         if key != leaf_key(row["epi_isl"], row["accession"]):
             raise StageError(f"{path}: leaf_id {key!r} does not match its EPI_ISL and accession")
@@ -311,10 +314,11 @@ def read_leaves(
         if sequence is None:
             raise StageError(f"{path}: leaf {key!r} has no sequence in the alignment")
         records[key] = LeafRecord(nucleotides=sequence, **row)
-    if skipped != len(absent):
+    if skipped != absent:
+        missing = sorted(absent - skipped)
         raise StageError(
-            f"{path}: {len(absent) - skipped} of the {len(absent)} leaves cut after the build "
-            "have no record; the cut and the leaf records are not from the same export"
+            f"{path}: {len(missing)} of the {len(absent)} leaves cut after the build have no "
+            f"record, e.g. {missing[:3]}; the cut and the leaf records are not from the same export"
         )
     return records
 
@@ -624,16 +628,20 @@ def _build_step(
             meta["cut_after_build"] = cut
         layout.build_meta.write_text(json.dumps(meta, indent=1, default=str) + "\n")
 
+    outputs = [
+        Artefact(layout.tree, parse=_parse_tree),
+        Artefact(layout.alignment, parse=read_alignment),
+        Artefact(layout.build_meta, parse=_parse_json),
+    ]
+    if inputs.keep_after_build is not None:
+        # Only then, so builds without a cut keep their records. Populate reads it (cut_away).
+        outputs.append(Artefact(layout.stage(BUILD) / FULL_TREE, parse=_parse_tree))
     return Step(
         name=BUILD,
         action=action,
         inputs=named,
         parameters=parameters,
-        outputs=[
-            Artefact(layout.tree, parse=_parse_tree),
-            Artefact(layout.alignment, parse=read_alignment),
-            Artefact(layout.build_meta, parse=_parse_json),
-        ],
+        outputs=outputs,
     )
 
 
@@ -848,6 +856,8 @@ def _populate_step(
     }
     if clades is not None:
         named["clades"] = clades.subclades
+    if inputs.keep_after_build is not None:
+        named["built_full"] = layout.stage(BUILD) / FULL_TREE
     limits_path = inputs.placement_limits
     clock = sub.clock_settings()
     parameters = {

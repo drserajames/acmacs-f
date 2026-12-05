@@ -6,12 +6,15 @@ import json
 import random
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from af.run.job import JobFailed
 from af.store import Store
 from af.tree import keep, stages
 from af.tree.io import i6, newick
+from af.tree.io.fasta import read_alignment
 from af.tree.model import Node, Tree
 
 from .test_stages import FIXTURE_PURPOSE, TREE_STEPS, make_project, statuses
@@ -188,3 +191,44 @@ def test_a_listed_leaf_missing_from_the_build_stops_the_run(tmp_path: Path) -> N
     path.write_text(path.read_text() + "EPI_ISL_999999|EPI999999\n")
     with pytest.raises(JobFailed, match="1 of the 3 leaves to keep are not in the built tree"):
         stages.run(config)
+
+
+def test_a_lost_full_tree_re_runs_the_build(tmp_path: Path) -> None:
+    """built-full.nwk is a declared build output: populate's cut_away and the check read it."""
+    config = make_project(tmp_path / "p")
+    with_keep_list(config, "oacd")
+    statuses(config)
+    full = tmp_path / "p/work/trees/h3/build" / stages.FULL_TREE
+    full.unlink()
+    assert statuses(config)["build"] == "ran"
+    assert full.exists()
+
+
+def leaf_rows(root: Path, drop: str, double: str | None = None) -> Path:
+    table = pq.read_table(root / "leaves.parquet")
+    rows = table.to_pylist()
+    extra = [dict(r) for r in rows if double is not None and r["leaf_id"] == KEYS[double]]
+    rows = [r for r in rows if r["leaf_id"] != KEYS[drop]] + extra
+    path = root / "bad.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    return path
+
+
+def test_a_cut_leaf_twice_cannot_hide_one_without_a_record(tmp_path: Path) -> None:
+    root = tmp_path / "p"
+    make_project(root)
+    path = leaf_rows(root, drop="d", double="b")
+    with pytest.raises(stages.StageError, match="appears twice"):
+        stages.read_leaves(
+            path, read_alignment(root / "alignment.fasta"), frozenset({KEYS["b"], KEYS["d"]})
+        )
+
+
+def test_a_cut_leaf_without_a_record_is_named(tmp_path: Path) -> None:
+    root = tmp_path / "p"
+    make_project(root)
+    path = leaf_rows(root, drop="d")
+    with pytest.raises(stages.StageError, match=r"1 of the 2 leaves cut after the build"):
+        stages.read_leaves(
+            path, read_alignment(root / "alignment.fasta"), frozenset({KEYS["b"], KEYS["d"]})
+        )
