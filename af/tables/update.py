@@ -45,21 +45,24 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from af.pipeline.driver import Step, StepContext
 from af.store import ExternalInput, PathsConfig, Provenance, Store, Work
-from af.util.artefacts import Artefact
-from af.util.config import load_config, parse_config
+from af.util.config import load_config
 
 from . import archive, cdc, identity, ids, warnings
 from .model import Table
 from .passage import PassageParser
 from .rules import Rule, Rules
 from .store import KIND, current_tables, previous_index, publish
+
+# DORMANT (5 Dec 2026): imports only make_step (commented out below) needs.
+# from collections.abc import Mapping
+# from af.pipeline.driver import Step, StepContext
+# from af.util.artefacts import Artefact
+# from af.util.config import parse_config
 
 STEP = "tables-update"
 
@@ -761,29 +764,31 @@ def duplicates(tsv: list[Table], xlsx: list[Table]) -> list[str]:
     return out
 
 
-def make_step(parameters: Mapping[str, Any], *, base_dir: Path, paths: PathsConfig) -> Step:
-    """The pipeline step. ``parameters`` is a ``[parameters.tables-update]`` table with the
-    same keys as ``[tables]``; relative paths are resolved against ``base_dir`` (the
-    directory of the pipeline config) and the roots come from the config's ``[paths]``.
-    Inputs are named by role, so the step's record does not depend on where files live."""
-    settings = parse_config(dict(parameters), TablesSettings, base_dir=base_dir)
-    inputs = {"rules": settings.rules}
-    for path in _input_files(settings):  # loads the rules only for a names entry
-        inputs[f"input:{path.parent.name}/{path.name}"] = path
-    state = state_dir(paths, settings)
-
-    def action(_: StepContext) -> None:
-        status, report = update(settings, paths)
-        (state / REPORT).write_text("\n".join(report) + "\n", encoding="utf-8")
-        if status:
-            raise RuntimeError(f"{STEP} failed; see {state / REPORT}")
-
-    return Step(
-        name=STEP,
-        action=action,
-        outputs=[Artefact(state / PUBLISHED, parse=lambda p: json.loads(p.read_text()))],
-        inputs=inputs,
-    )
+# DORMANT (commented out 5 Dec 2026): the tables-update pipeline step. Never switched on: no
+# caller in af (the update runs through main below). Uncomment with af.pipeline.config.
+# def make_step(parameters: Mapping[str, Any], *, base_dir: Path, paths: PathsConfig) -> Step:
+#     """The pipeline step. ``parameters`` is a ``[parameters.tables-update]`` table with the
+#     same keys as ``[tables]``; relative paths are resolved against ``base_dir`` (the
+#     directory of the pipeline config) and the roots come from the config's ``[paths]``.
+#     Inputs are named by role, so the step's record does not depend on where files live."""
+#     settings = parse_config(dict(parameters), TablesSettings, base_dir=base_dir)
+#     inputs = {"rules": settings.rules}
+#     for path in _input_files(settings):  # loads the rules only for a names entry
+#         inputs[f"input:{path.parent.name}/{path.name}"] = path
+#     state = state_dir(paths, settings)
+#
+#     def action(_: StepContext) -> None:
+#         status, report = update(settings, paths)
+#         (state / REPORT).write_text("\n".join(report) + "\n", encoding="utf-8")
+#         if status:
+#             raise RuntimeError(f"{STEP} failed; see {state / REPORT}")
+#
+#     return Step(
+#         name=STEP,
+#         action=action,
+#         outputs=[Artefact(state / PUBLISHED, parse=lambda p: json.loads(p.read_text()))],
+#         inputs=inputs,
+#     )
 
 
 def main(argv: list[str] | None = None) -> int:

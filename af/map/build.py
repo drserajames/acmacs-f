@@ -38,6 +38,7 @@ from af.chart.column_bases import (
     ColumnBaseOverride,
     ColumnBaseOverrideError,
     apply_column_base_override,
+    table_only_bases,
 )
 from af.chart.model import Chart
 from af.chart.sera import FERRET_ONLY, Marker, non_ferret, read_markers
@@ -1021,6 +1022,10 @@ def build_map(
             raise BuildError(f"{cfg.folder}: {exc}") from exc
         projection = result_cb.projection
         decisions.setdefault("column_bases", []).append(result_cb.report(rule_cb))
+    if cfg.table_only_bases is not None:
+        projection, layout, decisions["table_only_bases"] = _table_only_bases(
+            chart, projection, layout, cfg.table_only_bases
+        )
     # The bases this map is optimised and measured with, recorded on the sera (interface I7) so
     # the comparison can gate on them per serum: every table distance to a serum is measured from
     # its base, so two maps whose bases differ did not solve the same problem, and today the
@@ -1892,6 +1897,43 @@ def _class(word: str) -> Any:
     if word not in ("cell", "egg", "reassortant"):
         raise BuildError(f"unknown passage class {word!r}: expected cell, egg or reassortant")
     return word
+
+
+def _table_only_bases(
+    chart: Chart, projection: Any, layout: FloatArray, rule: Any
+) -> tuple[Any, FloatArray, dict[str, Any]]:
+    """The older pipeline's post-download strip, as a named decision: the table's own column bases
+    (af.chart.column_bases.table_only_bases), then ONE relax of every point from ``layout`` (the
+    chain's), no random start and no grid. Returns the new projection, the relaxed layout and the
+    record: the bases changed, and the stress under the old bases, under the new ones before the
+    relax, and after it, with how far the points moved."""
+    _, stress_old = relaxer_for(chart, projection=projection)
+    before = float(stress_old(layout))
+    result = table_only_bases(chart, projection)
+    relax, stress_new = relaxer_for(chart, projection=result.projection)
+    at_start = float(stress_new(layout))
+    relaxed, after = relax(layout, np.ones(layout.shape[0], dtype=np.bool_))
+    moved = np.linalg.norm(relaxed - layout, axis=1)
+    moved = moved[np.isfinite(moved)]
+    changed = [c for c in result.changes if c.before != c.after]
+    record = {
+        "name": rule.name,
+        "reason": rule.reason,
+        "decided": rule.decided.isoformat(),
+        "sera": len(result.changes),
+        "changed": len(changed),
+        "changes": [
+            {"designation": c.designation, "before": c.before, "after": c.after} for c in changed
+        ],
+        "relax": "one relax of every point from the chain's layout (no random start, no grid)",
+        "stress": {"old_bases": before, "new_bases_before_relax": at_start, "after_relax": after},
+        "moved": {
+            "points": int(moved.size),
+            "mean": float(moved.mean()) if moved.size else 0.0,
+            "max": float(moved.max()) if moved.size else 0.0,
+        },
+    }
+    return result.projection, relaxed, record
 
 
 def relaxer_for(chart: Chart, projection_no: int = 0, projection: Any = None) -> tuple[Any, Any]:

@@ -85,6 +85,12 @@ def _figure(ref: StoreRef | None, *, full: bool) -> dict[str, Any]:
     dec["hides"] = [{"name": "h1", "count": 2, "reason": "r", "decided": "2026-10-01"}]
     dec["column_bases"] = [{"override": "cb", "sera": 2, "changed": 1, "reason": "r",
                             "decided": "2026-10-01"}]  # fmt: skip
+    if full:  # an older record has no such decision
+        dec["table_only_bases"] = {"name": "strip", "sera": 4, "changed": 3, "reason": "r",
+                                   "decided": "2026-12-05",
+                                   "stress": {"old_bases": 10.0, "new_bases_before_relax": 50.0,
+                                              "after_relax": 12.5},
+                                   "moved": {"points": 9, "mean": 0.25, "max": 1.5}}  # fmt: skip
     if full:
         dec["sera"] = {"verification": "No non-ferret sera on this map."}
         dec["vaccines"] = [{"rule": "choose", "scope": "map", "name": "a vaccine",
@@ -118,6 +124,11 @@ def test_a_full_record_leaves_nothing_missing(tmp_path: Path) -> None:
     text = "\n".join(note.lines)
     assert note.missing == [], note.missing
     assert note.mode == "merge_all" and note.source == f"labx/hi/merged@{ref.version}"
+    assert (
+        "Column bases from the table alone at the map stage, strip: 3 of 4 sera changed, then one"
+        " relax from the chain's layout (stress 10.0 under the old bases, 12.5 after; points moved"
+        " mean 0.25, max 1.50) (r; 2026-12-05)" in text
+    )
     for expected in (
         "(the CURRENT version)", "2 tables merged in one step", "labx-t1 to labx-t2",
         "af release `abcdef012345`", "Minimum column basis: none",
