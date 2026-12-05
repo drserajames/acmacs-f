@@ -599,7 +599,7 @@ def _count_runs(runs: list[dict]) -> list[dict]:
 # The optimisers a run config (`optimiser = `) or a chunk problem file can name. af ships only the
 # core: the numpy stand-in the tests use lives in tests/chain/stub_optimiser.py and is registered
 # here by their fixture, so no production run can end up on it.
-BACKENDS: dict[str, Any] = {"core": CoreOptimiser}
+BACKENDS: dict[str, type[Optimiser]] = {"core": CoreOptimiser}
 
 
 def optimiser_by_key(key: str, threads: int = 0, arithmetic: str | None = None) -> Optimiser:
