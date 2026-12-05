@@ -59,6 +59,9 @@ class BookGeometry:
     font: float = 4.6
     bracket_width: float = 54.0
     min_tree_width: float = 150.0
+    # A row whose name is too long for the text column is drawn whole in a smaller font, down
+    # to this size (below it, the book refuses: the row would be unreadable).
+    min_font: float = 3.0
 
     @property
     def rows_per_page(self) -> int:
@@ -86,6 +89,47 @@ def _columns(tree: DrawTree, rows: Sequence[int]) -> tuple[tuple[int, int, int],
     )
     longest_clade = max(len(tree.clade[i] or "") for i in rows)
     return w, w[0] + w[1] + w[2] + longest_clade + 6
+
+
+def _fit_columns(
+    tree: DrawTree, rows: Sequence[int], g: BookGeometry
+) -> tuple[tuple[int, int, int], int, dict[int, float]]:
+    """Column widths, the row length (characters) the text column is sized for, and the rows
+    drawn in a smaller font (leaf node -> font).
+
+    Why: a few names are far longer than the rest (a reassortant's name spells out both
+    parents, 84 characters where most are under 40), and sizing the name column for them
+    leaves the tree too little width on every page. When the widest row does not fit, the
+    text column takes all the width the tree can spare (the tree keeps ``min_tree_width``),
+    and each row too long for it is drawn whole, in the font that makes it the column's
+    width. Truncating would lose the name the book is searched by. A row that would need less
+    than ``min_font`` stops the book.
+    """
+    widths, longest = _columns(tree, rows)
+    room = g.width - g.right - g.bracket_width - 4 - g.left - g.min_tree_width
+    column = int(room // (CHAR_W * g.font))  # characters the text column can hold
+    if longest <= column:
+        return widths, longest, {}
+    rest = longest - widths[0]  # leaf id, date, clade and the separators
+    name_w = column - rest
+    if name_w < 1:
+        raise BookLayoutError(
+            f"rows of {longest} characters at {g.font} pt leave "
+            f"{room + g.min_tree_width - longest * CHAR_W * g.font:.0f} pt for the tree "
+            f"(< {g.min_tree_width}), and the columns other than the name already fill it"
+        )
+    names = [len(tree.name[i] or "") for i in rows]
+    smaller: dict[int, float] = {}
+    for i, n in zip(rows, names, strict=True):
+        if n > name_w:
+            font = g.font * column / (n + rest)
+            if font < g.min_font:
+                raise BookLayoutError(
+                    f"a row of {n + rest} characters (a {n}-character name) needs {font:.2f} pt "
+                    f"to fit the text column (< min_font {g.min_font})"
+                )
+            smaller[i] = font
+    return (name_w, widths[1], widths[2]), column, smaller
 
 
 def page_ranges(n_rows: int, per_page: int) -> list[tuple[int, int]]:
@@ -171,7 +215,7 @@ def make_book(
     started = time.monotonic()
     layout, _ts, _selection, hz = arrange(tree, parents, config, flags)
     rows = [int(i) for i in layout.leaf_nodes]
-    widths, longest = _columns(tree, rows)
+    widths, longest, smaller = _fit_columns(tree, rows, g)
     text_w = longest * CHAR_W * g.font
     text_left = g.width - g.right - g.bracket_width - text_w
     tree_right = text_left - 4
@@ -255,7 +299,7 @@ def make_book(
                     y,
                     _row_text(tree, i, widths),
                     family=MONO,
-                    fontsize=g.font,
+                    fontsize=smaller.get(i, g.font),
                     va="center",
                 )
             _page_brackets(ax, g, hz, r0, r1, y_of)
@@ -281,6 +325,7 @@ def make_book(
         "clades": clades_index,
         "continents_not_in_legend": _unknown_continents(tree, rows),
         "font_pt": g.font,
+        **_smaller_report(tree, smaller),
         "x_scale": "per page, scale bar in " + (depth_unit or "tree units"),
         "seconds": round(time.monotonic() - started, 1),
         "inputs": dict(inputs),
@@ -288,6 +333,20 @@ def make_book(
     }
     pdf.with_suffix(".book.json").write_text(json.dumps(report, indent=1, default=str))
     return report
+
+
+def _smaller_report(tree: DrawTree, smaller: Mapping[int, float]) -> dict[str, Any]:
+    """The rows drawn in a smaller font, by leaf id; nothing when there are none, so other
+    books keep their bytes."""
+    if not smaller:
+        return {}
+    return {
+        "rows_in_smaller_font": {
+            "rows": len(smaller),
+            "font_pt_min": round(min(smaller.values()), 2),
+            "leaf_ids": sorted(str(tree.leaf_id[i]) for i in smaller),
+        }
+    }
 
 
 def _nice(span: float) -> float:
