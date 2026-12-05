@@ -17,6 +17,7 @@ after the drawn files pass their checks.
 
 from __future__ import annotations
 
+import copy
 import json
 import multiprocessing
 from collections.abc import Mapping, Sequence
@@ -32,6 +33,31 @@ from .cache import CacheResult, canonical, code_identity, keep, reuse
 from .figure import FigureConfig, make_figure
 from .store import StoreTree, load_version
 from .text import make_text_tree, text_counts
+
+RUN_FACTS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "figure.i7.json": (("provenance", "created"),),
+    "figure.draw.json": (
+        ("aa_label_placement", "ae", "seconds"),
+        ("aa_label_placement", "ae", "search", "seconds"),
+    ),
+    "book.book.json": (("seconds",),),
+}
+"""Per drawn file, the fields that record when or how long a run took: wall-clock facts that
+differ between two draws of the same inputs, and the only fields that may. Everything else in
+these files, and every other file a part writes, is the same bytes run to run. Comparisons of
+two draws (tests, a round's old-vs-new proofs) leave exactly these out."""
+
+
+def without_run_facts(name: str, data: Any) -> Any:
+    """``data`` (a drawn file's parsed JSON, ``name`` its entry name) without its run facts."""
+    out = copy.deepcopy(data)
+    for path in RUN_FACTS.get(name, ()):
+        node = out
+        for key in path[:-1]:
+            node = node.get(key) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(path[-1], None)
+    return out
 
 
 class TreeStageError(RuntimeError):
