@@ -26,6 +26,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -157,7 +158,10 @@ def _annotations(cell: str) -> list[str]:
     return [a.strip() for a in cell.split(ANNOTATION_SEP.strip()) if a.strip()]
 
 
-def _passage(text: str, passages: PassageParser, warnings: list[str]) -> tuple[str, str | None]:
+def parse_passage(
+    text: str, passages: PassageParser, warnings: list[str]
+) -> tuple[str, str | None]:
+    """An ae passage as af writes it, and the harvest date ae wrote after it (ISO), if any."""
     m = DATED_PASSAGE.fullmatch(text)
     raw, date = (m[1], m[2]) if m else (text, None)
     parsed = passages.parse(re.sub(r"(?<=[A-Za-z])\?", "X", raw))  # ae writes an unknown count "?"
@@ -165,40 +169,97 @@ def _passage(text: str, passages: PassageParser, warnings: list[str]) -> tuple[s
     return parsed.text, date
 
 
-def _name(raw: str, subtype: str, lab: str, rules: Rules, applies_to: str, year: int, w: list[str]):
+def _name(
+    raw: str, subtype: str, lab: str, rules: Rules, applies_to: str, year: int | None, w: list[str]
+):  # fmt: skip
     return aliases.parse_name(
         rules, raw, lab=lab, subtype=subtype, applies_to=applies_to, warnings=w, not_after=year
     )
 
 
+@dataclass(frozen=True)
+class AntigenFields:
+    """One ae/AD antigen's identity fields as af's own readers would write them."""
+
+    name: str
+    reassortant: str
+    annotations: tuple[str, ...]
+    passage: str  # without the harvest date
+    passage_date: str | None  # the harvest date ae wrote after the passage, ISO
+    renamed: str | None  # the strain_aliases rule that renamed it, if one did
+
+    @property
+    def identity_passage(self) -> str:
+        """The passage serology keys a preparation by (af.tables.model.Antigen.ae_passage)."""
+        return f"{self.passage} ({self.passage_date})" if self.passage_date else self.passage
+
+
+def antigen_fields(
+    name_raw: str,
+    reassortant: str,
+    annotations: str,
+    passage_raw: str,
+    *,
+    subtype: str,
+    lab: str,
+    rules: Rules,
+    passages: PassageParser,
+    year: int | None,
+    warnings: list[str],
+) -> AntigenFields:
+    """An ae/AD antigen's name, reassortant, annotations and passage, through af's own parsers.
+
+    The one normalisation of an ae antigen (design rule 6): an imported ae table
+    (:func:`read`) and a map's chart-point resolver (:mod:`af.map.chart_join`), which joins an
+    ae/AD chart's points to af's preparations, both read ae's fields through this, so a point
+    and the table row it came from are spelled alike. ``annotations`` is one cell
+    (:data:`ANNOTATION_SEP` between annotations). ``year`` (the test year) reads a two-digit
+    year in a name; without it one is reported, never guessed. An unmapped Chinese location
+    raises LookupError (:func:`af.tables.aliases.parse_name`).
+    """
+    name, renamed = _name(name_raw, subtype, lab, rules, "antigen", year, warnings)
+    passage, harvest = parse_passage(passage_raw, passages, warnings)
+    return AntigenFields(
+        name=name.name,
+        reassortant=reassortant or name.reassortant,
+        annotations=(*name.annotations, *_annotations(annotations)),
+        passage=passage,
+        passage_date=harvest,
+        renamed=renamed,
+    )
+
+
 def _antigen(row, item, subtype, lineage, lab, passages, rules, test_date, warnings) -> Antigen:  # noqa: ANN001
     name_raw, reassortant, annotations, passage_raw, date, lab_id = row
-    name, renamed = _name(name_raw, subtype, lab, rules, "antigen", test_date.year, warnings)
-    passage, harvest = _passage(passage_raw, passages, warnings)
+    fields = antigen_fields(
+        name_raw, reassortant, annotations, passage_raw,
+        subtype=subtype, lab=lab, rules=rules, passages=passages, year=test_date.year,
+        warnings=warnings,
+    )  # fmt: skip
     lab_id = re.sub(r"\s+-\s+", "-", lab_id)
     antigen = Antigen(
-        name=name.name,
+        name=fields.name,
         raw_name=name_raw,
-        passage=passage,
-        passage_class=passages.passage_class(passage),
-        passage_date=harvest,
+        passage=fields.passage,
+        passage_class=passages.passage_class(fields.passage),
+        passage_date=fields.passage_date,
         date=date or None,
         lab_ids=[lab_id] if lab_id else [],
         reference="R" in item.get("S", ""),
         lineage=lineage,
-        reassortant=reassortant or name.reassortant,
-        annotations=[*name.annotations, *_annotations(annotations)],
+        reassortant=fields.reassortant,
+        annotations=list(fields.annotations),
         source={"ace": True, "passage": passage_raw},
     )
-    if renamed:
-        antigen.source[aliases.SOURCE_KEY] = renamed
+    if fields.renamed:
+        antigen.source[aliases.SOURCE_KEY] = fields.renamed
     return antigen
 
 
 def _serum(row, subtype, lineage, lab, passages, rules, test_date, warnings) -> Serum:  # noqa: ANN001
     name_raw, reassortant, annotations, serum_id, passage_raw, species = row
     name, renamed = _name(name_raw, subtype, lab, rules, "serum", test_date.year, warnings)
-    passage, harvest = _passage(passage_raw, passages, warnings)
+    passage, harvest = parse_passage(passage_raw, passages, warnings)
     serum = Serum(
         name=name.name,
         raw_name=name_raw,

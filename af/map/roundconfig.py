@@ -226,7 +226,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
     return config, _path(data["vaccine_list"], base)
 
 
-_COLOURING_PATHS = ("acmacs_data", "nomenclature", "sequence_pin")
+_COLOURING_PATHS = ("acmacs_data", "nomenclature", "sequence_pin", "chart_names")
 
 
 def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
@@ -238,12 +238,12 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
         raise ConfigError(
             "colouring.af_data has moved to the top-level af_data: one root for acmacs-f-data"
         )
-    _known(c, {"source", *_COLOURING_PATHS}, "colouring")
+    _known(c, {"source", "chart_names_sha256", *_COLOURING_PATHS}, "colouring")
     if "source" not in c:
         raise ConfigError("colouring: source is required (stand-in or store)")
     paths = {k: _path(c[k], base) for k in _COLOURING_PATHS if k in c}
     try:
-        return ColouringConfig(c["source"], **paths)
+        return ColouringConfig(c["source"], **paths, chart_names_sha256=c.get("chart_names_sha256"))
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
 
