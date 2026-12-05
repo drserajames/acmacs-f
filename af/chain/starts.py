@@ -15,8 +15,6 @@ laptop (af.run LocalRunner) and as a SLURM array (af.run SlurmRunner) unchanged.
 from __future__ import annotations
 
 import hashlib
-import os
-import secrets
 import sys
 from pathlib import Path
 from typing import Any
@@ -24,6 +22,7 @@ from typing import Any
 import numpy as np
 
 from af.chain.backend import MapResult, optimiser_for_problem
+from af.util.atomic import atomic_path
 
 _ARRAYS = ("titre_value", "titre_type", "column_bases", "disconnected")
 _OPTIONAL = ("weights", "avidity_adjust", "unmovable")
@@ -59,13 +58,8 @@ def _savez_atomically(path: Path, data: dict[str, Any]) -> None:
     collide: a requeued array task can overlap the instance it replaces, and a shared temporary
     name made each delete the other's (af.chart.ace.write_chart, same reason). The suffix stays
     `.npz` because `np.savez` appends it otherwise."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp.npz")
-    try:
+    with atomic_path(path, suffix=".tmp.npz") as tmp:
         np.savez(tmp, **data)
-        tmp.replace(path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)  # a unique name is never reused, so clean it up here
-        raise
 
 
 def problem_digest(

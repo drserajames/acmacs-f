@@ -10,9 +10,9 @@ import pytest
 from af.chain import backend
 from af.chain.config import MapOptions, option_parameters
 from af.chain.starts import read_problem, write_problem
-from af.chain.synthetic import make_tables
 from af.chart.ace import read_chart
 
+from .synthetic import make_tables
 from .test_engine import GROUP, OPTS
 
 N_STARTS = 12

@@ -10,7 +10,7 @@ set(AF_CORE_SOURCES
   minimise.cc
   numerics.cc
   problem.cc
-  reactivity.cc
+  # reactivity.cc  DORMANT (5 Dec 2026): the reactivity fit, never switched on; see reactivity.cc
   relax.cc
   stress.cc)
 

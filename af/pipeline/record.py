@@ -38,6 +38,7 @@ from typing import Any
 
 import af
 from af.util.artefacts import Artefact, CheckedArtefact, sha256_path
+from af.util.atomic import write_json_atomic
 from af.util.running import running_af
 
 
@@ -175,9 +176,7 @@ def save_record(
         "finished": finished.isoformat(),
     }
     path = record_path(state_dir, step)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    temporary.replace(path)
+    write_json_atomic(path, record, indent=2, sort_keys=True, newline=True)
     return path
 
 

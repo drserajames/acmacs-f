@@ -47,7 +47,6 @@ from af.geo.colours import (
     dot_styles,
 )
 from af.geo.records import DotRule, Month, geo_counts, to_i7
-from af.geo.render import render_geo
 from af.seq import locations
 from af.seq.matching_rules import MatchingRules
 from af.serology import query
@@ -84,9 +83,8 @@ class SubtypeColouring:
 class OutputsReport:
     serology: StoreRef
     files: list[Path] = field(default_factory=list)
-    geo_drawn: dict[str, dict[str, int]] = field(default_factory=dict)  # subtype -> month -> dots
-    # table subtype -> its I7 geo document (af.geo.records.to_i7): what the PDFs drew, for a
-    # caller that files each month as a report figure (af.geo.figures)
+    # table subtype -> its I7 geo document (af.geo.records.to_i7), for the caller that draws
+    # each month as a report figure (af.geo.figures); nothing is drawn here
     geo_docs: dict[str, dict[str, Any]] = field(default_factory=dict)
     # subtype row -> the provenance StoreColours.for_preparations gave (store colouring only)
     colour_provenance: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -97,7 +95,6 @@ class OutputsReport:
     geo_merged_preparations: dict[str, int] = field(default_factory=dict)  # subtype -> preps
     # where each location was drawn (the sequence workstream's lookup), for the same caller
     coordinates: Callable[[str], tuple[float, float] | None] | None = None
-    geo_unplaced: dict[str, int] = field(default_factory=dict)  # location -> dots not drawn
     geo_not_counted: dict[str, Any] = field(default_factory=dict)  # undated / no location
     stat_unknown_region: dict[str, int] = field(default_factory=dict)
     lookup: dict[str, object] = field(default_factory=dict)
@@ -119,7 +116,6 @@ class OutputsReport:
 def make_geo_and_stat(
     store: Store,
     location_tables: Path,
-    coastline: Path,
     first: Month,
     last: Month,
     out_dir: Path,
@@ -134,7 +130,9 @@ def make_geo_and_stat(
     schemes: Mapping[str, str] | None = None,
     empty_subtypes: Collection[str] = (),
 ) -> OutputsReport:
-    """Write ``geo/<st>-records.json``, ``geo/<st>-YYYY-MM.pdf`` and ``stat/`` for a window.
+    """Write ``geo/<st>-records.json`` and ``stat/`` for a window, and return each subtype's geo
+    document for :mod:`af.geo.build` to draw. The pages are drawn there only, once, with the
+    slot's look and fonts (:func:`af.geo.figures.write_geo_figures`).
 
     ``empty_subtypes``: table subtypes drawn even when the window has no dots for them (blank
     maps, as ae drew an empty month), for a caller that expects a page whatever the data; any
@@ -187,12 +185,8 @@ def make_geo_and_stat(
         report.geo_docs[subtype] = doc
         records = geo_dir / f"{prefix}-records.json"
         records.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        drawn = render_geo(doc, lookup.coordinates, coastline, geo_dir, prefix)
         report.coordinates = lookup.coordinates
-        report.files += [records, *drawn.files]
-        report.geo_drawn[subtype] = drawn.drawn
-        for name, n in drawn.no_coordinates.items():
-            report.geo_unplaced[name] = report.geo_unplaced.get(name, 0) + n
+        report.files.append(records)
     report.geo_not_counted = {
         "undated": dict(geo.undated),
         "no_location": len(geo.no_location),

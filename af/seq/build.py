@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import hashlib
 import json
 import sys
 from collections import Counter
@@ -49,6 +48,7 @@ from af.seq.processed import PlacementRule
 from af.seq.pulls import find_pulls, import_pull, open_pull
 from af.store import DatasetWork, PathsConfig, Store, Work
 from af.store.ref import StoreRef
+from af.util.artefacts import sha256_path
 from af.util.config import ConfigError, load_config
 
 WORK_DATASET = "gisaid"
@@ -517,9 +517,7 @@ def _check_new_locations(
             "checked": True,
             "new_locations": len(outcomes),
             "outcomes": dict(sorted(counts.items())),
-            "places_sha256": hashlib.sha256(
-                (locations.tables / "places.tsv").read_bytes()
-            ).hexdigest(),
+            "places_sha256": sha256_path(locations.tables / "places.tsv"),
             "geonames": str(locations.geonames),
             "review": str(target / "review.tsv"),
         }

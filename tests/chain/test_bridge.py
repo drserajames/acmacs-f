@@ -12,7 +12,6 @@ import tomllib
 import numpy as np
 import pytest
 
-from af.chain.backend import StubOptimiser
 from af.chain.bridge import (
     KEY,
     TITRES,
@@ -34,13 +33,14 @@ from af.chain.config import (
     tables_from_directory,
 )
 from af.chain.engine import BRIDGE_RECORD, CHOSEN, run_chain
-from af.chain.synthetic import make_tables
 from af.chart.ace import read_chart, write_chart
 from af.chart.model import Antigen, Chart, Projection, Serum, Titres, empty_table
 from af.chart.titre import Titre
 from af.report.howmade import DECLARATION_FIELDS
 
 from .sera_markers import select_block
+from .stub_optimiser import StubOptimiser
+from .synthetic import make_tables
 
 GROUP = "h9-hi-test-lab"
 LAB = "LABX"

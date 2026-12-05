@@ -100,7 +100,7 @@ def build_geo(
             matching_rules(af_data, sequence_pin), ignore_busy=ignore_busy,
         )  # fmt: skip
         report = make_geo_and_stat(
-            store, af_data / "rules" / "locations", coastline, first, last, work,
+            store, af_data / "rules" / "locations", first, last, work,
             dot_rule=DotRule.VIRUS, store_colours=colours, schemes=schemes,
             empty_subtypes=empty_ok,
         )  # fmt: skip
@@ -112,7 +112,7 @@ def build_geo(
         raise ValueError(f"no report slot given for {missing}")
     if unused := sorted(set(slots) - drawn):
         raise ValueError(f"slots given for subtypes with no geo dots: {unused}")
-    assert report.coordinates is not None  # set whenever a document was drawn
+    assert report.coordinates is not None  # set whenever a subtype has a document
     links = report.links
     provenance = {
         "store_read": guard.to_json(),

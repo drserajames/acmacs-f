@@ -15,7 +15,6 @@ import pytest
 
 from af.chain.__main__ import main as chain_main
 from af.chain.append import SettingsChangedError
-from af.chain.backend import StubOptimiser
 from af.chain.config import (
     ChainConfig,
     ChainConfigError,
@@ -26,12 +25,13 @@ from af.chain.config import (
 )
 from af.chain.engine import CHOSEN, run_chain, stepped_tables
 from af.chain.select import RemoveRule, SelectError
-from af.chain.synthetic import make_tables
 from af.chart.ace import read_chart, write_chart
 from af.store.store import Store
 from af.store.work import Work
 
 from .sera_markers import write_markers
+from .stub_optimiser import StubOptimiser
+from .synthetic import make_tables
 from .test_tables import DATASET, make_table, publish
 
 GROUP = "h9-hi-test-lab"

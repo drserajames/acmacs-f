@@ -13,7 +13,6 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from af.chain.backend import StubOptimiser
 from af.chain.config import ChainConfig, ChainConfigError, MapOptions, SeedChart
 from af.chain.engine import CHOSEN, run_chain
 from af.chain.seed import (
@@ -29,13 +28,14 @@ from af.chain.seed import (
     seed_stress,
     seed_stress_check,
 )
-from af.chain.synthetic import make_tables
 from af.chart.ace import read_chart, write_chart
 from af.chart.merge import MergeError, MergeOptions, MergeType, merge
 from af.chart.model import Chart, Projection, Titres, empty_table
 from af.chart.titre import Titre
 
 from .sera_markers import select_block
+from .stub_optimiser import StubOptimiser
+from .synthetic import make_tables
 
 GROUP = "h9-hi-test-lab"
 OPTS = MapOptions(
