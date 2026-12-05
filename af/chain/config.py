@@ -38,7 +38,7 @@ from af.chain.adjust import ColumnBasisAdjustment
 from af.chain.append import ORDERS, Order, Rerun, SettingsRerun
 from af.chain.backend import DEFAULT_MOVE_LOWER_RULE, MOVE_LOWER_RULES
 from af.chain.seed import STRESS_TOLERANCE
-from af.chain.select import DropCell, RemoveRule, Selection, SeraPolicy
+from af.chain.select import ROUND_ONLY_PASSAGES, DropCell, RemoveRule, Selection, SeraPolicy
 from af.chain.sequence_select import SequenceRemovals
 from af.chart.merge import ColumnBasisConvention
 from af.chart.sera import read_markers
@@ -377,6 +377,12 @@ class ChainConfig:
             raise ChainConfigError(
                 f"{self.name}: select.remove_by_sequence needs [seed_chart] to be used with"
                 " first_map (the rules apply to the tables after the seed, not to the seed)"
+            )
+        round_only = [r.to_json() for r in self.remove if r.passage in ROUND_ONLY_PASSAGES]
+        if round_only:
+            raise ChainConfigError(
+                f"{self.name}: select.remove passage {sorted(ROUND_ONLY_PASSAGES)} is for"
+                f' validation round merges only; a chain uses passage = "egg": {round_only}'
             )
         if self.remove and self.first_map is not None and not self.seeded:
             raise ChainConfigError(

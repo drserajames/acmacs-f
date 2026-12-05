@@ -15,6 +15,10 @@ adds the passage). `passage = "egg"` means ANY step was in eggs, so E3/E2SIAT1 i
 `is_egg()` looks at the LAST step only and would call it cell; the two differ on egg-then-cell
 passages (Sarah chose any-step, 29 Sep 2026).
 
+`passage = "egg-last-step"` is ae's reading (af.chain.passage), for a validation round merge that
+must keep the points the older pipeline kept (Sarah, 5 Dec 2026: "use AD's egg rule for feb
+validation"). Only a round merge may name it (ROUND_ONLY_PASSAGES); a chain keeps any-step.
+
 Why applied per table, before the merge: a removed point then never reaches the merged titres,
 the column bases or the map, which is what the round's per-merge removal does. A rule that
 matches nothing in any of the chain's tables is an error (a typo would otherwise remove
@@ -23,9 +27,11 @@ nothing, silently); the matches are counted per step.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from af.chain.passage import last_step_is_egg
 from af.chain.sequence_select import SequenceRule
 from af.chart.ace import read_chart
 from af.chart.model import Antigen, Chart, Serum, Titres
@@ -34,7 +40,22 @@ from af.chart.titre import MISSING_TITRE
 from af.map.vaccines import passage_class
 
 WHAT = ("antigens", "sera")
-PASSAGE_CLASSES = ("egg", "cell")
+
+
+def _any_step(cls: str) -> Callable[[str], bool]:
+    # the passage history alone: a reassortant grown in eggs is egg here, as in ae
+    return lambda passage: passage_class(passage, "") == cls
+
+
+# A rule's `passage` names one of these tests of a point's passage string.
+PASSAGE_TESTS: dict[str, Callable[[str], bool]] = {
+    "egg": _any_step("egg"),
+    "cell": _any_step("cell"),
+    "egg-last-step": last_step_is_egg,
+}
+PASSAGE_CLASSES = tuple(PASSAGE_TESTS)
+# Classes for validation round merges only, never a chain (af.chain.config refuses them there)
+ROUND_ONLY_PASSAGES = frozenset({"egg-last-step"})
 
 
 class SelectError(ValueError):
@@ -45,7 +66,7 @@ class SelectError(ValueError):
 class RemoveRule:
     what: str  # "antigens" or "sera"
     reason: str
-    passage: str | None = None  # "egg" (any step in eggs) or "cell"
+    passage: str | None = None  # a PASSAGE_TESTS key: "egg" (any step in eggs), "cell", ...
     name: str | None = None  # substring of the name
     designation: str | None = None  # substring of the designation
 
@@ -65,8 +86,7 @@ class RemoveRule:
 
     def matches(self, point: Antigen | Serum) -> bool:
         if self.passage is not None:
-            # the passage history alone: a reassortant grown in eggs is egg here, as in ae
-            return passage_class(point.passage, "") == self.passage
+            return PASSAGE_TESTS[self.passage](point.passage)
         if self.name is not None:
             return self.name in point.name
         assert self.designation is not None
