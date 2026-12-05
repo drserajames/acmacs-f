@@ -88,8 +88,9 @@ def test_an_unknown_backend_is_an_error_not_a_fallback() -> None:
 
 
 def test_backend_from_config_passes_options_through() -> None:
-    backend = asr.backend_from_config({"backend": "raxml", "model": "GTR+G"})
-    assert backend.name == "raxml" and backend.model == "GTR+G"  # type: ignore[attr-defined]
+    # raxml (the backend this used to name) is DORMANT since 5 Dec 2026; treetime takes gtr.
+    backend = asr.backend_from_config({"backend": "treetime", "gtr": "JC69"})
+    assert backend.name == "treetime" and backend.gtr == "JC69"  # type: ignore[attr-defined]
 
 
 def test_no_backend_optimises_branch_lengths() -> None:
@@ -98,11 +99,12 @@ def test_no_backend_optimises_branch_lengths() -> None:
         assert asr.get_backend(name).optimises_branch_lengths is False
 
 
-def test_a_gap_blind_backend_is_refused_where_deletions_define_clades() -> None:
-    """B/Vic has 6 deletion-defined mutations; raxml-ng and IQ-TREE reconstruct no gaps at all."""
-    for name in ("raxml", "iqtree"):
-        with pytest.raises(asr.GapCapabilityError, match="cannot reconstruct deletions"):
-            asr.check_gap_capability(asr.get_backend(name), [163, 164])
+# DORMANT (5 Dec 2026): needs a gap-blind backend (raxml/iqtree), commented out of af.tree.asr.
+# def test_a_gap_blind_backend_is_refused_where_deletions_define_clades() -> None:
+#     """B/Vic has 6 deletion-defined mutations; raxml-ng and IQ-TREE reconstruct no gaps at all."""
+#     for name in ("raxml", "iqtree"):
+#         with pytest.raises(asr.GapCapabilityError, match="cannot reconstruct deletions"):
+#             asr.check_gap_capability(asr.get_backend(name), [163, 164])
 
 
 def test_gap_capable_backends_pass_the_same_check() -> None:
@@ -110,9 +112,10 @@ def test_gap_capable_backends_pass_the_same_check() -> None:
         asr.check_gap_capability(asr.get_backend(name), [163, 164])
 
 
-def test_the_check_passes_when_no_clade_is_defined_by_a_deletion() -> None:
-    """H3's defining mutations are all ordinary residues, so any backend is allowed."""
-    asr.check_gap_capability(asr.get_backend("iqtree"), [])
+# DORMANT (5 Dec 2026): needs a gap-blind backend (raxml/iqtree), commented out of af.tree.asr.
+# def test_the_check_passes_when_no_clade_is_defined_by_a_deletion() -> None:
+#     """H3's defining mutations are all ordinary residues, so any backend is allowed."""
+#     asr.check_gap_capability(asr.get_backend("iqtree"), [])
 
 
 # ---- clade matching ----------------------------------------------------------------
