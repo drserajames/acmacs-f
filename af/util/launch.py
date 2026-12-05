@@ -41,10 +41,12 @@ def launch_record(
     run_config: Path,
     *,
     site: Path | None = None,
+    spec: Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The record for a publish made by ``launcher`` (an af entry point, e.g. ``af.chain``)
-    from ``run_config``. ``site`` is the site file an af.ops launch used, if any."""
+    from ``run_config``. ``site`` is the site file an af.ops launch used, if any; ``spec`` the
+    af.ops job spec, kept whole like the run config (it names the pins and gates of the run)."""
     env = os.environ if environ is None else environ
     record: dict[str, Any] = {
         "launcher": launcher,
@@ -53,6 +55,8 @@ def launch_record(
         "run_config": file_record(run_config, text=True),
         "slurm": {key: env[key] for key in _SLURM if key in env} or None,
     }
+    if spec is not None:
+        record["spec"] = file_record(spec, text=True)
     if site is not None:
         record["site"] = file_record(site, text=False)
     return record
