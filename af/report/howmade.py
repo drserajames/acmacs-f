@@ -1067,8 +1067,10 @@ def _clade_tables(source: Mapping[str, Any]) -> str:
     label = source.get("clade_tables")
     if not label:
         return "no commit recorded (drawn before figures recorded it)"
-    repository, _, commit = str(label).partition("@")
-    return f"{repository} `{commit[:12]}`"
+    repository, _, rest = str(label).partition("@")
+    commit, _, edits = rest.partition("+uncommitted.")
+    text = f"{repository} `{commit[:12]}`"
+    return f"{text} with uncommitted edits `{edits}` (Q438 b)" if edits else text
 
 
 def _geo_colours(

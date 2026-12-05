@@ -52,7 +52,8 @@ def test_a_snapshot_holds_the_commit_it_names_not_the_working_tree(tmp_path: Pat
     assert (tables.directory / S.SEMANTIC_CLADES).read_bytes() == FIRST
     assert tables.label == f"acmacs-data@{first}"
     record = json.loads((tables.directory / S.SOURCE).read_text())
-    assert record["commit"] == first and set(record["files"]) == {S.SEMANTIC_CLADES, S.CLADES_JSON}
+    assert record["commit"] == first and set(record["files"]) == set(S.REQUIRED)
+    assert "uncommitted" not in record  # a commit's snapshot: git show only
     assert S.check(tables.directory, repo) == []
     item = tables.input(S.CLADES_JSON)
     assert item.version == tables.label and item.path == tables.directory / S.CLADES_JSON
@@ -87,7 +88,7 @@ def test_a_directory_without_a_record_is_not_a_snapshot(tmp_path: Path) -> None:
 def test_a_snapshot_that_differs_from_its_commit_fails_the_check(tmp_path: Path) -> None:
     repo, first, second = acmacs_data(tmp_path)
     # a snapshot written by hand under the first commit's name, holding the second's bytes
-    contents = {S.SEMANTIC_CLADES: SECOND, S.CLADES_JSON: CLADES}
+    contents = {S.SEMANTIC_CLADES: SECOND, S.CLADES_JSON: CLADES, S.VACCINES: VACCINES}
     bad = S.write(tmp_path / "clade-tables" / first[:12], contents, first, "2026-01-02")
     assert S.check(bad.directory, repo) == [
         f"{S.SEMANTIC_CLADES}: differs from acmacs-data {first}:{S.SEMANTIC_CLADES}"
@@ -98,7 +99,7 @@ def test_a_snapshot_that_differs_from_its_commit_fails_the_check(tmp_path: Path)
 def test_another_snapshot_in_the_same_directory_is_refused(tmp_path: Path) -> None:
     repo, first, second = acmacs_data(tmp_path)
     S.make(repo, first, tmp_path / "clade-tables")
-    contents = {S.SEMANTIC_CLADES: SECOND, S.CLADES_JSON: CLADES}
+    contents = {S.SEMANTIC_CLADES: SECOND, S.CLADES_JSON: CLADES, S.VACCINES: VACCINES}
     with pytest.raises(S.CladeTablesError, match="already holds a different snapshot"):
         S.write(tmp_path / "clade-tables" / first[:12], contents, second, "2026-01-02")
 
@@ -117,21 +118,41 @@ def test_the_live_round_reads_head_and_records_it(tmp_path: Path) -> None:
     assert source.resolve() == tables  # one read per run: every figure names one commit
 
 
-def test_the_live_round_refuses_uncommitted_clade_tables(tmp_path: Path) -> None:
-    repo, _, _ = acmacs_data(tmp_path)
-    (repo / S.CLADES_JSON).write_bytes(b"{}\n")
-    with pytest.raises(S.CladeTablesError, match="uncommitted changes"):
-        S.live(repo, tmp_path / "round-tables")
-    assert not (tmp_path / "round-tables").exists()
-
-
-def test_the_vaccine_list_is_carried_only_when_asked(tmp_path: Path) -> None:
+def test_the_live_round_records_uncommitted_edits(tmp_path: Path) -> None:
+    """Sarah, Q438 b: build with the edits, and say so: HEAD, the edited files, their hash."""
     repo, _, second = acmacs_data(tmp_path)
-    without = S.live(repo, tmp_path / "without")
-    assert S.VACCINES not in without.files
-    with_list = S.live(repo, tmp_path / "with", vaccines=True)
-    assert with_list.path(S.VACCINES).read_bytes() == VACCINES
-    assert S.check(with_list.directory, repo) == []
+    edited = b'{"A(H3N2)": [{"N": "edited"}]}\n'
+    (repo / S.CLADES_JSON).write_bytes(edited)
+    tables = S.live(repo, tmp_path / "round-tables")
+    assert tables.commit == second and tables.uncommitted == (S.CLADES_JSON,)
+    assert tables.path(S.CLADES_JSON).read_bytes() == edited
+    assert tables.path(S.SEMANTIC_CLADES).read_bytes() == SECOND  # unedited: the commit's
+    assert tables.label == f"acmacs-data@{second}+uncommitted.{tables.edits[:12]}"
+    assert tables.directory.name == f"{second[:12]}+{tables.edits[:12]}"
+    assert S.check(tables.directory, repo) == []
+    assert S.load(tables.directory) == tables
+    # other edits: another snapshot beside it, with another label; the clean one is separate
+    (repo / S.CLADES_JSON).write_bytes(b"{}\n")
+    other = S.live(repo, tmp_path / "round-tables")
+    assert other.directory != tables.directory and other.label != tables.label
+    (repo / S.CLADES_JSON).write_bytes(CLADES)
+    assert S.live(repo, tmp_path / "round-tables").label == f"acmacs-data@{second}"
+
+
+def test_a_file_deleted_from_the_working_tree_is_refused(tmp_path: Path) -> None:
+    repo, _, _ = acmacs_data(tmp_path)
+    (repo / S.VACCINES).unlink()
+    with pytest.raises(S.CladeTablesError, match="missing from the working tree"):
+        S.live(repo, tmp_path / "round-tables")
+
+
+def test_every_snapshot_carries_the_vaccine_list(tmp_path: Path) -> None:
+    """Sarah, Q439."""
+    repo, first, _ = acmacs_data(tmp_path)
+    tables = S.make(repo, first, tmp_path / "clade-tables")
+    assert tables.path(S.VACCINES).read_bytes() == VACCINES
+    with pytest.raises(S.CladeTablesError, match="a snapshot holds"):
+        S.write(tmp_path / "x", {S.SEMANTIC_CLADES: FIRST, S.CLADES_JSON: CLADES}, first, "d")
 
 
 @pytest.mark.parametrize(
@@ -140,7 +161,8 @@ def test_the_vaccine_list_is_carried_only_when_asked(tmp_path: Path) -> None:
         ({}, "exactly one of snapshot or live"),
         ({"snapshot": "a", "live": "b"}, "exactly one of snapshot or live"),
         ({"live": "b"}, "live needs into"),
-        ({"snapshot": "a", "into": "c"}, "go with live only"),
+        ({"snapshot": "a", "into": "c"}, "goes with live only"),
+        ({"live": "b", "into": "c", "vaccines": True}, "unknown keys vaccines"),
         ({"snapshot": "a", "colour": "red"}, "unknown keys colour"),
         ("a/path", "is a table"),
     ],

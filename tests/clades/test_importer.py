@@ -206,6 +206,7 @@ def acmacs_data(tmp_path: Path, module: str = MODULE) -> CladeTables:
     contents = {
         "semantic_clades.py": module.encode(),
         "clades.json": b'{"A(H3N2)": [{"N": "P.9", "aa": "20V"}]}',
+        "semantic_vaccines.py": b"# synthetic vaccine list\n",
     }
     return write(tmp_path / "clade-tables" / commit[:12], contents, commit, "2026-01-02T03:04:05Z")
 

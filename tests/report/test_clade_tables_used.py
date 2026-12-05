@@ -61,6 +61,10 @@ def test_older_figures_are_counted_not_refused() -> None:
 def test_the_method_text_names_the_commit_or_says_there_is_none() -> None:
     assert _clade_tables({"clade_tables": ONE}) == "acmacs-data `111111111111`"
     assert _clade_tables({}).startswith("no commit recorded")
+    edited = {"clade_tables": ONE + "+uncommitted.abcdef012345"}
+    assert _clade_tables(edited) == (
+        "acmacs-data `111111111111` with uncommitted edits `abcdef012345` (Q438 b)"
+    )
 
 
 def test_a_figure_that_read_no_clade_tables_is_neither_counted_nor_refused() -> None:

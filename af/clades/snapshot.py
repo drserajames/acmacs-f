@@ -14,10 +14,13 @@ files do not match its ``SOURCE.json``, and :func:`check` re-derives it from acm
 
 * A past round names a snapshot directory (``acmacs-f-data/clade-tables/<commit12>``).
 * The live round names acmacs-data and a directory of its own: :func:`live` snapshots HEAD's
-  commit there, and refuses while either file has uncommitted changes, since "today's" must be
-  a commit for the round to say which one it read.
+  commit there. Uncommitted edits to the files are taken as they are and recorded as such
+  (Sarah, Q438 b: "sometimes I want to play with colors without committing"): the snapshot
+  names HEAD, lists the edited files and is labelled with a hash of their content.
 
-Every figure coloured from a snapshot records ``acmacs-data@<commit>`` (:attr:`CladeTables.label`).
+The snapshot holds the vaccine list too (Q439). Every figure coloured from a snapshot records
+:attr:`CladeTables.label`: ``acmacs-data@<commit>``, or ``acmacs-data@<commit>+uncommitted.<hash>``.
+Live rounds will read acmacs-f-data, not acmacs-data, after the switch-over (Sarah, Q438).
 """
 
 from __future__ import annotations
@@ -41,12 +44,11 @@ SOURCE = "SOURCE.json"
 SEMANTIC_CLADES = "semantic_clades.py"
 CLADES_JSON = "clades.json"
 VACCINES = "semantic_vaccines.py"
-REQUIRED = (SEMANTIC_CLADES, CLADES_JSON)
-"""The files every snapshot holds."""
-OPTIONAL = (VACCINES,)
-"""Files a snapshot may also hold, when made with ``vaccines=True`` (Q439 pending)."""
+REQUIRED = (SEMANTIC_CLADES, CLADES_JSON, VACCINES)
+"""The files every snapshot holds (the vaccine list: Sarah, Q439)."""
 NAME_LENGTH = 12
-"""A snapshot directory is named by the first 12 hex digits of its commit."""
+"""A snapshot directory is named by the first 12 hex digits of its commit (and, with
+uncommitted edits, ``+`` and the first 12 of their hash)."""
 
 
 class CladeTablesError(ValueError):
@@ -60,11 +62,26 @@ class CladeTables:
     directory: Path
     commit: str
     files: Mapping[str, str]
+    uncommitted: tuple[str, ...] = ()
+    """Files taken from the working tree, edited on top of ``commit`` (Q438 b)."""
+
+    @property
+    def edits(self) -> str:
+        """A hash of the uncommitted files' content ('' when there are none)."""
+        return _edits_hash({n: self.files[n] for n in self.uncommitted})
 
     @property
     def label(self) -> str:
-        """What a figure records: ``acmacs-data@<40-hex commit>``."""
-        return f"{REPOSITORY}@{self.commit}"
+        """What a figure records: ``acmacs-data@<40-hex commit>``, plus
+        ``+uncommitted.<hash>`` when files were edited on top of it."""
+        suffix = f"+uncommitted.{self.edits[:NAME_LENGTH]}" if self.uncommitted else ""
+        return f"{REPOSITORY}@{self.commit}{suffix}"
+
+    @property
+    def name(self) -> str:
+        """The directory name the snapshot is made under."""
+        base = self.commit[:NAME_LENGTH]
+        return f"{base}+{self.edits[:NAME_LENGTH]}" if self.uncommitted else base
 
     def path(self, name: str) -> Path:
         if name not in self.files:
@@ -111,44 +128,59 @@ def load(directory: Path) -> CladeTables:
     files = record.get("files")
     if not isinstance(files, dict) or not set(REQUIRED) <= set(files):
         raise CladeTablesError(f"{source}: files must name {', '.join(REQUIRED)}")
-    unknown = sorted(set(files) - set(REQUIRED) - set(OPTIONAL))
+    unknown = sorted(set(files) - set(REQUIRED))
     if unknown:
         raise CladeTablesError(f"{source}: unknown files {', '.join(unknown)}")
+    uncommitted = record.get("uncommitted", [])
+    if not isinstance(uncommitted, list) or not set(uncommitted) <= set(files):
+        raise CladeTablesError(f"{source}: uncommitted must list some of its files")
     missing = [n for n in files if not (directory / n).is_file()]
     if missing:
         raise CladeTablesError(f"{directory}: {', '.join(missing)} missing")
-    tables = CladeTables(directory, commit, dict(files))
+    tables = CladeTables(directory, commit, dict(files), tuple(sorted(uncommitted)))
     tables.verify()
     return tables
 
 
 def write(
-    directory: Path, contents: Mapping[str, bytes], commit: str, commit_date: str
+    directory: Path,
+    contents: Mapping[str, bytes],
+    commit: str,
+    commit_date: str,
+    *,
+    uncommitted: Sequence[str] = (),
 ) -> CladeTables:
     """Write the files and their ``SOURCE.json`` into a new ``directory``; return it loaded.
 
     Written beside the target and renamed into place, so a half-made snapshot is never seen.
     An existing directory with the same files is kept; one with different files is refused.
     The record carries no time and no af version, so the same commit always gives the same
-    bytes, and making it twice is a no-op.
+    bytes, and making it twice is a no-op. ``uncommitted`` names the files taken from the
+    working tree rather than the commit (the live round only, Q438 b).
     """
-    if not set(REQUIRED) <= set(contents) or not set(contents) <= set(REQUIRED + OPTIONAL):
+    if set(contents) != set(REQUIRED):
         given = ", ".join(sorted(contents))
-        raise CladeTablesError(
-            f"a snapshot holds {', '.join(REQUIRED)} (and optionally {', '.join(OPTIONAL)}), "
-            f"given: {given}"
-        )
-    record = {
+        raise CladeTablesError(f"a snapshot holds {', '.join(REQUIRED)}, given: {given}")
+    if not set(uncommitted) <= set(contents):
+        raise CladeTablesError(f"uncommitted names files the snapshot lacks: {uncommitted}")
+    record: dict[str, Any] = {
         "repository": REPOSITORY,
         "commit": commit,
         "commit_date": commit_date,
         "files": {name: _sha256(data) for name, data in sorted(contents.items())},
         "made_by": "af.clades.snapshot, from git show <commit>:<file>; never edited",
     }
+    if uncommitted:
+        record["uncommitted"] = sorted(uncommitted)
+        record["made_by"] = (
+            "af.clades.snapshot: the files named in uncommitted from the working tree (edited "
+            "on top of commit, Q438 b), the rest from git show <commit>:<file>; never edited"
+        )
     directory = Path(directory)
     if directory.exists():
         existing = load(directory)
-        if existing.commit != commit or dict(existing.files) != record["files"]:
+        same = (existing.commit, dict(existing.files), existing.uncommitted)
+        if same != (commit, record["files"], tuple(sorted(uncommitted))):
             raise CladeTablesError(f"{directory} already holds a different snapshot")
         return existing
     directory.parent.mkdir(parents=True, exist_ok=True)
@@ -166,29 +198,43 @@ def write(
     return load(directory)
 
 
-def make(acmacs_data: Path, commit: str, into: Path, *, vaccines: bool = False) -> CladeTables:
+def make(acmacs_data: Path, commit: str, into: Path) -> CladeTables:
     """Snapshot ``commit`` of ``acmacs_data`` as ``into/<commit12>``, from git, not the tree."""
-    full = _git(acmacs_data, "rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
-    date = _git(acmacs_data, "show", "-s", "--format=%cI", full).decode().strip()
-    names = REQUIRED + (OPTIONAL if vaccines else ())
-    contents = {name: _git(acmacs_data, "show", f"{full}:{name}") for name in names}
+    full, date = _commit(acmacs_data, commit)
+    contents = {name: _git(acmacs_data, "show", f"{full}:{name}") for name in REQUIRED}
     return write(Path(into) / full[:NAME_LENGTH], contents, full, date)
 
 
-def live(acmacs_data: Path, into: Path, *, vaccines: bool = False) -> CladeTables:
-    """Snapshot acmacs-data's HEAD commit for the live round; refused while a file is uncommitted.
+def live(acmacs_data: Path, into: Path) -> CladeTables:
+    """Snapshot acmacs-data's HEAD for the live round, with any uncommitted edits (Q438 b).
 
-    The live round reads today's tables, and must be able to say which commit it read: an
-    uncommitted edit belongs to no commit, so it is refused rather than recorded under one.
+    A file whose working-tree bytes differ from HEAD's is taken from the working tree and listed
+    as uncommitted; the snapshot is then ``into/<commit12>+<edits12>`` and its label says so,
+    so figures drawn from two different sets of edits name two different sources and the
+    report refuses to mix them. A file deleted from the working tree is refused.
     """
-    names = REQUIRED + (OPTIONAL if vaccines else ())
-    dirty = _git(acmacs_data, "status", "--porcelain", "--", *names).decode().strip()
-    if dirty:
-        raise CladeTablesError(
-            f"{acmacs_data} has uncommitted changes to the clade tables:\n{dirty}\n"
-            "commit them first: the live round records the commit it read (Q435)"
-        )
-    return make(acmacs_data, "HEAD", into, vaccines=vaccines)
+    full, date = _commit(acmacs_data, "HEAD")
+    contents: dict[str, bytes] = {}
+    uncommitted: list[str] = []
+    for name in REQUIRED:
+        committed = _git(acmacs_data, "show", f"{full}:{name}")
+        path = Path(acmacs_data) / name
+        if not path.is_file():
+            raise CladeTablesError(f"{path} is missing from the working tree")
+        working = path.read_bytes()
+        contents[name] = working
+        if working != committed:
+            uncommitted.append(name)
+    if not uncommitted:
+        return write(Path(into) / full[:NAME_LENGTH], contents, full, date)
+    shas = {n: _sha256(contents[n]) for n in uncommitted}
+    name = f"{full[:NAME_LENGTH]}+{_edits_hash(shas)[:NAME_LENGTH]}"
+    print(
+        f"note: clade tables taken with uncommitted edits to {', '.join(uncommitted)} on top of "
+        f"{REPOSITORY} {full[:NAME_LENGTH]} (recorded as such, Q438 b)",
+        file=sys.stderr,
+    )
+    return write(Path(into) / name, contents, full, date, uncommitted=uncommitted)
 
 
 def check(directory: Path, acmacs_data: Path) -> list[str]:
@@ -197,10 +243,13 @@ def check(directory: Path, acmacs_data: Path) -> list[str]:
     problems = []
     for name, sha in sorted(tables.files.items()):
         data = _git(acmacs_data, "show", f"{tables.commit}:{name}")
-        if _sha256(data) != sha:
+        if name in tables.uncommitted:
+            if _sha256(data) == sha:
+                problems.append(f"{name}: listed as uncommitted but equal to {tables.commit}")
+        elif _sha256(data) != sha:
             problems.append(f"{name}: differs from {REPOSITORY} {tables.commit}:{name}")
-    if Path(directory).name != tables.commit[:NAME_LENGTH]:
-        problems.append(f"directory name {Path(directory).name} is not the commit's first 12")
+    if Path(directory).name != tables.name:
+        problems.append(f"directory name {Path(directory).name} is not {tables.name}")
     return problems
 
 
@@ -210,21 +259,19 @@ class CladeTablesSource:
 
     ``snapshot`` (a past round): a snapshot directory. ``live`` (the live round): the
     acmacs-data checkout, with ``into`` the round's own directory for the snapshot of HEAD.
-    ``vaccines`` asks the live snapshot to carry ``semantic_vaccines.py`` too.
     """
 
     snapshot: Path | None = None
     live: Path | None = None
     into: Path | None = None
-    vaccines: bool = False
 
     def __post_init__(self) -> None:
         if (self.snapshot is None) == (self.live is None):
             raise CladeTablesError("clade_tables: give exactly one of snapshot or live")
         if self.live is not None and self.into is None:
             raise CladeTablesError("clade_tables: live needs into (the round's snapshot directory)")
-        if self.snapshot is not None and (self.into is not None or self.vaccines):
-            raise CladeTablesError("clade_tables: into and vaccines go with live only")
+        if self.snapshot is not None and self.into is not None:
+            raise CladeTablesError("clade_tables: into goes with live only")
 
     def resolve(self) -> CladeTables:
         """The snapshot to read. The live form snapshots HEAD once per process, so every figure
@@ -232,14 +279,14 @@ class CladeTablesSource:
         if self.snapshot is not None:
             return load(self.snapshot)
         assert self.live is not None and self.into is not None
-        key = (self.live.resolve(), self.into.resolve(), self.vaccines)
+        key = (self.live.resolve(), self.into.resolve())
         if key not in _LIVE:
-            _LIVE[key] = live(self.live, self.into, vaccines=self.vaccines)
+            _LIVE[key] = live(self.live, self.into)
         _LIVE[key].verify()
         return _LIVE[key]
 
 
-_LIVE: dict[tuple[Path, Path, bool], CladeTables] = {}
+_LIVE: dict[tuple[Path, Path], CladeTables] = {}
 
 
 def source_from_toml(value: Any, base: Path, where: str) -> CladeTablesSource:
@@ -248,7 +295,7 @@ def source_from_toml(value: Any, base: Path, where: str) -> CladeTablesSource:
     if not isinstance(value, dict):
         raise CladeTablesError(f"{where}: clade_tables is a table ({{snapshot = ...}} or "
                                "{live = ..., into = ...})")  # fmt: skip
-    unknown = sorted(set(value) - {"snapshot", "live", "into", "vaccines"})
+    unknown = sorted(set(value) - {"snapshot", "live", "into"})
     if unknown:
         raise CladeTablesError(f"{where}: clade_tables has unknown keys {', '.join(unknown)}")
     paths = {
@@ -256,10 +303,7 @@ def source_from_toml(value: Any, base: Path, where: str) -> CladeTablesSource:
         for k in ("snapshot", "live", "into")
         if k in value
     }
-    vaccines = value.get("vaccines", False)
-    if not isinstance(vaccines, bool):
-        raise CladeTablesError(f"{where}: clade_tables.vaccines is true or false")
-    return CladeTablesSource(**paths, vaccines=vaccines)
+    return CladeTablesSource(**paths)
 
 
 REPLACED = (
@@ -268,6 +312,19 @@ REPLACED = (
     'into = "<round>/inputs/clade-tables"} for the live round'
 )
 """The message for a config that still names acmacs-data by path."""
+
+
+def _edits_hash(shas: Mapping[str, str]) -> str:
+    """A hash of the uncommitted files' names and content hashes ('' when there are none)."""
+    if not shas:
+        return ""
+    return _sha256(json.dumps(dict(sorted(shas.items()))).encode())
+
+
+def _commit(repository: Path, commit: str) -> tuple[str, str]:
+    """The full commit and its committer date."""
+    full = _git(repository, "rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
+    return full, _git(repository, "show", "-s", "--format=%cI", full).decode().strip()
 
 
 def _sha256(data: bytes) -> str:
@@ -292,14 +349,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     m.add_argument("--acmacs-data", type=Path, required=True)
     m.add_argument("--commit", required=True)
     m.add_argument("--into", type=Path, required=True, help="the parent: clade-tables/")
-    m.add_argument("--vaccines", action="store_true", help=f"carry {VACCINES} too")
     c = sub.add_parser("check", help="re-derive a snapshot from acmacs-data and compare")
     c.add_argument("snapshot", type=Path)
     c.add_argument("--acmacs-data", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "make":
-            tables = make(args.acmacs_data, args.commit, args.into, vaccines=args.vaccines)
+            tables = make(args.acmacs_data, args.commit, args.into)
             print(f"{tables.directory}\t{tables.label}")
             return 0
         problems = check(args.snapshot, args.acmacs_data)
