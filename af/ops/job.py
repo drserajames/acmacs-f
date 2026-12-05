@@ -24,7 +24,6 @@ Order, each step stopping the job on failure:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import logging
 import subprocess
 import sys
@@ -35,6 +34,7 @@ from typing import Any
 from af.store import Store
 from af.store.work import Work
 from af.tree import gates
+from af.util.artefacts import sha256_path
 from af.util.config import load_config
 from af.util.launch import launch_record
 
@@ -83,14 +83,6 @@ def load_spec(path: Path) -> TreeJobSpec:
     return load_config(Path(path), TreeJobSpec)
 
 
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _trunk(directory: Path, pairs: list[TrunkPair], failed: list[str]) -> None:
     for pair in pairs:
         report = gates.trunk_check(
@@ -123,7 +115,7 @@ def check(spec: TreeJobSpec) -> None:
             failed.append(f"the config's previous is {inputs.previous}, not {expected}")
         _trunk(store.version_dir(current), spec.trunk_previous, failed)
     for pin in spec.pins:
-        actual = sha256(pin.path) if pin.path.is_file() else "missing"
+        actual = sha256_path(pin.path) if pin.path.is_file() else "missing"
         if actual != pin.sha256:
             failed.append(f"{pin.path}: sha256 {actual}, pinned {pin.sha256}")
     clades = clade_source(inputs, config.paths.nomenclature)

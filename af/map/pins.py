@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from af.util.artefacts import sha256_path
+
 
 class PinError(ValueError):
     """A pin table or a pinned chart does not check."""
@@ -67,7 +69,7 @@ def read_table(cfg: PinsConfig) -> dict[str, dict[str, str]]:
     """The pin table's rows by folder, after checking the table's own sha256."""
     if not cfg.path.is_file():
         raise PinError(f"pin table {cfg.path} is missing")
-    found = hashlib.sha256(cfg.path.read_bytes()).hexdigest()
+    found = sha256_path(cfg.path)
     if found != cfg.sha256:
         raise PinError(f"pin table {cfg.path}: sha256 {found}, the config names {cfg.sha256}")
     lines = [line for line in cfg.path.read_text().splitlines() if not line.startswith("#")]
