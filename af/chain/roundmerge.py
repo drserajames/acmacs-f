@@ -760,6 +760,7 @@ def main(argv: list[str]) -> int:
     from af.pipeline.config import make_runner
     from af.run.runtime import release_info, require_python
     from af.store.work import Work
+    from af.util.launch import launch_record
 
     parser = argparse.ArgumentParser(
         prog="python -m af.chain.roundmerge", description=__doc__.split("\n")[0]
@@ -800,7 +801,15 @@ def main(argv: list[str]) -> int:
     )
     log.info("review page: %s", build_review(work.root))
     if run.publish:
-        log.info("published %s", publish_chain(run.paths.store, dataset, work.root))
+        log.info(
+            "published %s",
+            publish_chain(
+                run.paths.store,
+                dataset,
+                work.root,
+                launch=launch_record("af.chain.roundmerge", args.run),
+            ),
+        )
     return 0
 
 

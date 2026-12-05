@@ -86,6 +86,7 @@ from af.tree.prebuild import ExclusionPlan, ExclusionRule
 from af.tree.prebuild import plan as prebuild_plan
 from af.util.artefacts import Artefact
 from af.util.config import load_config
+from af.util.launch import launch_record
 
 if TYPE_CHECKING:
     from af.clades.nomenclature import CladeSet
@@ -93,6 +94,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 JOB_MODULE = "af.tree.stages"
+LAUNCHER = JOB_MODULE  # named in each published version's PROVENANCE launch record
 """What a stage job runs with ``python -m``. Not ``__name__``: a driver started as
 ``python -m af.tree.stages`` is ``__main__``, and a job told ``-m __main__`` fails at once."""
 
@@ -418,20 +420,23 @@ def tree_steps(
     clones: Path | None = None,
     *,
     jobs_from: Path | None = None,
+    run_config: Path | None = None,
 ) -> list[Step]:
     """The steps for one subtype, in order, named ``<subtype>.<stage>``. Inputs named by role.
 
     ``jobs_from``: the config file. When given, build, asr and populate run as jobs through the
     pipeline's runner (:func:`_as_job`); when None, every step does its work in this process,
-    which is what the job itself does.
+    which is what the job itself does. ``run_config``: the config file, recorded in the
+    published version's PROVENANCE (af.util.launch); ``jobs_from`` implies it.
     """
+    run_config = run_config or jobs_from
     sub = settings.for_subtype(subtype)
     clades = clade_source(inputs, clones)
     steps = [
         _build_step(subtype, settings, sub, inputs, layout),
         _asr_step(sub, settings.resources_for(subtype, ASR).threads, layout),
         _populate_step(subtype, sub, inputs, clades, layout),
-        _publish_step(subtype, inputs, clades, layout, store_root),
+        _publish_step(subtype, inputs, clades, layout, store_root, run_config),
     ]
     if clades is not None:
         if inputs.clade_agreement is None:  # SubtypeInputs already refuses this; not an assert,
@@ -838,6 +843,7 @@ def _publish_step(
     clades: CladeSource | None,
     layout: Layout,
     store_root: Path,
+    run_config: Path | None,
 ) -> Step:
     def action(_: StepContext) -> None:
         started = datetime.datetime.now(datetime.UTC)
@@ -873,6 +879,7 @@ def _publish_step(
                 parameters={"subtype": subtype, "purpose": inputs.purpose},
                 started=started,
                 finished=datetime.datetime.now(datetime.UTC),
+                launch=None if run_config is None else launch_record(LAUNCHER, run_config),
             )
             ref = builder.publish(provenance, summary=summary)
         layout.published.parent.mkdir(parents=True, exist_ok=True)
@@ -1014,7 +1021,13 @@ def run_job(config_path: Path, subtype: str, stage: str) -> None:
     inputs = _inputs(config, subtype)
     layout = layout_for(config.paths, subtype, inputs.purpose)
     steps = tree_steps(
-        subtype, config.trees, inputs, layout, config.paths.store, config.paths.nomenclature
+        subtype,
+        config.trees,
+        inputs,
+        layout,
+        config.paths.store,
+        config.paths.nomenclature,
+        run_config=config_path,
     )
     wanted = step_name(subtype, stage)
     step = next((step for step in steps if step.name == wanted), None)

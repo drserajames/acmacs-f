@@ -1,10 +1,11 @@
-"""``python -m af.store busy <store> [--clear NAME]``: list or clear batch markers."""
+"""``python -m af.store busy <store> [--clear NAME]``: list or clear batch markers.
+``python -m af.store merge DEST SRC... --kind K``: merge stores (af.store.merge)."""
 
 import sys
 
-from af.store import busy
+from af.store import busy, merge
 
-COMMANDS = {"busy": busy.main}
+COMMANDS = {"busy": busy.main, "merge": merge.main}
 
 
 def main(argv: list[str]) -> int:

@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 import json
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -54,8 +55,17 @@ def _add_step(build: VersionBuilder, source: Path, relative: str, previous: Path
         build.copy(source, relative)
 
 
-def publish_chain(store_root: Path, dataset: str, chain_root: Path) -> StoreRef:
-    """Publish the chain in `chain_root` as the next version of `chains/<dataset>`."""
+def publish_chain(
+    store_root: Path,
+    dataset: str,
+    chain_root: Path,
+    *,
+    launch: Mapping[str, Any] | None = None,
+) -> StoreRef:
+    """Publish the chain in `chain_root` as the next version of `chains/<dataset>`.
+
+    ``launch``: what launched it (af.util.launch.launch_record), kept in PROVENANCE.json.
+    """
     doc = json.loads((chain_root / "chain.json").read_text())
     if not doc["complete"]:
         raise PublishError(f"{chain_root}: the chain did not run to its last step")
@@ -89,6 +99,7 @@ def publish_chain(store_root: Path, dataset: str, chain_root: Path) -> StoreRef:
             | {k: doc[k] for k in ("adopted_from", "adopted_onto", "seeded_from") if k in doc},
             started=started,
             finished=datetime.datetime.now(datetime.UTC),
+            launch=launch,
         )
         return build.publish(provenance, summary=_summary(doc))
 

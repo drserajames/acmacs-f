@@ -124,6 +124,9 @@ def test_each_shape_runs_and_publishes(area, shape, sources, expected, previous)
     assert "round merge" in (store.resolve(ref) / "review" / "index.html").read_text()
     provenance = json.loads((store.resolve(ref) / "PROVENANCE.json").read_text())
     assert provenance["parameters"]["tables"] == sources  # in order, the repeat kept
+    launch = provenance["launch"]  # what launched it, so the store keeps its scripts' record
+    assert launch["launcher"] == "af.chain.roundmerge"
+    assert launch["run_config"]["text"] == area.run.read_text()
 
 
 def test_an_unchanged_round_reruns_nothing(area):
