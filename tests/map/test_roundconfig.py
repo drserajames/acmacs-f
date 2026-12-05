@@ -161,6 +161,15 @@ def test_store_colouring_resolves_its_paths(tmp_path: Path) -> None:
     assert config.af_data == (tmp_path / "shared/acmacs-f-data").resolve()
 
 
+def test_store_colouring_reads_a_rounds_sequence_pin(tmp_path: Path) -> None:
+    """A past round's maps colour only by the sequences it held (af.seq.round_pin)."""
+    text = GOOD + STORE_COLOURING + 'sequence_pin = "pins/pin.toml"\n'
+    config, _ = load_maps_config(write(tmp_path, text))
+    assert config.colouring.sequence_pin == (tmp_path / "pins/pin.toml").resolve()
+    unpinned, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert unpinned.colouring.sequence_pin is None
+
+
 def test_colouring_source_must_be_said(tmp_path: Path) -> None:
     text = GOOD + STORE_COLOURING.replace('source = "store"\n', "")
     with pytest.raises(ConfigError, match="source is required"):

@@ -19,6 +19,10 @@ The tree selection config (``config/selection.toml``) is read too, for one thing
 are named for, so they must not represent an antigen either: excluding them from the tree alone
 left them free to be matched and painted with their fallback clade (OWED 57). Other exclusions
 are about the tree, not the sequence, and leave the matcher alone.
+
+A round may also pin the matcher to the sequence records it held (:mod:`af.seq.round_pin`): the
+figures of a past round are coloured only by what that round could use. The pin is the round's,
+not acmacs-f-data's, so its manifest is passed in by the consumer's config, never defaulted.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ from af.seq.matching import (
     read_passage_rules,
 )
 from af.seq.passage_match import PassageMatcher
+from af.seq.round_pin import RoundPin, read_round_pin
 from af.seq.select import listed_epi_isls, parse_rules
 from af.store import ExternalInput
 from af.tables.labs import read_lab_codes
@@ -74,6 +79,8 @@ class MatchingRules:
     passages: PassageMatcher
     # EPI_ISL -> "<subtype>.<rule id>" of the selection rule withholding it: never a candidate
     withheld: Mapping[str, str] = field(default_factory=dict)
+    # the round's sequence pin: only these records are candidates (af.seq.round_pin); None: all
+    pin: RoundPin | None = None
 
     def __post_init__(self) -> None:
         if not self.passage:
@@ -93,8 +100,8 @@ class MatchingRules:
     def counts(self) -> dict[str, int]:
         """Rows per table, for a report: a table that lost its rows shows as a changed count.
 
-        ``withheld`` (EPI_ISLs) only when some rule withholds: a configuration without one
-        reports exactly what it did before the key existed.
+        ``withheld`` (EPI_ISLs) only when some rule withholds, and ``pin.<dataset>`` (rows) only
+        with a pin: a configuration without either reports exactly what it did before.
         """
         counts = {
             "passage": len(self.passage),
@@ -105,11 +112,17 @@ class MatchingRules:
         }
         if self.withheld:
             counts["withheld"] = len(self.withheld)
+        if self.pin is not None:
+            counts |= self.pin.counts()
         return counts
 
 
-def matching_rules(af_data: Path) -> MatchingRules:
+def matching_rules(af_data: Path, pin: Path | None = None) -> MatchingRules:
     """Read the matcher's tables from the acmacs-f-data checkout at ``af_data``.
+
+    ``pin`` is a round's sequence pin manifest (:func:`af.seq.round_pin.read_round_pin`), from
+    the consumer's config; its files join the provenance inputs, so a figure coloured under a
+    pin never looks up to date against one coloured without it, or under another.
 
     A missing file is fatal (design rule 4); so is a table keyed by a lab code the table
     readers do not produce.
@@ -119,6 +132,9 @@ def matching_rules(af_data: Path) -> MatchingRules:
     withheld, lists = read_withheld(af_data / SELECTION)
     inputs = tuple(ExternalInput.of(af_data / p) for p in TABLES)
     inputs += tuple(ExternalInput.of(path) for path in lists)
+    round_pin = read_round_pin(pin) if pin is not None else None
+    if round_pin is not None:
+        inputs += round_pin.inputs()
     lab_codes = read_lab_codes(af_data / LABS)
     return MatchingRules(
         passage=tuple(read_passage_rules(af_data / PASSAGE_CLASSES)),
@@ -129,6 +145,7 @@ def matching_rules(af_data: Path) -> MatchingRules:
         inputs=inputs,
         passages=PassageMatcher.read(af_data / PASSAGE_TOKENS),
         withheld=withheld,
+        pin=round_pin,
     )
 
 

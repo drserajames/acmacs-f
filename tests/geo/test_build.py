@@ -95,6 +95,8 @@ def _geo(
     allow_empty: tuple[str, ...] = (),
     doc: dict[str, Any] | None = None,
     seen: dict[str, Any] | None = None,
+    sequence_pin: Path | None = None,
+    rules_read: list[tuple[Any, ...]] | None = None,
 ) -> tuple[Store, list[StoreRef], Path]:
     """Run build_geo over a test store, its reads stood in for: serology, h3 sequences and the
     h3 clades labelled from them, as StoreColours' join would have read them."""
@@ -116,7 +118,11 @@ def _geo(
                                   "user_tables": {"tables.py": "ab" * 32}, "coloured": {}}},
     )  # fmt: skip
     monkeypatch.setattr(geo_build, "StoreColours", lambda *args, **kwargs: colours)
-    monkeypatch.setattr(geo_build, "matching_rules", lambda _: None)
+    monkeypatch.setattr(
+        geo_build,
+        "matching_rules",
+        lambda *args: rules_read.append(args) if rules_read is not None else None,
+    )
 
     def make(*args: Any, **kwargs: Any) -> OutputsReport:
         if seen is not None:
@@ -130,7 +136,7 @@ def _geo(
         store, tmp_path, tmp_path, tmp_path, coastline_file(tmp_path),
         geo_build.Month(2021, 1), geo_build.Month(2021, 2), figures, tmp_path / "work",
         {"h3": "h3 test"}, {"A(H3N2)": "h3"}, _style(tmp_path), created=T0, cutoff=cutoff,
-        allow_empty=allow_empty,
+        allow_empty=allow_empty, sequence_pin=sequence_pin,
     )  # fmt: skip
     return store, [serology, sequences, clades], figures
 
@@ -264,3 +270,14 @@ def test_a_report_builds_from_geo_figures(tmp_path: Path, monkeypatch: pytest.Mo
     assert sorted(read_manifest(manifest), key=lambda r: r.kind) == sorted(
         refs, key=lambda r: r.kind
     )
+
+
+def test_a_rounds_sequence_pin_reaches_the_matcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """geo and stat colour a past round only by the sequences it held, as its maps do: the pin
+    manifest goes to the one matcher loader (af.seq.matching_rules)."""
+    read: list[tuple[Any, ...]] = []
+    pin = tmp_path / "pin.toml"
+    _geo(tmp_path, monkeypatch, sequence_pin=pin, rules_read=read)
+    assert read == [(tmp_path, pin)]

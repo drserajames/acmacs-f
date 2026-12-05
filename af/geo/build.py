@@ -54,6 +54,7 @@ def build_geo(
     created: dt.datetime | None = None,
     cutoff: dt.date | None = None,
     allow_empty: Collection[str] = (),
+    sequence_pin: Path | None = None,
 ) -> dict[str, Any]:
     """Write the geo figures, key and run record; returns the run record.
 
@@ -71,6 +72,9 @@ def build_geo(
     drawn with its ``[geo.<slot>]`` look (:func:`af.geo.style.read_geo_looks`), and every
     figure in the round's ``[fonts]`` (:func:`af.util.fonts.load_fonts`), as the maps are; the
     font files go into each figure's provenance.
+    ``sequence_pin``: a past round's pin manifest (:mod:`af.seq.round_pin`), so its geo and stat
+    count and colour only the sequence records that round held; its files join the matcher's
+    provenance inputs, as the maps' do.
 
     ``cutoff``: the day the data were fetched, for a window whose last month is not over (a
     monthly report, Q243). That month's page says so ("October 2026 (to 21 October)"); a cut-off
@@ -92,8 +96,8 @@ def build_geo(
         # the maps' one read of the join and the user's tables (design rule 6): a virus is the
         # colour on a geo page that it is on a map
         colours = StoreColours(
-            store, ColouringConfig("store", acmacs_data, clones), matching_rules(af_data),
-            ignore_busy=ignore_busy,
+            store, ColouringConfig("store", acmacs_data, clones, sequence_pin),
+            matching_rules(af_data, sequence_pin), ignore_busy=ignore_busy,
         )  # fmt: skip
         report = make_geo_and_stat(
             store, af_data / "rules" / "locations", coastline, first, last, work,
@@ -245,13 +249,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--allow-empty", action="append", default=[], metavar="SLOT",
         help="a slot drawn as blank maps when its subtype has no dots in the window",
     )  # fmt: skip
+    parser.add_argument(
+        "--sequence-pin", type=Path,
+        help="a past round's sequence pin manifest (af.seq.round_pin): colour only by the "
+        "sequence records that round held",
+    )  # fmt: skip
     parser.add_argument("--ignore-busy", action="store_true", help="diagnosis only")
     args = parser.parse_args(argv)
     record = build_geo(
         Store.open(args.store), args.af_data, args.clones, args.acmacs_data, args.coastline,
         args.first, args.last, args.figures, args.work, _pairs(args.scheme, "scheme"),
         _pairs(args.slot, "slot"), args.figure_config, ignore_busy=args.ignore_busy,
-        cutoff=args.cutoff, allow_empty=args.allow_empty,
+        cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=args.sequence_pin,
     )  # fmt: skip
     for slot, info in record["slots"].items():
         print(f"{slot:6s} {sum(info['drawn'].values()):6d} dots  {info['drawn']}")
