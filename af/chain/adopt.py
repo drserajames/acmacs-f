@@ -116,6 +116,7 @@ from af.store.ref import StoreRef
 from af.store.store import Store
 from af.store.work import Work
 from af.util.artefacts import Artefact, sha256_path
+from af.util.atomic import write_json_atomic
 from af.util.config import load_config
 from af.util.launch import launch_record
 
@@ -611,9 +612,7 @@ def adopt_chain(
     doc["adopted_onto"] = target.to_json()
     if seeding:
         doc["seeded_from"] = _seeded_from(adopted, seeding)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(doc, indent=1))
-    tmp.replace(path)
+    write_json_atomic(path, doc, indent=1)
     return result
 
 

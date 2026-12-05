@@ -47,6 +47,7 @@ from af.chart.ace import read_chart
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
 from af.util.artefacts import sha256_path
+from af.util.atomic import write_json_atomic
 from af.util.config import ConfigError, load_config
 
 # Options that change how hard the optimiser searches, not the map's problem: a pair differing
@@ -459,9 +460,7 @@ def main(argv: list[str]) -> int:
         raise FileExistsError(f"{out} exists; continuity records are never overwritten")
     rec = record(args.chains, args.dataset, args.version, args.thresholds, args.records, args.note)
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(rec, indent=1))
-    tmp.replace(out)
+    write_json_atomic(out, rec, indent=1)
     print(out)
     for line in sentences(rec):
         print(line)

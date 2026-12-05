@@ -24,13 +24,13 @@ the WHOLE drawing in the context, not only the save.
 
 from __future__ import annotations
 
-import hashlib
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from af.util.artefacts import sha256_path
 from af.util.config import ConfigError, parse_config
 
 
@@ -100,7 +100,7 @@ class FontNames:
                 raise FontError(f"figure font mono: no file {self.mono_path}")
             reason = f"{self.mono_path} is not on this machine"
             return None, MonoChoice("fallback", self.mono_fallback, "", reason)
-        have = _sha256(self.mono_path)
+        have = sha256_path(self.mono_path)
         if have != self.mono_sha256:
             raise FontError(
                 f"figure font mono: {self.mono_path} has sha256 {have}, not {self.mono_sha256}"
@@ -158,7 +158,8 @@ class FontFiles:
                 font_manager.FontProperties(family=family, weight=weight),
                 fallback_to_default=False,
             )
-            same = Path(found).resolve() == path.resolve() or _sha256(Path(found)) == _sha256(path)
+            same = Path(found).resolve() == path.resolve()
+            same = same or sha256_path(Path(found)) == sha256_path(path)
             if not same:  # an identical copy installed elsewhere draws the same glyphs
                 raise FontError(
                     f"figure font {family!r} ({weight}) resolves to {found}, not {path}"
@@ -199,7 +200,7 @@ class FigureFonts:
             ("font_mono", self.files.mono, self.mono),
         )
         out = {
-            name: {"path": str(path), "family": family, "sha256": _sha256(path)}
+            name: {"path": str(path), "family": family, "sha256": sha256_path(path)}
             for name, path, family in rows
         }
         if (choice := self.files.mono_choice) is not None:
@@ -232,10 +233,6 @@ def pdf_fonttype(paths: tuple[Path, ...]) -> int:
     is drawn from the same outlines and stays searchable."""
     truetype = (b"\x00\x01\x00\x00", b"true")
     return 42 if all(p.read_bytes()[:4] in truetype for p in paths) else 3
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _advance(path: Path) -> float:

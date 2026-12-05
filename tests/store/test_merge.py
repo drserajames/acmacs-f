@@ -157,22 +157,27 @@ def test_a_busy_source_is_refused(tmp_path: Path, series) -> None:
     assert store_busy.read_markers(b.root) == []
 
 
+def _cache_entry(store: Store, key: str, text: str) -> None:
+    """A cache entry made by hand: merge still carries cache/ directories, though the store's
+    own cache API is DORMANT since 5 Dec 2026."""
+    entry = store.dataset_dir("chains", "lab/g/main") / "cache" / key
+    entry.mkdir(parents=True)
+    (entry / "map.ace").write_text(text)
+
+
 def test_cache_entries_are_merged_and_must_agree(tmp_path: Path) -> None:
     a = Store.create(tmp_path / "a")
     b = Store.create(tmp_path / "b")
     for store, text in ((a, "1"), (b, "1")):
-        with store.build_cache_entry("chains", "lab/g/main", "step-001") as entry:
-            (entry / "map.ace").write_text(text)
+        _cache_entry(store, "step-001", text)
         publish(store, "chains", "lab/g/main", {"chain.json": "{}"})
-    with b.build_cache_entry("chains", "lab/g/main", "step-002") as entry:
-        (entry / "map.ace").write_text("2")
+    _cache_entry(b, "step-002", "2")
     dest = Store.create(tmp_path / "dest")
     (report,) = merge(dest, [a, b], kinds=["chains"])
     assert report.cache_entries_linked == 2
-    assert dest.cache_entry("chains", "lab/g/main", "step-002") is not None
+    assert (dest.dataset_dir("chains", "lab/g/main") / "cache" / "step-002").is_dir()
     conflict = Store.create(tmp_path / "c")
-    with conflict.build_cache_entry("chains", "lab/g/main", "step-001") as entry:
-        (entry / "map.ace").write_text("different")
+    _cache_entry(conflict, "step-001", "different")
     publish(conflict, "chains", "lab/g/main", {"chain.json": "{}"})
     with pytest.raises(StoreError, match="cache entries differ"):
         merge_dataset(dest, [conflict], "chains", "lab/g/main")

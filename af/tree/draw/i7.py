@@ -10,7 +10,6 @@ The PDF is written first; I7 carries its SHA-256 so the builder can refuse a mis
 from __future__ import annotations
 
 import datetime
-import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -18,6 +17,7 @@ from typing import Any
 
 import af
 from af.store import StoreRef
+from af.util.artefacts import sha256_path
 
 from .layout import Layout
 from .model import DrawTree
@@ -25,10 +25,6 @@ from .sections import HzBand
 from .timeseries import TimeSeries
 
 I7_VERSION = 1
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def tree_block(
@@ -112,7 +108,7 @@ def write_i7(
         "kind": "tree",
         "title": title,
         "placeholder": False,
-        "figure": {"pdf": pdf.name, "sha256": _sha256(pdf), "pages": 1},
+        "figure": {"pdf": pdf.name, "sha256": sha256_path(pdf), "pages": 1},
         "provenance": {
             "producer": f"af.tree.draw {af.__version__}",
             "created": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),

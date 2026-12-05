@@ -510,16 +510,6 @@ def _clades_under(tree: Tree, top: int, most: int = 3) -> list[str]:
     return [f"{clade}: {n}" for clade, n in counts.most_common(most)]
 
 
-def sha256_file(path: Path) -> str:
-    import hashlib
-
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def read_af_tree(version_dir: Path) -> tuple[Tree, float]:
     """An af tree version (``tree.nwk`` + ``tree.json``) and the length of one mutation.
 

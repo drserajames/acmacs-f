@@ -46,7 +46,6 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
-import hashlib
 import json
 import logging
 import os
@@ -86,7 +85,7 @@ from af.tree.placement import PlacementError, check_placement, limit_for, load_p
 from af.tree.populate import LeafRecord, af_clades_assigner, leaf_key, populate
 from af.tree.prebuild import ExclusionPlan, ExclusionRule
 from af.tree.prebuild import plan as prebuild_plan
-from af.util.artefacts import Artefact
+from af.util.artefacts import Artefact, sha256_path
 from af.util.config import load_config
 from af.util.launch import launch_record
 
@@ -661,9 +660,7 @@ def _cut_after_build(
     newick.dump(built, full_path, precision=12)
     keep = read_keep_list(keep_list)
     tree = newick.load(full_path)
-    record = cut_to_keep_list(
-        tree, keep, outgroup, hashlib.sha256(keep_list.read_bytes()).hexdigest()
-    )
+    record = cut_to_keep_list(tree, keep, outgroup, sha256_path(keep_list))
     newick.dump(tree, layout.tree, precision=12)
     check = check_restriction(newick.load(full_path), newick.load(layout.tree))
     return {**record.to_json(), "restriction_check": check.to_json()}

@@ -4,12 +4,12 @@ array, in the driver's refine, paid for the whole array again; ~830 core-h on on
 import numpy as np
 import pytest
 
-from af.chain.backend import StubOptimiser
 from af.chain.engine import Mapper, SplitStarts
-from af.chain.synthetic import make_tables
 from af.chart.ace import read_chart
 from af.run.local import LocalRunner
 
+from .stub_optimiser import StubOptimiser
+from .synthetic import make_tables
 from .test_engine import GROUP, OPTS
 
 

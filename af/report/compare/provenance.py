@@ -12,16 +12,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+from af.util.artefacts import sha256_path
+
 PROVENANCE_FILE = "COMPARISON.provenance.json"
 PROVENANCE_FORMAT = 1
 
 
 class ProvenanceError(ValueError):
     """A reference that cannot be pinned by hash."""
-
-
-def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def sha256_tree(root: Path) -> str:
@@ -38,7 +36,7 @@ def sha256_tree(root: Path) -> str:
     digest = hashlib.sha256()
     for p in files:
         digest.update("/".join(p.relative_to(root).parts).encode() + b"\0")
-        digest.update(sha256_file(p).encode() + b"\n")
+        digest.update(sha256_path(p).encode() + b"\n")
     return digest.hexdigest()
 
 
@@ -65,16 +63,16 @@ def provenance(
     )
     return {
         "format": PROVENANCE_FORMAT,
-        "comparison_sha256": sha256_file(comparison),
+        "comparison_sha256": sha256_path(comparison),
         "reference": {
             "path": str(reference.resolve()),
             "tree_sha256": sha256_tree(reference),
             "sha256sums": str(sums.resolve()) if sums else None,
-            "sha256sums_sha256": sha256_file(sums) if sums else None,
+            "sha256sums_sha256": sha256_path(sums) if sums else None,
         },
         "build": {
             "record": str(record_path.resolve()),
-            "sha256": sha256_file(record_path),
+            "sha256": sha256_path(record_path),
             "report": record.get("report"),
             "built": record.get("built"),
             "af_commit": (record.get("af") or {}).get("commit"),
@@ -83,7 +81,7 @@ def provenance(
         },
         "limits": {
             "path": str(limits_path.resolve()),
-            "sha256": sha256_file(limits_path),
+            "sha256": sha256_path(limits_path),
             "adoption_status": adoption_status,
         },
         "match": match,

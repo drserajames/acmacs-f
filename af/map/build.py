@@ -101,6 +101,7 @@ from af.store.busy import ReadGuard
 from af.store.ref import StoreError, StoreRef
 from af.store.store import Store
 from af.tables.passage import split_passage_date
+from af.util.artefacts import sha256_path
 from af.util.fonts import FigureFonts, load_fonts
 from af.util.subtypes import Subtype
 
@@ -1226,7 +1227,7 @@ def build_map(
         hand = load_hand_labels(cfg.hand_labels)
         inputs["hand_labels"] = {
             "path": str(cfg.hand_labels),
-            "sha256": hashlib.sha256(cfg.hand_labels.read_bytes()).hexdigest(),
+            "sha256": sha256_path(cfg.hand_labels),
         }
         decisions["hand_labels"] = hand.record(cfg.hand_labels)
     note: tuple[str, ...] = ()
