@@ -56,6 +56,7 @@ from af.store.ref import (
     check_kind,
     input_to_json,
 )
+from af.util.atomic import write_atomic
 from af.util.critical import critical
 from af.util.running import running_af
 
@@ -273,37 +274,40 @@ class Store:
         if inner:
             raise StoreError(f"{kind}/{dataset} would contain dataset {inner[0]!r}")
 
-    # ---- write-once cache ---------------------------------------------------------
-
-    def cache_entry(self, kind: str, dataset: str, key: str) -> Path | None:
-        """A published cache entry, or None. Entries are looked up by an input key."""
-        path = self.dataset_dir(kind, dataset) / CACHE / check_dataset(key)
-        return path if path.is_dir() else None
-
-    @contextmanager
-    def build_cache_entry(self, kind: str, dataset: str, key: str) -> Iterator[Path]:
-        """Write a cache entry into the yielded directory; it is published on success.
-
-        Write-once: if the entry already exists when the block ends, the new one is
-        discarded and the existing one kept (an entry is a pure function of its key).
-        An empty entry is an error.
-        """
-        check_dataset(key)
-        self._refuse_nesting(kind, dataset)
-        cache = self.dataset_dir(kind, dataset) / CACHE
-        staging = _new_tmp_dir(cache)
-        try:
-            yield staging
-            if not any(path.is_file() for path in staging.rglob("*")):
-                raise StoreError(f"cache entry {kind}/{dataset}:{key} is empty")
-            target = cache / key
-            if not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                _make_read_only(staging)
-                staging.rename(target)
-        finally:
-            if staging.exists():
-                _remove_tree(staging)
+    # DORMANT (commented out 5 Dec 2026): the write-once store cache. Never switched on: nothing in
+    # af calls either method, and none of the ~70 stores under ~/AC/eu holds a cache/ directory.
+    # The CACHE name stays live (list_datasets and merge still skip or carry a cache/ directory).
+    # # ---- write-once cache ---------------------------------------------------------
+    #
+    # def cache_entry(self, kind: str, dataset: str, key: str) -> Path | None:
+    #     """A published cache entry, or None. Entries are looked up by an input key."""
+    #     path = self.dataset_dir(kind, dataset) / CACHE / check_dataset(key)
+    #     return path if path.is_dir() else None
+    #
+    # @contextmanager
+    # def build_cache_entry(self, kind: str, dataset: str, key: str) -> Iterator[Path]:
+    #     """Write a cache entry into the yielded directory; it is published on success.
+    #
+    #     Write-once: if the entry already exists when the block ends, the new one is
+    #     discarded and the existing one kept (an entry is a pure function of its key).
+    #     An empty entry is an error.
+    #     """
+    #     check_dataset(key)
+    #     self._refuse_nesting(kind, dataset)
+    #     cache = self.dataset_dir(kind, dataset) / CACHE
+    #     staging = _new_tmp_dir(cache)
+    #     try:
+    #         yield staging
+    #         if not any(path.is_file() for path in staging.rglob("*")):
+    #             raise StoreError(f"cache entry {kind}/{dataset}:{key} is empty")
+    #         target = cache / key
+    #         if not target.exists():
+    #             target.parent.mkdir(parents=True, exist_ok=True)
+    #             _make_read_only(staging)
+    #             staging.rename(target)
+    #     finally:
+    #         if staging.exists():
+    #             _remove_tree(staging)
 
 
 class VersionBuilder:
@@ -477,9 +481,7 @@ def _append_history(dataset_dir: Path, entry: Mapping[str, Any]) -> None:
 
 
 def _write_atomically(path: Path, text: str) -> None:
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(text)
-    temporary.replace(path)
+    write_atomic(path, text)
 
 
 def _utc(moment: datetime.datetime) -> str:

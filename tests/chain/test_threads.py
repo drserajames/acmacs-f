@@ -6,9 +6,9 @@ import pytest
 from af.chain import backend
 from af.chain.diagnostics import flags, run_threads
 from af.chain.starts import read_result, write_result
-from af.chain.synthetic import make_tables
 from af.chart.ace import read_chart
 
+from .synthetic import make_tables
 from .test_engine import GROUP, OPTS
 
 

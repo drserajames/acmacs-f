@@ -10,10 +10,10 @@ import json
 import pytest
 
 from af.chain.__main__ import RunSettings
-from af.chain.backend import StubOptimiser
 from af.chain.engine import Mapper, chain_steps, platform_info, run_chain
 from af.util.config import load_config
 
+from .stub_optimiser import StubOptimiser
 from .test_engine import config, tables  # noqa: F401  (tables is a fixture)
 
 
