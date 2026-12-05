@@ -20,7 +20,6 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
-import re
 import sys
 import time
 from collections import Counter
@@ -101,6 +100,7 @@ from af.map.viewport import Frame, FrameError, from_y_down
 from af.store.busy import ReadGuard
 from af.store.ref import StoreError, StoreRef
 from af.store.store import Store
+from af.tables.passage import split_passage_date
 from af.util.fonts import FigureFonts, load_fonts
 from af.util.subtypes import Subtype
 
@@ -108,8 +108,6 @@ FloatArray = NDArray[np.float64]
 
 #: Where the non-ferret sera markers live under the acmacs-f-data checkout (af_data).
 SERA_MARKERS = Path("rules/sera/non_ferret_markers.tsv")
-
-_DATE_IN_PASSAGE = re.compile(r" \(\d{4}-\d{2}-\d{2}\)")
 
 
 class BuildError(RuntimeError):
@@ -122,7 +120,7 @@ class BuildError(RuntimeError):
 def designation(a: Any) -> str:
     """A point as a person reads it, with the passage's date stripped: the form overrides use."""
     return " ".join(
-        p for p in (a.name, a.reassortant, *a.annotations, _DATE_IN_PASSAGE.sub("", a.passage)) if p
+        p for p in (a.name, a.reassortant, *a.annotations, split_passage_date(a.passage)[0]) if p
     )
 
 
