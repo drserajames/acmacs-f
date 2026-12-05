@@ -37,6 +37,7 @@ from af.chain.seed import DRAWN, lowest_stress_index, seed_projection
 from af.chart.identity import place_respelled
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
+from af.tables.passage import ISO_DATE, MDY_DATE, split_passage_date
 
 LISTED = 50  # one-side points listed by name (all are counted)
 MOVERS = 20  # points listed by how far apart they sit in the two layouts
@@ -57,7 +58,11 @@ def _respelled(name: str) -> tuple[str, str]:
 
 
 def _undated(passage: str) -> str:
-    return re.sub(r" \((\d{4}-\d\d-\d\d|\d\d/\d\d/\d{4})\)", "", passage)
+    """The passage without its harvest date, in EITHER spelling: these stages pair against charts
+    the older pipeline wrote, which carry the date as M/D/Y where af writes ISO (DECISIONS 25 Sep
+    2026). Reading ISO alone loses a real pair (DEDUP-PAIRING-SURVEY §8), so the second spelling
+    is asked for here and nowhere else."""
+    return split_passage_date(passage, (ISO_DATE, MDY_DATE))[0]
 
 
 def _sid(serum_id: str) -> str:
