@@ -31,6 +31,7 @@ from .book import make_book
 from .cache import CacheResult, canonical, code_identity, keep, reuse
 from .figure import FigureConfig, make_figure
 from .store import StoreTree, load_version
+from .text import make_text_tree, text_counts
 
 
 class TreeStageError(RuntimeError):
@@ -76,6 +77,7 @@ class TreeJob:
     config: FigureConfig
     figure: Path  # figure.pdf; its I7 and draw report are written beside it
     book: Path | None = None  # book.pdf (its report beside it), or no book
+    text: Path | None = None  # the text tree (af.tree.draw.text), or none
 
 
 @dataclass
@@ -96,6 +98,8 @@ def outputs(part: str, pdf: Path, editor: bool = False) -> dict[str, Path]:
         if editor:
             out["figure.labels.html"] = pdf.with_suffix(".labels.html")
         return out
+    if part == "text":
+        return {"tree.txt": pdf}
     return {"book.pdf": pdf, "book.book.json": pdf.with_suffix(".book.json")}
 
 
@@ -143,6 +147,9 @@ def draw_part(source: TreeSource, config: FigureConfig, part: str, pdf: Path) ->
     s = source.load()
     inputs = {**s.inputs, "clade_set": s.clade_set_version}
     pdf.parent.mkdir(parents=True, exist_ok=True)
+    if part == "text":
+        make_text_tree(s.tree, s.parents, config, pdf, s.flags)
+        return
     draw = make_figure if part == "figure" else make_book
     draw(
         s.tree,
@@ -157,7 +164,11 @@ def draw_part(source: TreeSource, config: FigureConfig, part: str, pdf: Path) ->
 
 
 def _parts(job: TreeJob) -> list[tuple[str, Path]]:
-    return [("figure", job.figure)] + ([("book", job.book)] if job.book is not None else [])
+    return (
+        [("figure", job.figure)]
+        + ([("book", job.book)] if job.book is not None else [])
+        + ([("text", job.text)] if job.text is not None else [])
+    )
 
 
 def _key(job: TreeJob, part: str) -> dict[str, Any]:
@@ -200,4 +211,11 @@ def _report(job: TreeJob) -> dict[str, Any]:
                 f"tree {job.name}: book has {book['rows']} rows, figure {report['rows']}"
             )
         report["book"] = {k: book[k] for k in ("pages", "rows_per_page", "seconds")}
+    if job.text is not None:  # rule 3: the text tree has the figure's rows, or the stage fails
+        counts = text_counts(job.text.read_text(encoding="utf-8"))
+        if counts["rows"] != report["rows"]:
+            raise TreeStageError(
+                f"tree {job.name}: text tree has {counts['rows']} rows, figure {report['rows']}"
+            )
+        report["text"] = counts
     return report
