@@ -1042,6 +1042,13 @@ def build_map(
     )
 
     relax, stress = relaxer_for(chart, projection=projection)
+    if off_map := without_coordinates(chart, projection, layout):
+        # recorded only when there are any, so a well-formed chart's provenance is unchanged
+        decisions["left_off_the_map"] = {
+            "why": "no coordinates, not disconnected by the chart; kept off the map by every relax",
+            "points": [designation(chart.antigens[i]) if i < chart.n_antigens
+                       else chart.sera[i - chart.n_antigens].designation() for i in off_map],
+        }  # fmt: skip
     layout, flags, move_reports = apply_moves(chart, layout, cfg, scheme, painted, relax, stress)
     if move_reports:
         decisions["moves"] = move_reports
@@ -1942,32 +1949,63 @@ def relaxer_for(chart: Chart, projection_no: int = 0, projection: Any = None) ->
     what a curation move needs: the moved points settle and the rest of the map follows. Built
     from the projection's own arrays, so a projection carrying its own forced column bases (a
     chain stage that lowered some) is measured against those, not the chart's.
+
+    A row of the layout with no coordinates is a point off the map, and both functions leave it
+    out exactly as a disconnected one (:data:`af.map.curate.Relax`: such rows "stay NaN"). The
+    optimiser core would otherwise give it a random place, which a chain's new points need and a
+    finishing move must never do, and its stress would be NaN, which no cap can judge. Charts
+    normally disconnect such points themselves, by their list or by having too few titres;
+    :func:`without_coordinates` names those that are left out only here, for the record.
+
+    A stress that is still not a number after that is refused, never compared.
     """
     from af.map.optimise import MapProblem, relax, stress
 
     if projection is None:
         projection = chart.projections[projection_no]
     arrays = chart.optimiser_arrays(projection.minimum_column_basis, projection)
-    problem = MapProblem(**{k: v for k, v in arrays.items() if k != "start_layout"})
+    disconnected = np.asarray(arrays["disconnected"], dtype=np.bool_)
+    base = {k: v for k, v in arrays.items() if k not in ("start_layout", "disconnected")}
+
+    def off_map(layout: FloatArray) -> Any:
+        return disconnected | ~np.isfinite(layout).all(axis=1)
+
+    def finite(value: float, what: str) -> float:
+        if not np.isfinite(value):
+            raise BuildError(f"{what} stress is {value}: a stress that is not a number is refused")
+        return value
 
     def do_relax(start: FloatArray, movable: Any) -> tuple[FloatArray, float]:
-        # A disconnected point takes no part in the stress, so it must not ALSO be called
+        start = np.asarray(start, dtype=float)
+        off = off_map(start)
+        # A point off the map takes no part in the stress, so it must not ALSO be called
         # unmovable: the optimiser rejects that combination, and "held still" means nothing for a
         # point with no coordinates.
-        disconnected = np.asarray(arrays.get("disconnected"), dtype=np.bool_)
-        held_still = ~np.asarray(movable, dtype=np.bool_) & ~disconnected
+        held_still = ~np.asarray(movable, dtype=np.bool_) & ~off
         held = MapProblem(
-            **{k: v for k, v in arrays.items() if k not in ("start_layout", "unmovable")},
+            **{k: v for k, v in base.items() if k != "unmovable"},
+            disconnected=off,
             unmovable=held_still,
         )
-        result = relax(held, n_starts=1, seed=0, start_layout=np.asarray(start, dtype=float))
+        result = relax(held, n_starts=1, seed=0, start_layout=start)
         best = result.projections[0]
-        return np.asarray(best.layout, dtype=float), float(best.stress)
+        return np.asarray(best.layout, dtype=float), finite(float(best.stress), "the relaxed")
 
     def do_stress(layout: FloatArray) -> float:
-        return stress(problem, np.asarray(layout, dtype=float))
+        layout = np.asarray(layout, dtype=float)
+        problem = MapProblem(**base, disconnected=off_map(layout))
+        return finite(float(stress(problem, layout)), "the layout's")
 
     return do_relax, do_stress
+
+
+def without_coordinates(chart: Chart, projection: Any, layout: FloatArray) -> list[int]:
+    """Points with no coordinates that the chart does not disconnect (by its list or by too few
+    titres): the ones :func:`relaxer_for` alone keeps off the map. A malformed chart, counted."""
+    arrays = chart.optimiser_arrays(projection.minimum_column_basis, projection)
+    disconnected = np.asarray(arrays["disconnected"], dtype=np.bool_)
+    no_xy = ~np.isfinite(np.asarray(layout, dtype=float)).all(axis=1)
+    return [int(i) for i in np.flatnonzero(no_xy & ~disconnected)]
 
 
 if __name__ == "__main__":  # pragma: no cover
