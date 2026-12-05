@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from af.chain import backend
-from af.chain.backend import StubOptimiser, map_order
+from af.chain.backend import map_order
 from af.chain.engine import ChainError, Mapper, SplitStarts, chain_steps, platform_info, run_chain
 from af.chain.starts import (
     problem_digest,
@@ -29,6 +29,7 @@ from af.chain.starts import (
 from af.run.job import JobFailed
 from af.run.local import LocalRunner
 
+from .stub_optimiser import StubOptimiser
 from .test_engine import GROUP, config, tables  # noqa: F401  (tables is a fixture)
 
 NAMES = ("plain", "named")

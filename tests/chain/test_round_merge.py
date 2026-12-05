@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from af.chain.backend import StubOptimiser
 from af.chain.config import ChainConfig, ChainConfigError, MapOptions
 from af.chain.engine import BRIDGE_RECORD, CHOSEN, run_chain
 from af.chain.roundmerge import (
@@ -30,6 +29,7 @@ from af.store.work import Work
 from af.tables.model import Serum
 
 from .sera_markers import write_markers
+from .stub_optimiser import StubOptimiser
 from .test_tables import DATASET, make_table, publish
 
 GROUP = DATASET.split("/")[1]

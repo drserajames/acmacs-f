@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import shapefile  # pyshp, in the geo extra
 
 from af.clades.colours import ColourEntry, ColourScheme
 from af.geo.records import Month
@@ -99,16 +98,7 @@ def _clades(store: Store, tmp_path: Path, extra: tuple[tuple[int, str], ...] = (
         builder.publish(_provenance("clades-test"))
 
 
-def _coastline(tmp_path: Path) -> Path:
-    path = tmp_path / "coast"
-    with shapefile.Writer(str(path), shapeType=shapefile.POLYGON) as writer:
-        writer.field("name", "C")
-        writer.poly([[[0.0, 0.0], [0.0, 30.0], [30.0, 30.0], [30.0, 0.0], [0.0, 0.0]]])
-        writer.record("square")
-    return path.with_suffix(".shp")
-
-
-def _roots(tmp_path: Path, syn: Any) -> tuple[Store, Path, Path]:
+def _roots(tmp_path: Path, syn: Any) -> tuple[Store, Path]:
     """A store with one table: EXAMPLETOWN/1 (the lab gave its EPI_ISL), NEVERTOWN/2."""
     store = Store.create(tmp_path / "store")
     serum = {"name": syn.virus("Elsewhere", 9), "serum_id": "S-1"}
@@ -126,21 +116,26 @@ def _roots(tmp_path: Path, syn: Any) -> tuple[Store, Path, Path]:
     rows = [f"{loc}\t{c}\t\t{lat}\t{lon}\tcity\thand\tinvented\t\t\tt\t2026-01-01"
             for loc, c, lat, lon in PLACES]  # fmt: skip
     (location_dir / "places.tsv").write_text("\n".join([PLACE_COLUMNS, *rows]) + "\n")
-    return store, location_dir, _coastline(tmp_path)
+    return store, location_dir
 
 
 def test_geo_and_stat_from_the_stores(tmp_path: Path, syn: Any) -> None:
-    store, tables, coastline = _roots(tmp_path, syn)
+    store, tables = _roots(tmp_path, syn)
     out = tmp_path / "out"
     report = make_geo_and_stat(
-        store, tables, coastline, Month(2021, 1), Month(2021, 1), out, identity_rules=syn.rules
+        store, tables, Month(2021, 1), Month(2021, 1), out, identity_rules=syn.rules
     )
     names = sorted(p.relative_to(out).as_posix() for p in report.files)
-    assert names == ["geo/h3-2021-01.pdf", "geo/h3-records.json", "stat/index.html",
-                     "stat/stat.json"]  # fmt: skip
-    # two dots in January: EXAMPLETOWN placed, NEVERTOWN reported, never dropped silently
-    assert report.geo_drawn == {H3: {"2021-01": 1}}
-    assert report.geo_unplaced == {"NEVERTOWN": 1}
+    # records and stat only: the pages are drawn once, by af.geo.build with the slot's look
+    assert names == ["geo/h3-records.json", "stat/index.html", "stat/stat.json"]
+    assert not list(out.rglob("*.pdf"))
+    # two dots in January, both in the document: EXAMPLETOWN, and NEVERTOWN, which has no
+    # coordinates (it is reported where the page is drawn, never dropped silently)
+    january = report.geo_docs[H3]["periods"][0]
+    dots = {loc["name"]: sum(p["count"] for p in loc["points"]) for loc in january["locations"]}
+    assert january["period"] == "2021-01" and dots == {"EXAMPLETOWN": 1, "NEVERTOWN": 1}
+    assert report.coordinates is not None and report.coordinates("NEVERTOWN") is None
+    assert report.coordinates("EXAMPLETOWN") is not None
     # stat groups by GISAID's region; the unknown location is counted, not guessed
     cells = json.loads((out / "stat" / "stat.json").read_text())["cells"]
     regions = {c["continent"]: c["count"] for c in cells
@@ -160,20 +155,20 @@ def test_a_subtype_asked_for_is_drawn_blank_when_the_window_has_none(
 ) -> None:
     """A monthly report's page for a subtype with no viruses that month: blank maps, every
     month listed; a subtype not asked for still appears only with dots."""
-    store, tables, coastline = _roots(tmp_path, syn)
+    store, tables = _roots(tmp_path, syn)
     out = tmp_path / "out"
     report = make_geo_and_stat(
-        store, tables, coastline, Month(2021, 1), Month(2021, 1), out,
+        store, tables, Month(2021, 1), Month(2021, 1), out,
         identity_rules=syn.rules, empty_subtypes=["B"],
     )  # fmt: skip
-    assert report.geo_drawn == {H3: {"2021-01": 1}, "B": {"2021-01": 0}}
+    assert sorted(report.geo_docs) == sorted([H3, "B"])
     doc = report.geo_docs["B"]
     assert [p["period"] for p in doc["periods"]] == ["2021-01"]
     assert doc["periods"][0]["locations"] == [] and doc["undated"] == 0
 
 
 def test_geo_colours_from_clade_store_and_scheme(tmp_path: Path, syn: Any) -> None:
-    store, tables, coastline = _roots(tmp_path, syn)
+    store, tables = _roots(tmp_path, syn)
     _clades(store, tmp_path)
     rules = matching_rules(
         write_af_data(tmp_path / "af-data", submitters="", number="", equivalents="")
@@ -189,7 +184,7 @@ def test_geo_colours_from_clade_store_and_scheme(tmp_path: Path, syn: Any) -> No
     clade_set = load_synthetic(build_clone(tmp_path / "clone").parent)
     out = tmp_path / "out"
     report = make_geo_and_stat(
-        store, tables, coastline, Month(2021, 1), Month(2021, 1), out,
+        store, tables, Month(2021, 1), Month(2021, 1), out,
         colouring={"h3": SubtypeColouring(scheme, clade_set)}, matching=rules,
         identity_rules=syn.rules,
     )  # fmt: skip
@@ -211,7 +206,7 @@ def test_clade_tables_behind_the_sequence_store_are_reported(tmp_path: Path, syn
     from af.serology import query
     from af.serology.joins import link_from_store
 
-    store, _, _ = _roots(tmp_path, syn)
+    store, _ = _roots(tmp_path, syn)
     labelled = store.current("sequences", "h3")
     source = tmp_path / "assignments.parquet"
     duckdb.execute(
@@ -361,7 +356,7 @@ def test_rule_tables_reach_the_matcher(tmp_path: Path, syn: Any) -> None:
     only be refused from here if the rules got there."""
     import pytest
 
-    store, tables, coastline = _roots(tmp_path, syn)
+    store, tables = _roots(tmp_path, syn)
     _clades(store, tmp_path)
     rules = matching_rules(
         write_af_data(
@@ -373,7 +368,7 @@ def test_rule_tables_reach_the_matcher(tmp_path: Path, syn: Any) -> None:
     clade_set = load_synthetic(build_clone(tmp_path / "clone").parent)
     with pytest.raises(ValueError, match="no stored sequence has"):
         make_geo_and_stat(
-            store, tables, coastline, Month(2021, 1), Month(2021, 1), tmp_path / "out",
+            store, tables, Month(2021, 1), Month(2021, 1), tmp_path / "out",
             colouring={"h3": SubtypeColouring(scheme, clade_set)}, matching=rules,
             identity_rules=syn.rules,
         )  # fmt: skip
@@ -382,12 +377,12 @@ def test_rule_tables_reach_the_matcher(tmp_path: Path, syn: Any) -> None:
 def test_colouring_without_matching_rules_is_refused(tmp_path: Path, syn: Any) -> None:
     import pytest
 
-    store, tables, coastline = _roots(tmp_path, syn)
+    store, tables = _roots(tmp_path, syn)
     scheme = ColourScheme(subtype=H3, name="test", entries=())
     clade_set = load_synthetic(build_clone(tmp_path / "clone").parent)
     with pytest.raises(ValueError, match="colouring needs matching rules"):
         make_geo_and_stat(
-            store, tables, coastline, Month(2021, 1), Month(2021, 1), tmp_path / "out",
+            store, tables, Month(2021, 1), Month(2021, 1), tmp_path / "out",
             colouring={"h3": SubtypeColouring(scheme, clade_set)}, identity_rules=syn.rules,
         )  # fmt: skip
 
@@ -399,7 +394,7 @@ def test_geo_and_stat_refuse_a_serology_store_behind_the_tables(tmp_path: Path, 
 
     from af.store import StoreError
 
-    store, tables, coastline = _roots(tmp_path, syn)
+    store, tables = _roots(tmp_path, syn)
     serum = {"name": syn.virus("Elsewhere", 9), "serum_id": "S-2"}
     late = {"name": syn.virus("EXAMPLETOWN", 3), "passage": "MDCK1", "date": "2021-01-07"}
     later = [syn.table("h3-hi-laby-20210305", [late], [serum], [[["80"]]], lab="LABY",
@@ -407,7 +402,7 @@ def test_geo_and_stat_refuse_a_serology_store_behind_the_tables(tmp_path: Path, 
     publish(store, later, Manifest.from_tables(later, inputs=[]), _provenance("tables-test"))
     with pytest.raises(StoreError, match=r"run af.serology.update.*laby/h3-hi-laby: new since"):
         make_geo_and_stat(
-            store, tables, coastline, Month(2021, 1), Month(2021, 1), tmp_path / "out",
+            store, tables, Month(2021, 1), Month(2021, 1), tmp_path / "out",
             identity_rules=syn.rules,
         )  # fmt: skip
 
@@ -425,7 +420,7 @@ def test_a_refused_tie_is_coloured_from_its_candidates_own_sequences(
     update(store, syn.rules)
     _sequences(store, tmp_path, extra=((7, 7), (8, 7)))
     _clades(store, tmp_path, extra=((7, "P.1"), (8, "P.1")))
-    _, locations, coastline = _roots(tmp_path / "unused", syn)
+    _, locations = _roots(tmp_path / "unused", syn)
     scheme = ColourScheme(
         subtype=H3, name="test",
         entries=(ColourEntry(order=1, key="P.1", legend="Clade P.1", colour="#0000aa",
@@ -436,7 +431,7 @@ def test_a_refused_tie_is_coloured_from_its_candidates_own_sequences(
         write_af_data(tmp_path / "af-data", submitters="", number="", equivalents="")
     )
     report = make_geo_and_stat(
-        store, locations, coastline, Month(2021, 1), Month(2021, 1), tmp_path / "out",
+        store, locations, Month(2021, 1), Month(2021, 1), tmp_path / "out",
         colouring={"h3": SubtypeColouring(scheme, clade_set)}, matching=rules,
         identity_rules=syn.rules,
     )  # fmt: skip
@@ -457,7 +452,7 @@ def test_a_doubtful_match_ae_uses_is_coloured_and_counted(tmp_path: Path, syn: A
     update(store, syn.rules)
     _sequences(store, tmp_path)  # EXAMPLETOWN/2 is stored as a SIAT1 (cell) isolate only
     _clades(store, tmp_path, extra=((2, "P.1"),))
-    _, locations, coastline = _roots(tmp_path / "unused", syn)
+    _, locations = _roots(tmp_path / "unused", syn)
     scheme = ColourScheme(
         subtype=H3, name="test",
         entries=(ColourEntry(order=1, key="P.1", legend="Clade P.1", colour="#0000aa",
@@ -468,7 +463,7 @@ def test_a_doubtful_match_ae_uses_is_coloured_and_counted(tmp_path: Path, syn: A
         write_af_data(tmp_path / "af-data", submitters="", number="", equivalents="")
     )
     report = make_geo_and_stat(
-        store, locations, coastline, Month(2021, 1), Month(2021, 1), tmp_path / "out",
+        store, locations, Month(2021, 1), Month(2021, 1), tmp_path / "out",
         colouring={"h3": SubtypeColouring(scheme, clade_set)}, matching=rules,
         identity_rules=syn.rules,
     )  # fmt: skip
@@ -490,7 +485,7 @@ def test_pinned_sequences_and_clades_reproduce_a_join_after_current_moves(
     from af.serology.store import StoreError
     from af.store import StoreRef
 
-    store, _, _ = _roots(tmp_path, syn)
+    store, _ = _roots(tmp_path, syn)
     _clades(store, tmp_path)
     rules = matching_rules(
         write_af_data(tmp_path / "af-data", submitters="", number="", equivalents="")
@@ -547,7 +542,7 @@ def test_each_dot_is_coloured_by_its_subtype_row(tmp_path: Path, syn: Any) -> No
     """Colouring is keyed by the subtype table's rows: a B/Yam dot is uncoloured because B/Yam
     has no clade labels (said so), a B/Vic dot with no scheme given is counted as such, and a B
     dot of unknown lineage with no sequence to tell is counted apart."""
-    store, tables, coastline = _roots(tmp_path, syn)
+    store, tables = _roots(tmp_path, syn)
     _clades(store, tmp_path)
     serum = {"name": syn.virus("Elsewhere", 8, prefix="B"), "serum_id": "S-B"}
     b = [{"name": syn.virus("EXAMPLETOWN", n, prefix="B"), "passage": "MDCK1",
@@ -563,7 +558,7 @@ def test_each_dot_is_coloured_by_its_subtype_row(tmp_path: Path, syn: Any) -> No
         write_af_data(tmp_path / "af-data", submitters="", number="", equivalents="")
     )
     report = make_geo_and_stat(
-        store, tables, coastline, Month(2021, 1), Month(2021, 1), tmp_path / "out",
+        store, tables, Month(2021, 1), Month(2021, 1), tmp_path / "out",
         colouring={"h3": SubtypeColouring(scheme, clade_set)}, matching=rules,
         identity_rules=syn.rules,
     )  # fmt: skip
@@ -576,7 +571,7 @@ def test_each_dot_is_coloured_by_its_subtype_row(tmp_path: Path, syn: Any) -> No
 def test_dots_coloured_from_a_partial_protein_are_counted(tmp_path: Path, syn: Any) -> None:
     """A sequence whose HA2 failed to translate keeps its HA1 protein (aa_partial); it colours
     as any other, and the report says how many dots depend on one."""
-    store, tables, coastline = _roots(tmp_path, syn)
+    store, tables = _roots(tmp_path, syn)
     _sequences(store, tmp_path, partial=frozenset({1}))  # EXAMPLETOWN/1's sequence is partial
     _clades(store, tmp_path)
     rules = matching_rules(
@@ -589,7 +584,7 @@ def test_dots_coloured_from_a_partial_protein_are_counted(tmp_path: Path, syn: A
     )  # fmt: skip
     clade_set = load_synthetic(build_clone(tmp_path / "clone").parent)
     report = make_geo_and_stat(
-        store, tables, coastline, Month(2021, 1), Month(2021, 1), tmp_path / "out",
+        store, tables, Month(2021, 1), Month(2021, 1), tmp_path / "out",
         colouring={"h3": SubtypeColouring(scheme, clade_set)}, matching=rules,
         identity_rules=syn.rules,
     )  # fmt: skip
@@ -620,7 +615,7 @@ def test_map_store_refs_are_what_the_join_read_not_current_later(tmp_path: Path,
     from af.serology import query
     from af.serology.joins import link_from_store
 
-    store, _, _ = _roots(tmp_path, syn)
+    store, _ = _roots(tmp_path, syn)
     _clades(store, tmp_path)
     rules = matching_rules(
         write_af_data(tmp_path / "af-data", submitters="", number="", equivalents="")
@@ -656,7 +651,7 @@ def test_map_colours_read_the_pinned_versions(tmp_path: Path, syn: Any, monkeypa
     from af.chart.model import Antigen, Chart, Titres
     from af.map.colouring import MapColouringError, StoreColours
 
-    store, _, _ = _roots(tmp_path, syn)
+    store, _ = _roots(tmp_path, syn)
     labelled = store.current("sequences", "h3")
     source = tmp_path / "assignments.parquet"
     duckdb.execute(

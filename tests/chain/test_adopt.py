@@ -11,11 +11,11 @@ import pytest
 from af.chain.__main__ import main as chain_main
 from af.chain.adopt import AdoptError, Pairing, check_same_problem, pair_points
 from af.chain.adopt import main as adopt_main
-from af.chain.synthetic import make_tables
 from af.store.store import Store
 from af.store.work import Work
 
 from .sera_markers import write_markers
+from .synthetic import make_tables
 
 GROUP = "h9-hi-test-lab"
 MERGED, MAIN = "testlab/h9/merged", "testlab/h9/main"
@@ -224,8 +224,9 @@ def test_a_different_problem_is_refused(both):
 def _problem_and_map():
     pytest.importorskip("af.map.optimise")
     from af.chain.backend import CoreOptimiser
-    from af.chain.synthetic import make_tables as _make
     from af.chart.ace import read_chart
+
+    from .synthetic import make_tables as _make
 
     return CoreOptimiser(threads=1), _make, read_chart
 
@@ -235,7 +236,8 @@ def test_the_optimiser_refuses_a_layout_not_placed_point_for_point(tmp_path):
     the layout as it is (to the last bits) is accepted, and the stand-in refuses outright."""
     core, make, read = _problem_and_map()
     import af.map.optimise as optimise
-    from af.chain.backend import StubOptimiser
+
+    from .stub_optimiser import StubOptimiser
 
     make(tmp_path / "t", GROUP, n_tables=1)
     chart = read(sorted((tmp_path / "t").glob("*.ace"))[0])

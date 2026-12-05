@@ -36,7 +36,7 @@ from af.util.subtypes import subtypes
 from . import aliases
 from .cdc import ReadResult
 from .model import Antigen, Serum, Table
-from .passage import PassageParser
+from .passage import PassageParser, split_passage_date
 from .rules import Rule, Rules
 from .sheet import Sheet, apply_cell_fixes
 
@@ -44,7 +44,6 @@ SOURCE = "ae .ace, no workbook"
 ANTIGEN_COLUMNS = ("N", "R", "a", "P", "D", "l")
 SERUM_COLUMNS = ("N", "R", "a", "I", "P", "s")
 ANNOTATION_SEP = "; "  # several annotations in one cell: an annotation may itself hold spaces
-DATED_PASSAGE = re.compile(r"(.*?)\s*\((\d{4}-\d{2}-\d{2})\)")
 # ae's assay names -> af's assay codes, as af's own readers write them (the group name is
 # built from the code, and a workbook retires an import by group and date). ae names
 # FRA "FOCUS REDUCTION" on older charts, and Crick's neutralisation tables "NEUTRALISATION".
@@ -162,8 +161,7 @@ def parse_passage(
     text: str, passages: PassageParser, warnings: list[str]
 ) -> tuple[str, str | None]:
     """An ae passage as af writes it, and the harvest date ae wrote after it (ISO), if any."""
-    m = DATED_PASSAGE.fullmatch(text)
-    raw, date = (m[1], m[2]) if m else (text, None)
+    raw, date = split_passage_date(text)
     parsed = passages.parse(re.sub(r"(?<=[A-Za-z])\?", "X", raw))  # ae writes an unknown count "?"
     warnings.extend(parsed.problems)
     return parsed.text, date

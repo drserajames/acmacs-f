@@ -18,6 +18,20 @@ from dataclasses import dataclass, field
 from .rules import RuleTable
 
 CLASSES = ("egg", "cell", "original")  # in precedence order; anything else is "unknown"
+_DATED = re.compile(r"(.*?)\s*\((\d{4}-\d{2}-\d{2})\)\s*")
+
+
+def split_passage_date(text: str) -> tuple[str, str | None]:
+    """A passage without the harvest date written after it, and that date (ISO); the text
+    unchanged and None when it does not end in one.
+
+    The one reading of a passage's date (ae's importer, chart joins, vaccine choice, chain
+    bridging and map designations all use it). Only an ISO date in brackets at the END is a
+    harvest date, as ae writes it, e.g. ``MDCK1 (2020-01-31)``; whitespace around it is
+    dropped. GISAID's own spellings of a date are read in :mod:`af.seq.passage_match`.
+    """
+    m = _DATED.fullmatch(text)
+    return (m[1], m[2]) if m else (text, None)
 
 
 def class_of(classes: list[str]) -> str:

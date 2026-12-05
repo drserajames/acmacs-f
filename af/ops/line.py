@@ -27,7 +27,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from af.ops.job import load_spec, sha256
+from af.ops.job import load_spec
+from af.util.artefacts import sha256_path
 from af.util.config import load_config
 
 
@@ -75,7 +76,7 @@ def launch_line(
     shape = site.jobs["trees"]
     name = f"af-ops-{spec_path.stem}" + ("-check" if check_only else "")
     remote = f"{site.root}/ops/{spec_path.stem}" + ("-check" if check_only else "")
-    files = {spec_path.name: sha256(spec_path), run_config.name: sha256(run_config)}
+    files = {spec_path.name: sha256_path(spec_path), run_config.name: sha256_path(run_config)}
     python = f"{site.root}/releases/{site.release}/bin/python"
     job = f"{python} -m af.ops.job {shlex.quote(spec_path.name)}" + (
         " --check" if check_only else ""

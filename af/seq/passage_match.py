@@ -15,6 +15,10 @@ GISAID records write it several ways ("2024-03-19", "12/11/2024", "102121").
 A record scores 2 when its steps and its harvest date both equal the preparation's, 1 when
 its steps equal and one side has no date, 0 otherwise (different steps, different dates, or
 a passage that does not read).
+
+This is not ae's passage ladder (:func:`af.seq.matching.ae_rank_ladder`), which ranks how close
+two different passages are for a name tie or a serum's record: this asks only whether a record IS
+the preparation's passage, and the harvest date counts.
 """
 
 from __future__ import annotations

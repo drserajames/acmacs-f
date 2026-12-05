@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from af.geo.figures import clade_key, write_geo_figures
-from af.geo.render import Look
+from af.geo.render import GeoRenderError, Look
 from af.map.style import ColourRow, ColourScheme
 from af.report.i7 import load_figure, validate
 
@@ -297,3 +297,28 @@ def test_uncoloured_classes_are_drawn_and_keyed_apart(tmp_path: Path) -> None:
         ("not_sequenced", 3), ("clade_not_defined", 1), ("clade_not_in_scheme", 2)
     ]  # fmt: skip
     assert classes[2]["fill"] == "#ffffff"  # drawn as a clade not defined, keyed apart
+
+
+def test_unplaced_dots_are_reported_and_an_empty_month_is_still_a_figure(tmp_path: Path) -> None:
+    """Moved from the renderer's own per-subtype drawing, which is gone: the pages are drawn
+    once, here. A location without coordinates is not drawn and is counted, never dropped."""
+    doc = _doc()
+    doc["periods"][0]["locations"].append(
+        {"name": "NOWHERE", "points": [{"color": "transparent", "count": 4}]}
+    )
+    places = {"ALPHA": (5.0, 5.0)}
+    written = write_geo_figures(
+        doc, "h3", places.get, coastline_file(tmp_path), tmp_path / "figures", {"serology": "v"}
+    )
+    assert written.drawn == {"2021-01": 3, "2021-02": 0}  # an empty month is still a map
+    assert written.no_coordinates == {"NOWHERE": 4}
+    pdfs = [f for f in written.files if f.suffix == ".pdf"]
+    assert len(pdfs) == 2 and all(f.read_bytes().startswith(b"%PDF") for f in pdfs)
+
+
+def test_a_missing_coastline_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(GeoRenderError, match="not found"):
+        write_geo_figures(
+            _doc(), "h3", lambda name: (1.0, 2.0), tmp_path / "missing.shp",
+            tmp_path / "figures", {"serology": "v"},
+        )  # fmt: skip

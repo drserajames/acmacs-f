@@ -6,7 +6,6 @@ import os
 
 import pytest
 
-from af.chain.backend import StubOptimiser
 from af.chain.config import ChainConfig, ChainConfigError, MapOptions, load_chain_config
 from af.chain.engine import run_chain
 from af.chain.tables import _table_chart, cell_titre, table_chart, tables_from_store
@@ -15,6 +14,7 @@ from af.store.store import Provenance, Store
 from af.tables.model import Antigen, Serum, Table, canonical_json
 
 from .sera_markers import select_block
+from .stub_optimiser import StubOptimiser
 
 DATASET = "testlab/h9-hi-turkey-testlab"
 

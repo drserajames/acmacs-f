@@ -6,7 +6,6 @@ import shutil
 import numpy as np
 import pytest
 
-from af.chain.backend import StubOptimiser
 from af.chain.config import (
     ChainConfig,
     ChainConfigError,
@@ -16,12 +15,12 @@ from af.chain.config import (
 )
 from af.chain.engine import run_chain
 from af.chain.review import build_review
-from af.chain.stub_optimiser import stress_and_gradient, stress_terms
-from af.chain.synthetic import make_tables
 from af.chart.ace import read_chart, write_chart
 from af.chart.titre import Titre
 
 from .sera_markers import select_block, write_markers
+from .stub_optimiser import StubOptimiser, stress_and_gradient, stress_terms
+from .synthetic import make_tables
 
 GROUP = "h9-hi-test-lab"
 OPTS = MapOptions(scratch_starts=4, incremental_starts=3, grid_test=False)

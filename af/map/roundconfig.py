@@ -34,6 +34,7 @@ from af.map.config import (
     Preparation,
     RecordedFrameConfig,
     RotationConfig,
+    TableOnlyBasesConfig,
     TitlesConfig,
     VaccineChooseConfig,
     VaccineDisableConfig,
@@ -370,6 +371,7 @@ def _map(
             "colouring",
             "title",
             "column_bases",
+            "table_only_bases",
             "moves",
             "moves_to",
             "blocks",
@@ -483,6 +485,14 @@ def _map(
                 tuple(c["sera"]),
                 float(c["value"]),
             )
+        )
+    table_only = None
+    if (tb := m.get("table_only_bases")) is not None:
+        _known(tb, {"name", "reason", "decided"}, f"{where} table_only_bases")
+        if missing := [k for k in ("name", "reason", "decided") if not tb.get(k)]:
+            raise ConfigError(f"{where} table_only_bases: missing {', '.join(missing)}")
+        table_only = TableOnlyBasesConfig(
+            tb["name"], tb["reason"], _date(tb["decided"], f"{where} table_only_bases {tb['name']}")
         )
     hides = []
     for h in m.get("hides", ()):
@@ -618,6 +628,7 @@ def _map(
         scheme_stand_in=_path(m["scheme_stand_in"], base) if "scheme_stand_in" in m else None,
         title=m.get("title"),
         column_bases=tuple(column_bases),
+        table_only_bases=table_only,
         moves=tuple(moves),
         moves_to=tuple(moves_to),
         blocks=tuple(blocks),

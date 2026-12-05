@@ -3,7 +3,8 @@
 # The optimiser lives in cpp/optimiser/ with its own CMakeLists.txt. It links
 # `af::alglib` and pybind11, handles OpenMP itself (optional), and installs the
 # extension `af.map._core` with install(TARGETS _core DESTINATION af/map).
-# While cpp/optimiser/ does not exist this file does nothing and needs no compiler.
+# af makes no map without the core, so a tree without cpp/optimiser/ is refused, not built
+# as pure Python (design rule 4).
 #
 # alglib is fetched at a pinned version and checked against its SHA-256, the same
 # tarball ae uses (ae/subprojects/alglib.wrap). Offline builds (e.g. an HPC node
@@ -13,8 +14,7 @@
 #   pip install . -Ccmake.define.FETCHCONTENT_SOURCE_DIR_ALGLIB=/path/to/alglib-cpp
 
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/optimiser/CMakeLists.txt")
-  message(STATUS "af: no cpp/optimiser yet; pure-Python build")
-  return()
+  message(FATAL_ERROR "af: cpp/optimiser/ is missing; af makes no map without its optimiser core")
 endif()
 
 enable_language(CXX)
