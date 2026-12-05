@@ -377,6 +377,7 @@ def _map(
             "layout_stand_in",
             "pinned",
             "colouring",
+            "clade_tables",
             "title",
             "column_bases",
             "table_only_bases",
@@ -647,6 +648,9 @@ def _map(
         vaccine_disable=tuple(disable),
         vaccine_choose=tuple(choose),
         colouring=m.get("colouring"),
+        clade_tables=(
+            source_from_toml(m["clade_tables"], base, where) if "clade_tables" in m else None
+        ),
         hand_labels=_path(m["hand_labels"], base) if "hand_labels" in m else None,
         note=note,
     )

@@ -455,6 +455,10 @@ class MapConfig:
     # one at a time, each once its loss against the round's colours is within the agreed limit
     # (Sarah, 29 Sep: "map by map now").
     colouring: str | None = None
+    # This map's own clade-tables snapshot, overriding the round's [colouring] clade_tables: for
+    # a past round whose shipped maps were styled from two acmacs-data commits (00-v34, 5 Dec;
+    # opt-in by config, never a default). Store-coloured maps only; the report must declare it.
+    clade_tables: CladeTablesSource | None = None
     # The map's labels placed by hand (af.map.hand): one file per map, beside the config. Named
     # means it must exist; a file of comments only has no rows.
     hand_labels: Path | None = None
@@ -481,6 +485,11 @@ class MapConfig:
             raise ValueError(
                 f"map {self.folder!r}: table_only_bases needs a chain (it relaxes from the chain's"
                 " layout)"
+            )
+        if self.clade_tables is not None and self.clade_tables.snapshot is None:
+            raise ValueError(
+                f"map {self.folder!r}: its own clade_tables names a snapshot (a past commit); the "
+                "live form is the round's"
             )
         if self.colouring is not None and self.colouring not in COLOUR_SOURCES:
             raise ValueError(
@@ -615,6 +624,12 @@ class MapsConfig:
             raise ValueError(
                 f"store colouring ({', '.join(m.folder for m in store)}) needs colouring."
                 + ", colouring.".join(missing)
+            )
+        own = [m.folder for m in self.maps if m.clade_tables and self.colour_source(m) != "store"]
+        if own:
+            raise ValueError(
+                "these maps set their own clade_tables but are not coloured from the store: "
+                + ", ".join(own)
             )
         both = [m.folder for m in store if m.scheme_stand_in is not None]
         if both:

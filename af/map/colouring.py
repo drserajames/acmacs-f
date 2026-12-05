@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from af.clades.groups import GroupSet
     from af.clades.nomenclature import CladeSet
     from af.clades.sequence import AlignedSequence
+    from af.clades.snapshot import CladeTables
     from af.map.vaccine_colours import StrainRecord, VaccineColour
     from af.seq.passage_match import PassageMatcher
     from af.serology.outputs import AlignedSequences, SubtypeColouring
@@ -407,13 +408,30 @@ class StoreColours:
             except ChartJoinError as exc:
                 raise MapColouringError(str(exc)) from exc
         self._aligned = aligned_sequences(store, con, self.links)
+        self._rows = labelled_rows()  # the subtype rows the user's tables are read for
         self._user = read_clade_tables(
-            store, cfg.nomenclature, cfg.clade_tables.resolve(), labelled_rows(), self._clade_refs
+            store, cfg.nomenclature, cfg.clade_tables.resolve(), self._rows, self._clade_refs
         )
         self._colourings: dict[tuple[str, str], SubtypeColouring] = {}
         self._sets: dict[str, tuple[CladeSet, GroupSet | None]] = {}
         # sequence dataset -> name key -> (epi_isl, accession, passage), read on first need
         self._strains: dict[str, dict[tuple[str, str, str], list[tuple[str, str, str]]]] = {}
+
+    def with_clade_tables(self, tables: CladeTables) -> StoreColours:
+        """These colours with another clade-tables snapshot: a map's own ``clade_tables``
+        (opt-in by config, for a past round styled from two commits). The store join is shared;
+        only the user's schemes and groups are read again, from ``tables``."""
+        import copy
+
+        from af.serology.outputs import read_clade_tables
+
+        other = copy.copy(self)
+        other._user = read_clade_tables(
+            self._store, self._clones, tables, self._rows, self._clade_refs
+        )
+        other._colourings = {}
+        other._sets = {}
+        return other
 
     def _colouring(self, row: str, scheme_name: str) -> SubtypeColouring:
         from af.serology.outputs import subtype_colouring

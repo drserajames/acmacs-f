@@ -515,3 +515,14 @@ def test_live_clade_tables_need_a_directory_of_their_own(tmp_path: Path) -> None
     )
     with pytest.raises(ConfigError, match="live needs into"):
         load_maps_config(write(tmp_path, GOOD + live))
+
+
+def test_a_map_may_name_its_own_clade_tables_snapshot(tmp_path: Path) -> None:
+    """Opt-in (00-v34): a past round's map styled from another commit than the round's."""
+    own = 'clade_tables = { snapshot = "shared/clade-tables/older" }\n'
+    text = (GOOD + STORE_COLOURING).replace('folder = "', own + 'folder = "', 1)
+    config, _ = load_maps_config(write(tmp_path, text))
+    tables = config.maps[0].clade_tables
+    assert tables is not None
+    assert tables.snapshot == (tmp_path / "shared/clade-tables/older").resolve()
+    assert all(m.clade_tables is None for m in config.maps[1:])
