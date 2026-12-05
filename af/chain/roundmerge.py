@@ -42,8 +42,25 @@ repeats of a table and not others. Each step records, per rule, the points remov
 of them each source (each listed occurrence, and the previous map) holds. Cell drops and
 sequence rules remain a chain's.
 
-Orientation is not baked: the previous map is recorded as the orientation reference, for the
-figure to orient to downstream.
+Orientation IS baked into the coordinates, when the merge is seeded from a previous map:
+`[previous_chart] bake_transformation` defaults to True, so the seed step applies that map's
+stored transformation to its coordinates (af.chain.seed.bake_transformation, af.chain.engine).
+This is the general chain-seed rule of 510d59f (24 Oct 2026) -- every later step sits in the
+frame the seed was drawn in -- and it is not specific to a round merge, nor to validation.
+Measured on the installed merges (Q428, answered (a) by Sarah, 5 Dec 2026): step 0's layout is
+the previous map's DRAWN layout to 8.9e-16, and the two `previous-incremental` merges fit that
+drawn layout at -0.93 and -0.42 degrees, against ~180 to its raw one. A `previous-simple` merge
+inherits nothing, because it maps from random starts.
+
+The older pipeline reaches the same drawn map by the other route: its incremental merge copies
+the previous map's RAW coordinates and carries that map's transformation onto the result as a
+setting (`merge.cc merge_projections_type2`). So the two agree on what is DRAWN and differ in
+what is STORED -- af's stored layout is already in the drawn frame, the older pipeline's is not.
+
+What the figure draws is a separate choice: af.map orients a map to the PREVIOUS ROUND's map by
+a rigid fit (af.map.build.orientation_for), or replays the chart's own transformation under
+`defaults.orientation_reference = "recorded"`. Neither reads the `orientation_reference` this
+module records, so the baked frame does not reach a page through it.
 
 Example (`.../chains/<lab>/<group>/<variant>.toml`)::
 
@@ -426,7 +443,9 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
         # publish records it as an input, as it does a chain's seed
         "first_map": None if cfg.previous is None else str(cfg.previous),
         **({"previous_chart": cfg.previous_chart.to_json()} if cfg.previous_chart else {}),
-        # Orientation is a figure-time choice: the previous map is named, never baked in
+        # The previous map, named for a reader of this record. The seed step DOES bake that
+        # map's transformation into the coordinates (module docstring, Q428 a); af.map does not
+        # read this key, and orients a figure to the previous round instead.
         "orientation_reference": None if cfg.previous is None else str(cfg.previous),
         "tables_source": cfg.tables_source,
         "selection": {"dataset": cfg.dataset, "sources": [t.table_id for t in cfg.sources]},
