@@ -27,6 +27,7 @@ from af.chart.ace import read_chart, write_chart
 from af.chart.merge import MergeOptions, MergeType, merge_many
 from af.store.store import Store
 from af.store.work import Work
+from af.tables.model import Serum
 
 from .sera_markers import write_markers
 from .test_tables import DATASET, make_table, publish
@@ -284,3 +285,144 @@ def test_a_previous_map_sharing_no_table_cannot_be_bridged(area):
     write_chart(chart, area.previous)
     with pytest.raises(ChainConfigError, match="shares no table"):
         load(area, write_round(area, "r", "previous-simple", [tid(2)], 3))
+
+
+# ----------------------------------------------------------------------
+# [[select.remove]]: applied to the merged chart, previous map included (the older pipeline's
+# order); a rule must remove something from some source, and is counted per source
+
+
+def rule(selector: str, what: str = "antigens") -> str:
+    return f'[[select.remove]]\nwhat = "{what}"\n{selector}\nreason = "test"\n'
+
+
+# TEST-100..102 are table 1's own antigens: in the previous map (tables 0 and 1) and in table 1
+ONLY_TABLE_1 = 'name = "TEST-10"'
+
+
+def _step(results):
+    return json.loads((results[-1].directory / "step.json").read_text())
+
+
+def test_a_rule_removes_points_the_previous_map_holds(area):
+    # the listed tables lack them: only the previous map does (a chain would refuse this rule)
+    path = write_round(area, "r", "previous-simple", [tid(2), tid(3)], 4, extra=rule(ONLY_TABLE_1))
+    results = run(area, path)
+    merged = read_chart(results[-1].directory / "merge.ace")
+    assert not [a for a in merged.antigens if a.name.startswith("TEST-10")]
+    record = _step(results)
+    [removed] = record["removed"]
+    assert sorted(removed["points"]) == [f"TEST-10{i} E2" for i in range(3)]
+    assert [(s["source"], s["points"]) for s in removed["per_source"]] == [
+        ("previous", 3),
+        (tid(2), 0),
+        (tid(3), 0),
+    ]
+    assert record["acceptance"]["passed"]  # acceptance reads the merge before the removal
+    assert record["merge"]["antigens"] == merged.n_antigens + 3
+    assert record["after_select"] == {"antigens": merged.n_antigens, "sera": merged.n_sera}
+
+
+def test_a_rule_is_counted_in_every_repeat_and_the_previous_map(area):
+    path = write_round(area, "r", "previous-incremental", REPEATING, 6, extra=rule(ONLY_TABLE_1))
+    [removed] = _step(run(area, path))["removed"]
+    assert [(s["source"], s["points"]) for s in removed["per_source"]] == [
+        ("previous", 3),
+        (tid(1), 3),
+        (tid(2), 0),
+        (tid(3), 0),
+        (tid(2), 0),  # a repeat, counted as listed
+    ]
+
+
+def test_the_incremental_start_keeps_the_previous_layout_of_the_points_kept(area):
+    path = write_round(area, "r", "previous-incremental", REPEATING, 6, extra=rule(ONLY_TABLE_1))
+    results = run(area, path)
+    seed = read_chart(results[0].directory / CHOSEN)
+    merged = read_chart(results[-1].directory / "merge.ace")
+    [start] = merged.projections
+    old = seed.projections[0].layout
+    keep = [i for i, a in enumerate(seed.antigens) if not a.name.startswith("TEST-10")]
+    assert len(keep) == seed.n_antigens - 3
+    np.testing.assert_array_equal(start.layout[: len(keep)], old[keep])
+    sera_at = merged.n_antigens
+    n_ag = seed.n_antigens
+    np.testing.assert_array_equal(start.layout[sera_at : sera_at + seed.n_sera], old[n_ag:])
+    assert np.isnan(start.layout[len(keep) : merged.n_antigens]).all()
+
+
+def test_a_rule_matching_nothing_in_any_source_is_refused_before_running(area):
+    path = write_round(area, "r", "previous-simple", [tid(2)], 3, extra=rule('name = "NOWHERE"'))
+    with pytest.raises(ChainConfigError, match="match nothing in any source"):
+        load(area, path)
+
+
+def test_a_rule_matching_only_a_spelling_the_bridge_converts_is_refused_before_running(area):
+    # 06's review (5 Dec 2026): the previous map's serum ids carry the lab code and step 0's bridge
+    # drops it, so a rule matching only that spelling removes nothing from the merged chart. Until
+    # then it passed the load (checked on the raw file) and failed after the merge.
+    extra = rule(f'designation = "{PREFIX}"', "sera")
+    path = write_round(area, "r", "previous-simple", [tid(2), tid(3)], 4, extra=extra)
+    with pytest.raises(ChainConfigError, match="match nothing in any source"):
+        load(area, path)
+
+
+def test_a_rule_matching_only_a_serum_the_ferret_policy_removes_is_refused_before_running(area):
+    pooled = make_table(5)
+    pooled.sera.append(Serum("TESTPOOL-1", "TESTPOOL-1", serum_id="LOT9", passage="E3"))
+    for row in pooled.titres:
+        row.append(["80"])
+    publish(area.root / "store", [make_table(k) for k in range(5)] + [pooled])
+    path = write_round(
+        area, "r", "previous-simple", [tid(2), tid(5)], 4, extra=rule('name = "TESTPOOL-1"', "sera")
+    )
+    with pytest.raises(ChainConfigError, match="match nothing in any source"):
+        load(area, path)
+
+
+def test_cell_drops_and_sequence_rules_stay_a_chains(area):
+    drop = (
+        '[[select.drop_cell]]\ntable = "x"\nantigen = "a"\nserum = "s"\nreason = "r"\n'
+        'decided = "d"\n'
+    )
+    path = write_round(area, "r", "previous-simple", [tid(2)], 3, extra=drop)
+    with pytest.raises(ChainConfigError, match="drop_cell and remove_by_sequence are a chain's"):
+        load(area, path)
+
+
+def test_adding_a_rule_remakes_the_merge_step_only(area):
+    plain = write_round(area, "r", "previous-incremental", REPEATING, 6)
+    assert [r.reused for r in run(area, plain)] == [False, False]
+    ruled = write_round(area, "r", "previous-incremental", REPEATING, 6, extra=rule(ONLY_TABLE_1))
+    assert [r.reused for r in run(area, ruled)] == [True, False]
+
+
+def test_the_last_step_egg_class_is_a_round_files(area):
+    # every serum is E3 and the tables' own antigens are E2: last step in eggs, so removed
+    path = write_round(
+        area, "r", "previous-simple", [tid(2)], 3, extra=rule('passage = "egg-last-step"')
+    )
+    merged = read_chart(run(area, path)[-1].directory / "merge.ace")
+    assert all(not a.passage.startswith("E") for a in merged.antigens)
+    with pytest.raises(ChainConfigError, match="validation round merges only"):
+        ChainConfig("c", load(area, path).sources[:1], OPTS, seed=1, remove=load(area, path).remove)
+
+
+def test_the_diagnostics_pair_the_kept_previous_points_with_the_map(area):
+    # the diagnostics pair the previous map with the new one by position; a rule that removes
+    # previous points must not shift the pairing, and the stress change is still measured
+    from af.chain.roundmerge import _previous_kept
+
+    path = write_round(area, "r", "previous-incremental", REPEATING, 6, extra=rule(ONLY_TABLE_1))
+    results = run(area, path)
+    cfg = load(area, path)
+    kept = _previous_kept(cfg, read_chart(results[0].directory / CHOSEN))
+    chosen = read_chart(results[-1].directory / CHOSEN)
+    assert kept is not None and kept.projections[0].stress is not None
+    assert [a.designation() for a in kept.antigens] == [
+        a.designation() for a in chosen.antigens[: kept.n_antigens]
+    ]
+    assert [s.designation() for s in kept.sera] == [
+        s.designation() for s in chosen.sera[: kept.n_sera]
+    ]
+    assert "stress_per_term_change" in _step(results)["diagnostics"]

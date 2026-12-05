@@ -30,6 +30,7 @@ from af.chart.model import Chart
 from af.clades.colours import ColourScheme as CladeColourScheme
 from af.clades.colours import ColourSchemeError, scheme_from_rows, shadowed_entries
 from af.geo.colours import BASIS_GROUP_NO_CLADE, STATE_UNOBSERVED, DotStyle
+from af.map.chart_join import ChartJoin, ChartJoinError, ChartNameRules, ChartResolution
 from af.map.config import ColouringConfig
 from af.map.style import ColourRow, ColourScheme, SequenceLink
 from af.seq.matching_rules import MatchingRules
@@ -125,6 +126,9 @@ class ChartColours:
 NO_SEQUENCE = "no sequence"
 TIE = "tie"
 CONFLICT = "conflict"
+#: A point of a chart af did not build that the chart-names join (:mod:`af.map.chart_join`)
+#: found no af preparation for: not a preparation af holds unsequenced, so counted apart.
+NO_AF_ROW = "no af row"
 
 
 #: A further :class:`PointSequence` reason: the chosen record is in the join, but the sequence
@@ -329,6 +333,7 @@ class StoreColours:
 
     store_read: dict[str, Any] | None = None  # the guarded read, set by the constructor
     pins: Pins = Pins()  # the caller's pinned versions (none: everything read from CURRENT)
+    _join: ChartJoin | None = None  # the chart-names join, when the config names a table
 
     def __init__(
         self,
@@ -338,6 +343,7 @@ class StoreColours:
         *,
         versions: Mapping[str, str] | None = None,
         ignore_busy: bool = False,
+        chart_names: ChartNameRules | None = None,
     ) -> None:
         """``rules`` are the matcher's tables, loaded once by the caller
         (:func:`af.seq.matching_rules.matching_rules`), the same loader geo uses.
@@ -350,13 +356,24 @@ class StoreColours:
         after CURRENT moves (design rule 5): ``{"serology/all": v, "sequences/h3": v,
         "clades/h3": v, ...}``. See :func:`pinned_refs` for what is refused. af's own round
         builds never pin: they colour from CURRENT behind the serology staleness guard
-        (:func:`af.serology.update.require_current`), which a pinned serology skips."""
+        (:func:`af.serology.update.require_current`), which a pinned serology skips.
+
+        ``chart_names`` (:func:`af.map.chart_join.chart_name_rules`) joins the points of charts
+        af did not build to af's preparations; it is checked against the serology read here.
+        Without it a chart's points are looked up as written.
+        """
         self.pins = pinned_refs(store, versions or {})
         with store.reading("map-colours", override=ignore_busy) as guard:
-            self._read(store, cfg, rules)
+            self._read(store, cfg, rules, chart_names)
         self.store_read = guard.to_json()
 
-    def _read(self, store: Store, cfg: ColouringConfig, rules: MatchingRules) -> None:
+    def _read(
+        self,
+        store: Store,
+        cfg: ColouringConfig,
+        rules: MatchingRules,
+        chart_names: ChartNameRules | None = None,
+    ) -> None:
         from af.serology import query
         from af.serology.joins import link_from_store, preparation_sequences
         from af.serology.outputs import aligned_sequences, labelled_rows, read_clade_tables
@@ -382,6 +399,13 @@ class StoreColours:
         }
         self._con = con  # its clade_rows view also serves vaccines' strain records (Q184)
         self._sequences = preparation_sequences(con, rules.passages)
+        if chart_names is not None:
+            try:
+                self._join = ChartJoin(
+                    chart_names, rules.lab_codes, (p.key() for p in query.preparations(con))
+                )
+            except ChartJoinError as exc:
+                raise MapColouringError(str(exc)) from exc
         self._aligned = aligned_sequences(store, con, self.links)
         self._user = read_clade_tables(
             store, cfg.nomenclature, cfg.acmacs_data, labelled_rows(), self._clade_refs
@@ -496,14 +520,39 @@ class StoreColours:
             for a in chart.antigens
             if str(a.extra.get("L", "")) != row.ace_lineage
         )
-        keys = [preparation_key(chart, "antigen", i) for i in range(chart.n_antigens)]
+        keys, joined = self._chart_keys(chart)
         found = self.for_preparations(
             keys, row.key, scheme, groups=groups, lineage_minority=dict(sorted(minority.items()))
         )
+        provenance = found.provenance
+        if joined is not None:
+            provenance = {**provenance, "chart_join": joined.counts}
         return ChartColours(
-            found.scheme, found.labels, found.sequenced, found.provenance, found.basis,
-            found.styles, tuple(sequence_link(self._sequences.get(k)) for k in keys),
+            found.scheme, found.labels, found.sequenced, provenance, found.basis,
+            found.styles, self._chart_links(keys, joined),
         )  # fmt: skip
+
+    def _chart_keys(self, chart: Chart) -> tuple[list[PreparationKey], ChartResolution | None]:
+        """The preparation each antigen of ``chart`` is: as written, or through the chart-names
+        join when the config names a table (an unresolved point keeps its own key)."""
+        if self._join is None:
+            return [preparation_key(chart, "antigen", i) for i in range(chart.n_antigens)], None
+        try:
+            joined = self._join.resolve(chart)
+        except ChartJoinError as exc:
+            raise MapColouringError(str(exc)) from exc
+        return [joined.key_or_point(chart, i) for i in range(chart.n_antigens)], joined
+
+    def _chart_links(
+        self, keys: Sequence[PreparationKey], joined: ChartResolution | None
+    ) -> tuple[SequenceLink, ...]:
+        """Each antigen's sequence, or why none; a point the join found no af row for says so."""
+        return tuple(
+            SequenceLink.none(NO_AF_ROW)
+            if joined is not None and joined.keys[i] is None
+            else sequence_link(self._sequences.get(k))
+            for i, k in enumerate(keys)
+        )
 
     def for_preparations(
         self,
@@ -623,6 +672,11 @@ class StoreColours:
             rows, tuple(labels), tuple(sequenced), provenance, tuple(basis), tuple(styles),
             datasets,
         )  # fmt: skip
+
+    @property
+    def chart_join(self) -> ChartJoin | None:
+        """The chart-names join this run applies, if its config names a table."""
+        return self._join
 
     @property
     def sequences(self) -> Mapping[PreparationKey, PreparationSequence]:
@@ -807,10 +861,8 @@ class StoreColours:
         :data:`NO_AMINO_ACIDS` (a record whose version holds no aligned protein for it).
         """
         row = chart_subtype(chart).key
-        antigens = tuple(
-            self._point_sequence(sequence_link(self._sequences.get(key)))
-            for key in (preparation_key(chart, "antigen", i) for i in range(chart.n_antigens))
-        )
+        keys, joined = self._chart_keys(chart)
+        antigens = tuple(self._point_sequence(link) for link in self._chart_links(keys, joined))
         strains = self._strain_index(row) if chart.sera else {}
         sera = []
         for serum in chart.sera:
@@ -841,6 +893,8 @@ class StoreColours:
             "sera": dict(_reason_counts(sera)),
             "pins": self.pins.to_json(),
         }
+        if joined is not None:
+            provenance["chart_join"] = joined.counts
         return ChartSequences(AA_NUMBERING, antigens, tuple(sera), provenance)
 
     def _point_sequence(
@@ -986,7 +1040,7 @@ class StoreColours:
         (:mod:`af.serology.joins`), so this is the chart's row today; a Yamagata-lineage antigen
         on a B/Victoria chart would add byam. The row is always in, so a chart with no
         sequenced antigen still names what it was coloured against."""
-        keys = [preparation_key(chart, "antigen", i) for i in range(chart.n_antigens)]
+        keys, _ = self._chart_keys(chart)
         return self.preparation_datasets(keys, row)
 
     def preparation_datasets(self, keys: Sequence[PreparationKey], row: str) -> frozenset[str]:

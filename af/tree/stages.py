@@ -460,13 +460,15 @@ def tree_steps(
     *,
     jobs_from: Path | None = None,
     run_config: Path | None = None,
+    launch: Mapping[str, Any] | None = None,
 ) -> list[Step]:
     """The steps for one subtype, in order, named ``<subtype>.<stage>``. Inputs named by role.
 
     ``jobs_from``: the config file. When given, build, asr and populate run as jobs through the
     pipeline's runner (:func:`_as_job`); when None, every step does its work in this process,
     which is what the job itself does. ``run_config``: the config file, recorded in the
-    published version's PROVENANCE (af.util.launch); ``jobs_from`` implies it.
+    published version's PROVENANCE (af.util.launch); ``jobs_from`` implies it. ``launch``: a
+    ready-made launch record, used instead (af.ops.job passes one naming its spec too).
     """
     run_config = run_config or jobs_from
     sub = settings.for_subtype(subtype)
@@ -475,7 +477,7 @@ def tree_steps(
         _build_step(subtype, settings, sub, inputs, layout),
         _asr_step(sub, settings.resources_for(subtype, ASR).threads, layout),
         _populate_step(subtype, sub, inputs, clades, layout),
-        _publish_step(subtype, inputs, clades, layout, store_root, run_config),
+        _publish_step(subtype, inputs, clades, layout, store_root, run_config, launch),
     ]
     if clades is not None:
         if inputs.clade_agreement is None:  # SubtypeInputs already refuses this; not an assert,
@@ -925,6 +927,7 @@ def _publish_step(
     layout: Layout,
     store_root: Path,
     run_config: Path | None,
+    launch: Mapping[str, Any] | None = None,
 ) -> Step:
     def action(_: StepContext) -> None:
         started = datetime.datetime.now(datetime.UTC)
@@ -960,7 +963,9 @@ def _publish_step(
                 parameters={"subtype": subtype, "purpose": inputs.purpose},
                 started=started,
                 finished=datetime.datetime.now(datetime.UTC),
-                launch=None if run_config is None else launch_record(LAUNCHER, run_config),
+                launch=launch
+                if launch is not None or run_config is None
+                else launch_record(LAUNCHER, run_config),
             )
             ref = builder.publish(provenance, summary=summary)
         layout.published.parent.mkdir(parents=True, exist_ok=True)
@@ -1034,6 +1039,8 @@ def pipeline_for(
     config: TreeRunConfig,
     subtypes: Sequence[str],
     runner: Runner | None = None,
+    *,
+    launch: Mapping[str, Any] | None = None,
 ) -> Pipeline:
     """One pipeline over ``subtypes``; build, asr and populate run as jobs."""
     steps: list[Step] = []
@@ -1048,6 +1055,7 @@ def pipeline_for(
             config.paths.store,
             config.paths.nomenclature,
             jobs_from=config_path,
+            launch=launch,
         )
     root = trees_root(config.paths)
     return Pipeline(
@@ -1075,6 +1083,7 @@ def run(
     until: str | None = None,
     force: Collection[str] = (),
     runner: Runner | None = None,
+    launch: Mapping[str, Any] | None = None,
 ) -> dict[str, list[StepOutcome]]:
     """Run what is out of date, for every subtype at once. ``until`` and ``force`` name stages.
 
@@ -1082,7 +1091,7 @@ def run(
     """
     config = load_run_config(config_path)
     chosen = list(subtypes) if subtypes else sorted(config.inputs)
-    pipeline = pipeline_for(Path(config_path), config, chosen, runner)
+    pipeline = pipeline_for(Path(config_path), config, chosen, runner, launch=launch)
     targets = None if until is None else [step_name(s, until) for s in chosen]
     forced = [step_name(s, stage) for s in chosen for stage in force]
     forced = [name for name in forced if name in pipeline.steps]

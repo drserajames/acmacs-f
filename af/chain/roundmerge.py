@@ -33,6 +33,15 @@ Acceptance (recorded, and fatal when it fails, before any relax is paid for): th
 source list is the previous map's sources followed by each listed table's, in the listed order,
 one layer per source, and its length is `[acceptance] expected_sources`.
 
+Points left out (`[[select.remove]]`, af.chain.select): applied to the MERGED chart, after
+acceptance and before the relax, so the previous map's points are subject to them too. That is
+the older pipeline's order (it merged every source, then removed the selected points from the
+result). A rule that removes nothing from the merged chart, i.e. from no source, previous map
+included, is an error (design rule 1), checked when the file is read; a rule may match some
+repeats of a table and not others. Each step records, per rule, the points removed and how many
+of them each source (each listed occurrence, and the previous map) holds. Cell drops and
+sequence rules remain a chain's.
+
 Orientation is not baked: the previous map is recorded as the orientation reference, for the
 figure to orient to downstream.
 
@@ -69,6 +78,7 @@ import logging
 import shutil
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -110,6 +120,7 @@ from af.chain.engine import (
     seed_split,
     step_dir,
 )
+from af.chain.seed import seed_stress
 from af.chain.select import Selection, SeraPolicy
 from af.chart.ace import read_chart, read_json, write_chart
 from af.chart.merge import (
@@ -184,8 +195,8 @@ class RoundSettings:
     acceptance: Acceptance
     previous: Path | None = None
     previous_chart: SeedChart | None = None
-    # only the ferret-only policy: point rules (remove, drop_cell, remove_by_sequence) are a
-    # chain's, and a round merge with them would need its own reading of rule 1 across repeats
+    # the ferret-only policy and `[[select.remove]]` (applied to the merged chart); drop_cell
+    # and remove_by_sequence are a chain's
     select: Selection = field(default_factory=Selection)
 
 
@@ -206,6 +217,7 @@ class RoundMergeConfig:
     previous: Path | None = None
     previous_chart: SeedChart | None = None
     previous_sources: int = 0
+    remove: list[select.RemoveRule] = field(default_factory=list)  # on the merged chart
     # the store tables a bridge may pair with the previous map's layers: the dataset's tables
     # dated from the previous map's first source on (none earlier can be in it)
     bridge_tables: list[TableRef] = field(default_factory=list)
@@ -290,10 +302,10 @@ def load_round_config(
             f"{path}: [previous_chart] af_only_tables is a chain's (a round merge steps nothing)"
         )
     sel = s.select
-    if sel.remove or sel.drop_cell or sel.remove_by_sequence:
+    if sel.drop_cell or sel.remove_by_sequence:
         raise ChainConfigError(
-            f"{path}: [select] in a round merge takes only the ferret-only policy"
-            " (non_ferret_sera, non_ferret_reason, non_ferret_markers)"
+            f"{path}: [select] in a round merge takes the ferret-only policy and"
+            " [[select.remove]] only; drop_cell and remove_by_sequence are a chain's"
         )
     if dataset is not None and s.tables.dataset != dataset.rsplit("/", 1)[0]:
         raise ChainConfigError(
@@ -339,7 +351,7 @@ def load_round_config(
             f" merge would have {total} ({previous_sources} from the previous map +"
             f" {len(sources)} listed)"
         )
-    return RoundMergeConfig(
+    cfg = RoundMergeConfig(
         name=s.name,
         seed=s.seed,
         shape=s.shape,
@@ -353,8 +365,50 @@ def load_round_config(
         previous=s.previous,
         previous_chart=s.previous_chart,
         previous_sources=previous_sources,
+        remove=list(sel.remove),
         bridge_tables=bridge_tables,
     )
+    _check_rules_match(path, cfg)
+    return cfg
+
+
+def _check_rules_match(path: Path, cfg: RoundMergeConfig) -> None:
+    """Design rule 1 for a round merge: every rule removes something from the merged chart, so
+    from at least one source. Checked on the sources as the merge step sees them: the previous map
+    as step 0 makes it (bridged to the store's identities when [previous_chart] bridge = true) and
+    each distinct table after the ferret-only policy. Read once per distinct table: a repeat holds
+    the same points. A rule matching only a spelling the bridge converts, or only a serum the
+    policy removes, is refused here, not after the merge."""
+    if not cfg.remove:
+        return
+    left = list(cfg.remove)
+    for chart in _sources_as_merged(path, cfg):
+        left = [r for r in left if not select.removed_by([r], chart)[0]["points"]]
+        if not left:
+            return
+    raise ChainConfigError(
+        f"{path}: select.remove rule(s) match nothing in any source of the round (the previous"
+        " map as step 0 makes it, and every listed table after the ferret-only policy): "
+        + "; ".join(str(r.to_json()) for r in left)
+    )
+
+
+def _sources_as_merged(path: Path, cfg: RoundMergeConfig) -> Iterator[Chart]:
+    """The previous map and each distinct listed table, as `_round_merge_step` receives them."""
+    if cfg.previous is not None:
+        previous = read_chart(cfg.previous)
+        # step 0's conversion (engine._bridged_first_step); its layout does not matter here
+        if cfg.bridged:
+            assert cfg.previous_chart is not None
+            try:
+                previous = bridge.bridge_seed(
+                    previous, seed_split(cfg.engine_view()), cfg.previous_chart.drop_serum_id_prefix
+                ).chart
+            except bridge.BridgeError as e:
+                raise ChainConfigError(f"{path}: bridging the previous map: {e}") from None
+        yield previous
+    for p in dict.fromkeys(t.path for t in cfg.sources):
+        yield select.apply_sera_policy(cfg.sera_policy, read_chart(p))[0]
 
 
 def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
@@ -378,6 +432,7 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
         "selection": {"dataset": cfg.dataset, "sources": [t.table_id for t in cfg.sources]},
         "options": option_parameters(cfg.options),
         "non_ferret_sera": cfg.sera_policy.to_json(),
+        **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
         "tables": [
             {
                 "position": k,
@@ -496,6 +551,8 @@ def _round_merge_step(
     merged.projections = []
     if shape.merge == MergeType.INCREMENTAL:
         assert previous is not None and cfg.previous_chart is not None
+        # on the whole merge, which keeps the previous map's points first and in order; a rule
+        # below then takes each removed point's row out with it (Chart.select)
         merged.projections = [
             incremental_projection(previous, merged, cfg.previous_chart.projection)
         ]
@@ -508,6 +565,13 @@ def _round_merge_step(
             f"{cfg.name}: the merged sources are not the configured list:"
             f" {'; '.join(accepted['problems'])} (see {directory / 'acceptance.json'})"
         )
+    whole = merged
+    removed: list[dict] = []
+    if cfg.remove:
+        merged, removed = remove_points(
+            cfg.name, cfg.remove, whole, list(zip(labels, charts, strict=True))
+        )
+        write_chart(merged, directory / "merge.ace")  # the chart the relax maps
 
     arrays = merged.optimiser_arrays(
         o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
@@ -570,12 +634,20 @@ def _round_merge_step(
         "start_stresses": {shape.relax: [r["stress"] for r in maps]},
         **_search(mapper.optimiser, {shape.relax: maps}),
         "trapped_loop": {shape.relax: _loop(maps)},
-        "merge": _merge_record(merged, report, labels),
+        "merge": _merge_record(whole, report, labels),
+        **(
+            {
+                "removed": removed,
+                "after_select": {"antigens": merged.n_antigens, "sera": merged.n_sera},
+            }
+            if cfg.remove
+            else {}
+        ),
         "non_ferret_sera": sera,
         "acceptance": accepted,
     }
     diagnostics = step_diagnostics(
-        chart, previous, None, None, arrays, mapper.optimiser, view, report
+        chart, _previous_kept(cfg, previous), None, None, arrays, mapper.optimiser, view, report
     )
     # control_flags are the flags one step's own table newly completes; with every source merged
     # at once they would be the last table's read as the whole map's (as for merge_all)
@@ -586,6 +658,48 @@ def _round_merge_step(
         diagnostics["group_moves"] = group_moves(chart, _loop(maps).get("groups"))
     record["diagnostics"] = diagnostics
     _write_step_record(directory, record, mapper)
+
+
+def _previous_kept(cfg: RoundMergeConfig, previous: Chart | None) -> Chart | None:
+    """The previous map as the diagnostics must see it: they pair its points with the map's by
+    position (a merge keeps the previous points first and in order). A rule that removed some of
+    them shifts the rest, so the diagnostics get the previous map's best layout with the same
+    rules applied, which keeps the remaining points first and in order. Chart.select leaves that
+    layout's stress unknown; it is recomputed on the points kept (af.chain.seed.seed_stress, the
+    layout unchanged), so the stress-per-term change compares like with like."""
+    if previous is None or not cfg.remove:
+        return previous
+    best = dataclasses.replace(previous, projections=[previous.best()])
+    kept = select.apply(cfg.remove, best)[0]
+    [projection] = kept.projections
+    projection.stress = seed_stress(kept, projection)[0]
+    return kept
+
+
+def remove_points(
+    name: str, rules: list[select.RemoveRule], merged: Chart, sources: list[tuple[str, Chart]]
+) -> tuple[Chart, list[dict]]:
+    """`merged` without the points the rules remove, as the older pipeline removed them: from the
+    merged chart, previous map included. Per rule, the designations removed and, per source in
+    merge order (repeats as listed), how many of them it holds. A rule removing nothing is an
+    error (design rule 1; load_round_config checked the sources, this checks the merge)."""
+    filtered, report = select.apply(rules, merged)
+    empty = [r for r in report if not r["points"]]
+    if empty:
+        raise RoundMergeError(
+            f"{name}: select.remove rule(s) remove nothing from the merged chart:"
+            f" {'; '.join(str({k: v for k, v in r.items() if k != 'points'}) for r in empty)}"
+        )
+    for rule, r in zip(rules, report, strict=True):
+        r["per_source"] = [
+            {
+                "position": k,
+                "source": label,
+                "points": len(select.removed_by([rule], c)[0]["points"]),
+            }
+            for k, (label, c) in enumerate(sources)
+        ]
+    return filtered, report
 
 
 def _ace(path: Path) -> object:
@@ -678,6 +792,9 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
                 "index": index,
                 "sources": [t.table_id for t in cfg.sources],
                 "expected_sources": cfg.expected_sources,
+                # the merge step's alone (step 0 is the previous map, untouched by the rules),
+                # and only when there are rules, so a round without them keeps its steps
+                **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
             },
         )
     )

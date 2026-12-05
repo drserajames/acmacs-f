@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -519,12 +520,22 @@ class ColouringConfig:
     # A past round's sequence pin manifest (af.seq.round_pin): store colouring uses only the
     # sequence records the round held. None: every stored record is a candidate.
     sequence_pin: Path | None = None
+    # A round's chart-names table (af.map.chart_join): how the points of charts af did not build
+    # (ae/AD's) are joined to af's preparations, named by path AND content hash, both required,
+    # so the file read is the one reviewed (Sarah, Q417). None: charts are joined as written.
+    chart_names: Path | None = None
+    chart_names_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if self.source not in COLOUR_SOURCES:
             raise ValueError(
                 f"colouring.source {self.source!r}: expected one of {', '.join(COLOUR_SOURCES)}"
             )
+        if (self.chart_names is None) != (self.chart_names_sha256 is None):
+            raise ValueError("colouring: chart_names and chart_names_sha256 go together")
+        sha = self.chart_names_sha256
+        if sha is not None and not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
+            raise ValueError("colouring.chart_names_sha256: a sha256, 64 lower-case hex digits")
 
     def missing_for_store(self) -> list[str]:
         """The inputs store colouring needs that are not configured."""
