@@ -178,3 +178,36 @@ def test_the_command_makes_and_checks(tmp_path: Path, capsys: pytest.CaptureFixt
     assert S.main(["make", "--acmacs-data", str(repo), "--commit", first, "--into", str(into)]) == 0
     assert capsys.readouterr().out.strip() == f"{into / first[:12]}\tacmacs-data@{first}"
     assert S.main(["check", str(into / first[:12]), "--acmacs-data", str(repo)]) == 0
+
+
+def test_two_processes_making_one_snapshot_at_once_agree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """02's review: the other process wins the rename; ours is then a no-op, not an OSError."""
+    repo, first, _ = acmacs_data(tmp_path)
+    other = S.make(repo, first, tmp_path / "elsewhere")
+    target = tmp_path / "clade-tables" / first[:12]
+    rename = Path.rename
+
+    def racing(self: Path, to: Path) -> Path:
+        if Path(to) == target and not target.exists():
+            import shutil
+
+            shutil.copytree(other.directory, target)  # the other process's snapshot lands first
+        return rename(self, to)
+
+    monkeypatch.setattr(Path, "rename", racing)
+    tables = S.make(repo, first, tmp_path / "clade-tables")
+    assert tables.directory == target and tables.files == other.files
+    assert [p.name for p in target.parent.iterdir()] == [first[:12]]  # no staging left behind
+
+
+def test_a_record_naming_a_non_hex_commit_is_refused(tmp_path: Path) -> None:
+    repo, first, _ = acmacs_data(tmp_path)
+    tables = S.make(repo, first, tmp_path / "clade-tables")
+    source = tables.directory / S.SOURCE
+    record = json.loads(source.read_text())
+    record["commit"] = "z" * 40
+    source.write_text(json.dumps(record))
+    with pytest.raises(S.CladeTablesError, match="40 hex digits"):
+        S.load(tables.directory)

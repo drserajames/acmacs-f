@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from af.clades.snapshot import CladeTablesSource
 from af.geo import build as geo_build
 from af.map.colouring import StoreColours
 from af.map.style import ColourRow, ColourScheme
@@ -44,8 +45,6 @@ title = "Geo"
 slots = ["geo/h3"]
 grid = [1, 2]
 """
-
-from af.clades.snapshot import CladeTablesSource  # noqa: E402
 
 # never resolved here: StoreColours is a stand-in in these tests
 TABLES = CladeTablesSource(snapshot=Path("clade-tables-unused"))
@@ -292,3 +291,16 @@ def test_a_rounds_sequence_pin_reaches_the_matcher(
     pin = tmp_path / "pin.toml"
     _geo(tmp_path, monkeypatch, sequence_pin=pin, rules_read=read)
     assert read == [(tmp_path, pin)]
+
+
+def test_the_cli_refuses_live_clade_tables_without_a_directory(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A usage error, not a traceback (10's review)."""
+    argv = ["--store", "s", "--af-data", "a", "--clones", "c", "--clade-tables-live", "x"]
+    argv += ["--coastline", "c.shp", "--first", "2021-01", "--last", "2021-02"]
+    argv += ["--figures", "f", "--work", "w", "--figure-config", "f.toml"]
+    with pytest.raises(SystemExit) as exit_:
+        geo_build.main(argv)
+    assert exit_.value.code == 2
+    assert "live needs into" in capsys.readouterr().err

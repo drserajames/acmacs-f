@@ -39,6 +39,7 @@ from typing import Any
 from af.store.ref import ExternalInput
 from af.util.artefacts import sha256_path
 
+_HEX = "0123456789abcdef"
 REPOSITORY = "acmacs-data"
 SOURCE = "SOURCE.json"
 SEMANTIC_CLADES = "semantic_clades.py"
@@ -123,7 +124,7 @@ def load(directory: Path) -> CladeTables:
     if record.get("repository") != REPOSITORY:
         raise CladeTablesError(f"{source}: repository is not {REPOSITORY!r}")
     commit = record.get("commit")
-    if not isinstance(commit, str) or len(commit) != 40:
+    if not isinstance(commit, str) or len(commit) != 40 or not set(commit) <= set(_HEX):
         raise CladeTablesError(f"{source}: commit must be 40 hex digits")
     files = record.get("files")
     if not isinstance(files, dict) or not set(REQUIRED) <= set(files):
@@ -177,12 +178,9 @@ def write(
             "on top of commit, Q438 b), the rest from git show <commit>:<file>; never edited"
         )
     directory = Path(directory)
+    wanted = (commit, record["files"], tuple(sorted(uncommitted)))
     if directory.exists():
-        existing = load(directory)
-        same = (existing.commit, dict(existing.files), existing.uncommitted)
-        if same != (commit, record["files"], tuple(sorted(uncommitted))):
-            raise CladeTablesError(f"{directory} already holds a different snapshot")
-        return existing
+        return _same(directory, wanted)
     directory.parent.mkdir(parents=True, exist_ok=True)
     staging = directory.with_name(f".{directory.name}.{os.getpid()}.tmp")
     shutil.rmtree(staging, ignore_errors=True)
@@ -191,11 +189,27 @@ def write(
         for name, data in contents.items():
             (staging / name).write_bytes(data)
         (staging / SOURCE).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-        staging.rename(directory)
+        try:
+            staging.rename(directory)
+        except OSError:
+            if not directory.exists():
+                raise
+            # another process made it between our check and our rename (every process of a
+            # live run snapshots the same commit): theirs stands if it is the same snapshot
+            shutil.rmtree(staging, ignore_errors=True)
+            return _same(directory, wanted)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     return load(directory)
+
+
+def _same(directory: Path, wanted: tuple[str, Mapping[str, str], tuple[str, ...]]) -> CladeTables:
+    """The existing snapshot in ``directory``, refused unless it is the one being made."""
+    existing = load(directory)
+    if (existing.commit, dict(existing.files), existing.uncommitted) != wanted:
+        raise CladeTablesError(f"{directory} already holds a different snapshot")
+    return existing
 
 
 def make(acmacs_data: Path, commit: str, into: Path) -> CladeTables:

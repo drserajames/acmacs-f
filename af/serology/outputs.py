@@ -102,7 +102,6 @@ class OutputsReport:
     lookup: dict[str, object] = field(default_factory=dict)
     location_tables: dict[str, str] = field(default_factory=dict)  # file -> sha256
     colour_inputs: dict[str, str] = field(default_factory=dict)  # scheme source -> sha256
-    clade_tables: list[str] = field(default_factory=list)  # "acmacs-data@<commit>" read (Q435)
     matching_inputs: dict[str, str] = field(default_factory=dict)  # matcher's table -> sha256
     matching_rules: dict[str, int] = field(default_factory=dict)  # rows per matcher table
     links: LinkCounts | None = None  # antigen -> sequence matching, when colouring
@@ -332,7 +331,6 @@ def _styles(
     report.colour_inputs = {
         str(item.path): item.sha256 for setting in colouring.values() for item in setting.inputs
     }
-    report.clade_tables = sorted({s.source for s in colouring.values() if s.source})
     seen: set[tuple[str, str, str, tuple[str, ...], str]] = set()
     partial_seen: set[tuple[str, str, str, tuple[str, ...], str]] = set()
 

@@ -18,7 +18,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from af.clades.snapshot import CladeTablesSource
+from af.clades.snapshot import CladeTablesError, CladeTablesSource
 from af.geo.figures import clade_key, write_geo_figures
 from af.geo.records import DotRule, Month, partial_title
 from af.geo.style import read_geo_looks, read_geo_placements
@@ -269,10 +269,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )  # fmt: skip
     parser.add_argument("--ignore-busy", action="store_true", help="diagnosis only")
     args = parser.parse_args(argv)
+    try:
+        source = CladeTablesSource(
+            args.clade_tables, args.clade_tables_live, args.clade_tables_into
+        )
+    except CladeTablesError as exc:
+        parser.error(f"{exc} (--clade-tables-live needs --clade-tables-into, and only it does)")
     record = build_geo(
-        Store.open(args.store), args.af_data, args.clones,
-        CladeTablesSource(args.clade_tables, args.clade_tables_live, args.clade_tables_into),
-        args.coastline,
+        Store.open(args.store), args.af_data, args.clones, source, args.coastline,
         args.first, args.last, args.figures, args.work, _pairs(args.scheme, "scheme"),
         _pairs(args.slot, "slot"), args.figure_config, ignore_busy=args.ignore_busy,
         cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=args.sequence_pin,
