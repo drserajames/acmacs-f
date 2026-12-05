@@ -1049,3 +1049,50 @@ def test_root_at_flag_rules_see_only_the_subtree(tmp_path):
     cfg = config(root_at=_x_and_below(), hide=HideRules(flag_reasons=frozenset({"clock_outlier"})))
     with pytest.raises(HideRuleError):
         make_figure(standard_tree(), PARENTS, cfg, tmp_path / "f.pdf", {}, flags=flags)
+
+
+def test_sections_none_cuts_no_band_and_keeps_the_brackets(tmp_path):
+    hz = make_figure(standard_tree(), PARENTS, config(), tmp_path / "a.pdf", {})
+    none = make_figure(standard_tree(), PARENTS, config(sections="none"), tmp_path / "b.pdf", {})
+    assert "sections" not in hz and hz["hz"]  # the default is unchanged
+    assert none["sections"] == "none" and none["hz"] == []
+    assert none["clades_shown"] == hz["clades_shown"]  # the brackets are the same
+    i7 = json.loads((tmp_path / "b.i7.json").read_text())
+    assert i7["tree"]["sections"] == []
+
+
+def test_sections_none_rules_only_where_brackets_end(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+
+    from af.tree.draw.render import _draw_brackets, _draw_hz_rules, _Page
+
+    spec = _captured_spec(tmp_path, monkeypatch, config(sections="none"))
+    assert spec.hz == []
+    pg = _Page(spec)
+    fig, ax = plt.subplots()
+    edges, _ = _draw_brackets(ax, spec, pg, 500.0)
+    n_lines = len(ax.lines)
+    _draw_hz_rules(ax, spec, pg, 480.0, edges)
+    drawn = sorted(round(float(np.asarray(line.get_ydata())[0]), 6) for line in ax.lines[n_lines:])
+    inner = [r for r in edges if 0 < r < spec.layout.n_rows]
+    assert inner and drawn == sorted(round(pg.row_edge(r), 6) for r in inner)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("kw", "match"),
+    [
+        ({"sections": "letters"}, "is not one of"),
+        (
+            {
+                "sections": "none",
+                "overrides": Overrides(hide_hz_starting_at=frozenset({"leaf-010"})),
+            },
+            "hides nothing",
+        ),
+        ({"sections": "none", "colour_by": "clade"}, "cuts none"),
+    ],
+)
+def test_sections_none_refuses_what_would_act_on_no_band(tmp_path, kw, match):
+    with pytest.raises(SectionOverrideError, match=match):
+        make_figure(standard_tree(), PARENTS, config(**kw), tmp_path / "f.pdf", {})

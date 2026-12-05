@@ -1710,11 +1710,23 @@ def build(
                 raise BuildError(str(exc)) from exc
             if config.af_data is None:
                 raise BuildError("store colouring needs af_data (the acmacs-f-data checkout)")
+            names = None
+            if (path := config.colouring.chart_names) is not None:
+                from af.map.chart_join import ChartJoinError, chart_name_rules
+
+                assert config.colouring.chart_names_sha256 is not None  # checked by the config
+                try:
+                    names = chart_name_rules(
+                        config.af_data, path, config.colouring.chart_names_sha256
+                    )
+                except ChartJoinError as exc:
+                    raise BuildError(str(exc)) from exc
             colours = StoreColours(
                 store,
                 config.colouring,
                 matching_rules(config.af_data, config.colouring.sequence_pin),
                 ignore_busy=ignore_busy,
+                chart_names=names,
             )
             log(f"{'colouring':24s} {time.monotonic() - started:5.1f}s  store join and user tables")
         # Read once per run. Every map built from a round config reports its non-ferret sera; a
@@ -1766,6 +1778,16 @@ def build(
                 if g is None
                 else f"    clades not in the scheme: {g['warned_clades']} warned about; "
                 f"{g['gap']} of {g['drawn']} {g['unit']}"
+            )
+        if colours is not None and (join := colours.chart_join) is not None:
+            # A table row no point of this run used: reported, not an error, since a run may
+            # build some of a round's maps (design rule 1: counted).
+            unused = join.unused()
+            log(
+                f"{'chart names':24s} {len(join.names.rows) - len(unused)} of "
+                f"{len(join.names.rows)} rows used"
+                + (f"; unused lines {', '.join(map(str, unused[:20]))}" if unused else "")
+                + (" ..." if len(unused) > 20 else "")
             )
         if addenda_config is not None:
             _build_addenda(addenda_config, results, colours, config, out_root, created, log)

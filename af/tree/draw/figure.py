@@ -190,6 +190,14 @@ class FigureConfig:
     label_editor: str = ""
     # Draw from the MRCA of two leaves instead of the tree's root (RootAt); None: the whole tree.
     root_at: RootAt | None = None
+    # Horizontal sections: "hz" cuts the rows into lettered bands (hz_partition), which rule
+    # across the time series at every band edge; "none" cuts no band, for a page drawn with no
+    # horizontal section switched on. The clade brackets, and the rule where each bracket ends,
+    # are drawn either way.
+    sections: str = "hz"
+
+
+SECTIONS = ("hz", "none")
 
 
 def make_figure(
@@ -361,6 +369,8 @@ def make_figure(
         report["root_at"] = root
     if drawn.clade_names_horizontal is not None:  # only when asked, so other figures keep bytes
         report["clade_names_horizontal"] = drawn.clade_names_horizontal
+    if config.sections != "hz":  # only when set, so other figures keep their bytes
+        report["sections"] = config.sections
     pdf.with_suffix(".draw.json").write_text(json.dumps(report, indent=1, default=str))
     return report
 
@@ -542,11 +552,30 @@ def arrange(
         config.overrides.show_clades,
         config.overrides.hide_clades,
     )
+    if config.sections not in SECTIONS:
+        raise SectionOverrideError(f"sections {config.sections!r} is not one of {SECTIONS}")
+    if config.sections == "none":
+        _check_no_sections(config)
+        return layout, ts, selection, []
     hz_first_rows = _rows_of_names(tree, layout, config.overrides.hide_hz_starting_at)
     hz = hz_partition(
         selection, parents, ts.in_window, config.select, hide_first_rows=frozenset(hz_first_rows)
     )
     return layout, ts, selection, hz
+
+
+def _check_no_sections(config: FigureConfig) -> None:
+    """With no hz bands, what acts on bands acts on nothing: an override that hides a band
+    would match nothing (design rule 1), and colouring by band would colour every row grey."""
+    if config.overrides.hide_hz_starting_at:
+        raise SectionOverrideError(
+            'sections = "none" cuts no hz band, so hide_hz_starting_at hides nothing: '
+            f"{sorted(config.overrides.hide_hz_starting_at)[:5]}"
+        )
+    if config.colour_by == "clade":
+        raise SectionOverrideError(
+            'colour_by "clade" colours rows by hz band, and sections = "none" cuts none'
+        )
 
 
 class DashBarError(ValueError):
