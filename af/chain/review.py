@@ -27,6 +27,7 @@ from af.chart.ace import read_chart
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
 from af.util.artefacts import sha256_path
+from af.util.atomic import write_atomic
 
 # categorical slots 1 and 2 of the dataviz reference palette; FLAG is its red
 OLD, NEW, SERUM, FLAG = "#b8b7b0", "#eb6834", "#2a78d6", "#e34948"
@@ -93,9 +94,7 @@ def build_review(chain_root: Path, thresholds: Thresholds = THRESHOLDS) -> Path:
         steps.append((s, record, thumb.relative_to(out)))
         oriented_prev, prev_chart = layout, chart
     page = out / "index.html"
-    tmp = out / "index.html.tmp"  # replace, never write in place (the page may be published)
-    tmp.write_text(_page(doc, steps))
-    tmp.replace(page)
+    write_atomic(page, _page(doc, steps))  # replace, never write in place (it may be published)
     return page
 
 

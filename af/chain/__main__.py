@@ -59,6 +59,7 @@ from af.run.job import run_main
 from af.run.runtime import release_info, require_python
 from af.store.work import PathsConfig, Work
 from af.util.artefacts import sha256_path
+from af.util.atomic import write_json_atomic
 from af.util.config import load_config
 from af.util.launch import launch_record
 
@@ -190,12 +191,10 @@ def measure_references(cfg: Any, run: RunSettings, root: Path) -> None:
                 threads=run.threads,
             )
             cache[ref.label] = {"key": key, "check": check}
-            cache_path.write_text(json.dumps(cache, indent=1))
+            write_json_atomic(cache_path, cache, indent=1)
         out.append({"label": ref.label, "chart": ref.chart, **key, **check})
     doc["references"] = out
-    tmp = doc_path.with_suffix(".json.tmp")  # as the engine writes it: never half a chain.json
-    tmp.write_text(json.dumps(doc, indent=1))
-    tmp.replace(doc_path)
+    write_json_atomic(doc_path, doc, indent=1)  # the layout the engine writes
 
 
 def _optimiser(run: RunSettings) -> Any:

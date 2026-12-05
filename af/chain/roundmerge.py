@@ -156,6 +156,7 @@ from af.pipeline import Pipeline, Step
 from af.run.job import Runner
 from af.run.local import LocalRunner
 from af.util.artefacts import Artefact, sha256_path
+from af.util.atomic import write_json_atomic
 from af.util.config import load_config, parse_config
 
 log = logging.getLogger(__name__)
@@ -880,9 +881,7 @@ def _write_record(
             if p.is_dir() and not p.name.startswith(".") and int(p.name) >= n_steps
         ),
     }
-    tmp = root / (CHAIN_RECORD + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=1))
-    tmp.replace(root / CHAIN_RECORD)
+    write_json_atomic(root / CHAIN_RECORD, doc, indent=1)
 
 
 # ----------------------------------------------------------------------

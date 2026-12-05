@@ -20,13 +20,13 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
-import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import af
+from af.util.atomic import write_json_atomic
 
 PROVENANCE_SUFFIX = ".provenance.json"
 _CHUNK = 1 << 20
@@ -169,7 +169,7 @@ def write_provenance(
         "finished": _utc(finished),
     }
     target = provenance_path(output.path)
-    _write_json_atomically(target, record)
+    write_json_atomic(target, record, indent=2, sort_keys=True, newline=True)
     return target
 
 
@@ -184,10 +184,3 @@ def _utc(moment: datetime.datetime) -> str:
     if moment.tzinfo is None:
         raise ValueError("provenance times must be timezone-aware")
     return moment.astimezone(datetime.UTC).isoformat()
-
-
-def _write_json_atomically(target: Path, record: Mapping[str, Any]) -> None:
-    """Write JSON so a reader never sees half a file (write a temporary, then rename)."""
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    temporary.replace(target)
