@@ -312,4 +312,6 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
         raise RoundTreesError(f"{subtype}: leaf_book set without a leaf_book_reason")
     leaf_book = config.leaf_book if c.leaf_book is None else c.leaf_book
     book = out / "tree" / subtype / "book" / "af" / "book.pdf" if leaf_book else None
-    return TreeJob(subtype, StoreVersion(store.root, ref), fig, pdf, book)
+    # the text tree, always: AD and ae wrote one beside every report tree (af.tree.draw.text)
+    text = out / "tree" / subtype / "text" / "af" / "tree.txt"
+    return TreeJob(subtype, StoreVersion(store.root, ref), fig, pdf, book, text)
