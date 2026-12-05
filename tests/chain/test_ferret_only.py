@@ -64,8 +64,9 @@ def test_keep_needs_a_reason_and_keeps(tables, tmp_path):  # noqa: F811
 
 
 def test_the_policy_is_a_parameter_only_when_it_removes(tables, tmp_path):  # noqa: F811
-    from af.chain.backend import StubOptimiser
     from af.chain.engine import Mapper, chain_steps
+
+    from .stub_optimiser import StubOptimiser
 
     def params(cfg: ChainConfig) -> dict:
         return dict(chain_steps(cfg, tmp_path / "x", Mapper(StubOptimiser(), None))[0].parameters)

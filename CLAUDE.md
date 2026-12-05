@@ -41,8 +41,10 @@ The env follows that worktree: after removing or switching it, make the env agai
 On macOS use `/opt/homebrew/bin/python3`. `/usr/local/bin/python3` and `timeout` are x86_64
 there, and running under them silently builds for the wrong architecture.
 
-The build is scikit-build-core + CMake. With no `cpp/optimiser/` it is pure Python. With it,
-`cpp/CMakeLists.txt` fetches alglib 3.19.0 (hash-checked). Offline, pass
+The build is scikit-build-core + CMake and needs a C++ compiler (clang or gcc): it compiles the
+optimiser core (`cpp/optimiser/`, the extension `af.map._core`), and af makes no map without it
+(there is no stand-in; a missing core is an error). `cpp/CMakeLists.txt` fetches alglib 3.19.0
+(hash-checked). Offline, pass
 `-Ccmake.define.AF_ALGLIB_URL=/path/to/alglib-3.19.0.cpp.gpl.tgz`.
 Every build also fetches the figure fonts (TeX Gyre 2.609 and Courier Prime 3.018, hash-checked;
 never committed): offline, `-Ccmake.define.AF_FONTS_URL=/path/to/tex_gyre-TDS_distr-2_609-31_03_2026.zip`

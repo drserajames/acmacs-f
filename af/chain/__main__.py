@@ -13,7 +13,7 @@ from the run config's `[paths] store`; a chain file that names a store is refuse
 there, and the same chain runs on a laptop, the HPC or `o`:
 
     python = "/syn/.../releases/<sha12>/bin/python"   # optional: refuse any other interpreter
-    optimiser = "core"            # "core" (af.map.optimise) or "stub"
+    optimiser = "core"            # "core" (af.map.optimise), the one optimiser af ships
     threads = 0                   # per process; 0 = all cores
     publish = true                # publish the finished chain to the store
 

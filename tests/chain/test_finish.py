@@ -15,11 +15,11 @@ from af.chain.backend import FinishRule
 from af.chain.config import ChainConfigError
 from af.chain.finish import FinishError
 from af.chain.finish import main as finish_main
-from af.chain.synthetic import make_tables
 from af.store.store import Store
 from af.store.work import Work
 
 from .sera_markers import write_markers
+from .synthetic import make_tables
 
 pytest.importorskip("af.map.optimise")
 

@@ -1,4 +1,4 @@
-"""Which optimiser the chain uses: workstream 6's core (`af.map.optimise`), or a stand-in.
+"""Which optimiser the chain uses: workstream 6's core (`af.map.optimise`), the only one af ships.
 
 Every backend returns maps as dicts {layout, stress, dimensions, n_iterations, start_seed}
 sorted by stress, and can run a map's starts in chunks (`relax_chunk`) and put the chunks
@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import sys
 from collections import Counter
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
@@ -221,6 +222,7 @@ class CoreOptimiser:
         """`arithmetic` is the word that asks for one of the build's two compiled cores
         (`af.map.optimise.NUMERICS_OFFERED`): the arithmetic under contract, the default as in
         `MapProblem`, or "original". A run names it in its config; nothing here guesses."""
+        require_core()
         from af.map.optimise import NUMERICS, NUMERICS_OFFERED
 
         self.threads = threads
@@ -594,84 +596,20 @@ def _count_runs(runs: list[dict]) -> list[dict]:
     return [{"threads": t, "cpus": c, "starts": n} for (t, c), n in sorted(counts.items())]
 
 
-class StubOptimiser:
-    """Numpy stand-in (af.chain.stub_optimiser): for tests and machines without the core."""
-
-    name = "stub-numpy-gradient-descent"
-    key = "stub"
-    numerics: str | None = None  # numpy on whatever machine: it names no arithmetic
-    refine_best: int | None = None  # every start is relaxed once
-
-    def move_lower_rule(self, name: str = DEFAULT_MOVE_LOWER_RULE) -> dict[str, Any] | None:
-        return None  # it has no trapped-point loop
-
-    def optimise(
-        self,
-        arrays,
-        n_starts,
-        dim,
-        seed,
-        start_layout,
-        move_groups=False,
-        resolve_best=1,
-        move_lower=False,
-        move_lower_rule=DEFAULT_MOVE_LOWER_RULE,
-    ):
-        if move_lower:
-            raise ValueError("the stand-in optimiser has no move-lower rule: that needs the core")
-        return self.relax_chunk(arrays, 0, n_starts, dim, seed, start_layout)
-
-    def relax_chunk(self, arrays, first_start, n_starts, dim, seed, start_layout):
-        from af.chain import stub_optimiser
-
-        return stub_optimiser.optimise(
-            arrays,
-            n_starts=n_starts,
-            dim=dim,
-            seed=seed,
-            start_layout=start_layout,
-            keep=n_starts,
-            first_start=first_start,
-        )
-
-    def combine(
-        self,
-        arrays,
-        chunks,
-        incremental,
-        move_groups=False,
-        resolve_best=1,
-        move_lower=False,
-        move_lower_rule=DEFAULT_MOVE_LOWER_RULE,
-    ):
-        if move_lower:
-            raise ValueError("the stand-in optimiser has no move-lower rule: that needs the core")
-        return sorted(chunks, key=map_order)
-
-    def finish(self, arrays, layout, rule, recorded_stress):
-        raise ValueError("the stand-in optimiser cannot finish a map: finishing needs the core")
-
-    def adopt(self, arrays, layout, source_stress, move_groups=False, move_lower=False,
-              move_lower_rule=DEFAULT_MOVE_LOWER_RULE):  # fmt: skip
-        raise ValueError("the stand-in optimiser cannot adopt a layout: adopting needs the core")
-
-    def grid_test(self, layout, arrays):
-        from af.chain import stub_optimiser
-
-        return stub_optimiser.grid_test(layout, arrays)
-
-
-BACKENDS = {"core": CoreOptimiser, "stub": StubOptimiser}
+# The optimisers a run config (`optimiser = `) or a chunk problem file can name. af ships only the
+# core: the numpy stand-in the tests use lives in tests/chain/stub_optimiser.py and is registered
+# here by their fixture, so no production run can end up on it.
+BACKENDS: dict[str, Any] = {"core": CoreOptimiser}
 
 
 def optimiser_by_key(key: str, threads: int = 0, arithmetic: str | None = None) -> Optimiser:
-    """`arithmetic` is the run config's word for the core's arithmetic (CoreOptimiser); the
-    stand-in has none."""
+    """`arithmetic` is the run config's word for the core's arithmetic (CoreOptimiser); another
+    registered backend takes none."""
     if key == "core":
         return CoreOptimiser(threads=threads, arithmetic=arithmetic)
-    if key == "stub":
-        return StubOptimiser()
-    raise ValueError(f"unknown optimiser {key!r}; known: {sorted(BACKENDS)}")
+    if key not in BACKENDS:
+        raise ValueError(f"unknown optimiser {key!r}; known: {sorted(BACKENDS)}")
+    return BACKENDS[key]()
 
 
 def optimiser_for_problem(key: str, numerics: str | None, threads: int = 0) -> Optimiser:
@@ -690,9 +628,25 @@ def optimiser_for_problem(key: str, numerics: str | None, threads: int = 0) -> O
     return opt
 
 
-def default_optimiser() -> Optimiser:
+class CoreMissing(ImportError):
+    """The optimiser core (`af.map._core`, built from cpp/optimiser) is not in this install."""
+
+
+def require_core() -> None:
+    """Raise CoreMissing, naming the interpreter, when the core cannot be imported. af makes no
+    map without it and has no stand-in to fall back on (design rule 4)."""
     try:
         import af.map.optimise  # noqa: F401
-    except ImportError:
-        return StubOptimiser()
+    except ImportError as error:
+        raise CoreMissing(
+            f"the optimiser core (af.map.optimise, af.map._core) cannot be imported in "
+            f"{sys.executable} ({error}); af makes no map without it: reinstall af with a C++ "
+            "compiler (pip install -e .)"
+        ) from error
+
+
+def default_optimiser() -> Optimiser:
+    """The optimiser for a caller that names none: the core, with its default arithmetic and
+    threads. A missing core is an error (CoreMissing), never a silent switch to a stand-in."""
+    require_core()
     return CoreOptimiser()

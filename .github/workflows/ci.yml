@@ -33,8 +33,8 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip                          # wheels reused across runs: fewer PyPI round trips
           cache-dependency-path: pyproject.toml
-      # Builds the C++ optimiser too once cpp/optimiser/ exists (alglib is fetched
-      # and hash-checked by cpp/CMakeLists.txt); until then this is pure Python.
+      # Builds the C++ optimiser core too (alglib is fetched and hash-checked by
+      # cpp/CMakeLists.txt); af makes no map without it.
       # Every extra, so no test skips for want of one. Retried only on network errors.
       - name: Install
         run: tools/ci-pip-install.sh -e '.[dev,geo]'

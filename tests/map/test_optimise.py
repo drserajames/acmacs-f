@@ -1047,9 +1047,9 @@ def test_point_stress_counts_each_titre_at_both_ends():
 
 
 def test_stress_table_agrees_term_by_term_with_the_stub_optimiser():
-    """af.chain.stub_optimiser keeps its own numpy copy of the formula so the chain runs without
-    the compiled core; this keeps the two implementations in step, titre by titre."""
-    from af.chain import stub_optimiser
+    """The tests' stand-in (tests/chain/stub_optimiser.py) keeps its own numpy copy of the
+    formula so chain tests run fast; this keeps the two implementations in step, titre by titre."""
+    from tests.chain import stub_optimiser
 
     problem, layout = mixed_table(seed=11)
     arrays = {
