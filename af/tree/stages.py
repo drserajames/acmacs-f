@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -79,6 +80,7 @@ from af.tree.config import JOB_STAGES, SubtypeSettings, TreeSettings
 from af.tree.export import check_matches, read_export
 from af.tree.io import i6, newick
 from af.tree.io.fasta import read_alignment, write_alignment
+from af.tree.keep import check_restriction, cut_to_keep_list, read_keep_list
 from af.tree.model import Tree
 from af.tree.placement import PlacementError, check_placement, limit_for, load_placement_limits
 from af.tree.populate import LeafRecord, af_clades_assigner, leaf_key, populate
@@ -155,6 +157,13 @@ class SubtypeInputs:
     incremental: bool = False
     """Start CMAPLE from ``previous`` rather than from scratch. Off by default: the incremental
     topology is not yet tested against a from-scratch build (notes/trees/CUT-NODE.md §3b)."""
+    keep_after_build: Path | None = None
+    """A list of leaf keys (one per line) to cut the built tree down to, after CMAPLE and before
+    ASR (af.tree.keep). For a tree built on a wider set than it shows, as the shipped weekly tree
+    was: the extra leaves are context for the build only. Every listed leaf, the outgroup among
+    them, must be in the built tree. The cut re-estimates nothing, and the step checks that the
+    tree it writes is the built tree restricted to the list. The cut is part of the build step,
+    so a changed list re-runs CMAPLE too. Absent: no cut."""
     clade_set: str | None = None
     """The nomenclature's subtype name (one with clade labels in af/subtypes.toml)."""
     nomenclature_repository: str | None = None
@@ -279,12 +288,24 @@ def write_leaves(records: Mapping[str, LeafRecord], path: Path) -> None:
     pq.write_table(pa.table(columns, schema=LEAF_SCHEMA), path, compression="zstd")
 
 
-def read_leaves(path: Path, alignment: Mapping[str, str]) -> dict[str, LeafRecord]:
-    """Leaf records joined to their aligned sequences. A leaf with no sequence is an error."""
+def read_leaves(
+    path: Path, alignment: Mapping[str, str], absent: frozenset[str] = frozenset()
+) -> dict[str, LeafRecord]:
+    """Leaf records joined to their aligned sequences. A leaf with no sequence is an error.
+
+    ``absent``: leaves the build cut away on purpose (af.tree.keep); their records are skipped, and
+    every one of them must have a record, so a wrong list cannot pass unnoticed.
+    """
     table = pq.read_table(path, schema=LEAF_SCHEMA)
     records: dict[str, LeafRecord] = {}
+    skipped: set[str] = set()
     for row in table.to_pylist():
         key = row.pop("leaf_id")
+        if key in absent:
+            if key in skipped:
+                raise StageError(f"{path}: leaf {key!r} appears twice")
+            skipped.add(key)
+            continue
         if key != leaf_key(row["epi_isl"], row["accession"]):
             raise StageError(f"{path}: leaf_id {key!r} does not match its EPI_ISL and accession")
         if key in records:
@@ -293,7 +314,29 @@ def read_leaves(path: Path, alignment: Mapping[str, str]) -> dict[str, LeafRecor
         if sequence is None:
             raise StageError(f"{path}: leaf {key!r} has no sequence in the alignment")
         records[key] = LeafRecord(nucleotides=sequence, **row)
+    if skipped != absent:
+        missing = sorted(absent - skipped)
+        raise StageError(
+            f"{path}: {len(missing)} of the {len(absent)} leaves cut after the build have no "
+            f"record, e.g. {missing[:3]}; the cut and the leaf records are not from the same export"
+        )
     return records
+
+
+def cut_away(layout: Layout) -> frozenset[str]:
+    """The leaves the build cut after CMAPLE (af.tree.keep): in built-full.nwk, not in the tree."""
+    cut = json.loads(layout.build_meta.read_text()).get("cut_after_build")
+    if cut is None:
+        return frozenset()
+    full = {leaf.name or "" for leaf in newick.load(layout.stage(BUILD) / FULL_TREE).leaves()}
+    kept = {leaf.name or "" for leaf in newick.load(layout.tree).leaves()}
+    gone = frozenset(full - kept)
+    if len(gone) != cut["removed"] or not kept <= full:
+        raise StageError(
+            f"build.json says the cut removed {cut['removed']} leaves, but the trees on disk "
+            f"differ by {len(gone)}; the build directory was changed after the build"
+        )
+    return gone
 
 
 def write_states(states: AncestralStates, tree: Tree, directory: Path) -> None:
@@ -516,6 +559,8 @@ def _build_step(
         named["export"] = inputs.export
     if inputs.previous is not None:
         named["previous"] = inputs.previous
+    if inputs.keep_after_build is not None:
+        named["keep_after_build"] = inputs.keep_after_build
     cmaple = settings.cmaple_for(subtype)
     rule = sub.long_branch_rule() if sub.drop_long_branches else None
     parameters = {
@@ -533,6 +578,9 @@ def _build_step(
         "long_branch_threshold": None if rule is None else rule.threshold,
         "incremental": inputs.incremental,
     }
+    if inputs.keep_after_build is not None:
+        # Only when set, so a build without a cut keeps its existing records.
+        parameters["keep_after_build"] = True
 
     def action(context: StepContext) -> None:
         out = layout.stage(BUILD)
@@ -557,8 +605,12 @@ def _build_step(
             runner=context.runner,
             exclude=exclude,
         )
-        newick.dump(result.tree, layout.tree, precision=12)
-        in_tree = {leaf.name or "" for leaf in result.tree.leaves()}
+        cut = None
+        if inputs.keep_after_build is not None:
+            cut = _cut_after_build(result.tree, inputs.keep_after_build, sub.outgroup, out, layout)
+        else:
+            newick.dump(result.tree, layout.tree, precision=12)
+        in_tree = {leaf.name or "" for leaf in load_finished_tree(layout.tree).leaves()}
         sequences = read_alignment(inputs.alignment)
         write_alignment(layout.alignment, {key: sequences[key] for key in sorted(in_tree)})
         meta = {
@@ -572,19 +624,49 @@ def _build_step(
             "cmaple": parameters["cmaple"],
             "incremental": inputs.incremental,
         }
+        if cut is not None:
+            meta["cut_after_build"] = cut
         layout.build_meta.write_text(json.dumps(meta, indent=1, default=str) + "\n")
 
+    outputs = [
+        Artefact(layout.tree, parse=_parse_tree),
+        Artefact(layout.alignment, parse=read_alignment),
+        Artefact(layout.build_meta, parse=_parse_json),
+    ]
+    if inputs.keep_after_build is not None:
+        # Only then, so builds without a cut keep their records. Populate reads it (cut_away).
+        outputs.append(Artefact(layout.stage(BUILD) / FULL_TREE, parse=_parse_tree))
     return Step(
         name=BUILD,
         action=action,
         inputs=named,
         parameters=parameters,
-        outputs=[
-            Artefact(layout.tree, parse=_parse_tree),
-            Artefact(layout.alignment, parse=read_alignment),
-            Artefact(layout.build_meta, parse=_parse_json),
-        ],
+        outputs=outputs,
     )
+
+
+FULL_TREE = "built-full.nwk"
+"""The built tree before the cut, kept beside the cut tree: the cut is checked against it."""
+
+
+def _cut_after_build(
+    built: Tree, keep_list: Path, outgroup: str, out: Path, layout: Layout
+) -> dict[str, Any]:
+    """Write the built tree whole (``built-full.nwk``), then cut to the list as ``layout.tree``.
+
+    The check reads both back from disk, so what it proves is about the files the next stages
+    read: the cut tree is the full tree restricted to the list, clades and node heights alike.
+    """
+    full_path = out / FULL_TREE
+    newick.dump(built, full_path, precision=12)
+    keep = read_keep_list(keep_list)
+    tree = newick.load(full_path)
+    record = cut_to_keep_list(
+        tree, keep, outgroup, hashlib.sha256(keep_list.read_bytes()).hexdigest()
+    )
+    newick.dump(tree, layout.tree, precision=12)
+    check = check_restriction(newick.load(full_path), newick.load(layout.tree))
+    return {**record.to_json(), "restriction_check": check.to_json()}
 
 
 def _checked_export(
@@ -736,7 +818,8 @@ def build_record(meta: Mapping[str, Any]) -> dict[str, Any]:
     parameters["seed"] = counts["seed"]
     parameters["from_scratch"] = counts["from_scratch"] == "yes"
     starting = meta.get("starting_tree")
-    return {
+    cut = meta.get("cut_after_build")
+    record: dict[str, Any] = {
         "backend": builder.split("/", 1)[0],
         "version": builder,
         "parameters": parameters,
@@ -745,6 +828,12 @@ def build_record(meta: Mapping[str, Any]) -> dict[str, Any]:
         "collapse_tolerance": counts["collapse_tolerance"],
         "branches_collapsed": counts["branches_collapsed"],
     }
+    if cut is not None:
+        # Only when a cut was made, so tree.json of every other build is unchanged.
+        record["cut_after_build"] = {
+            key: cut[key] for key in ("list_sha256", "leaves_before", "kept", "removed")
+        }
+    return record
 
 
 def _populate_step(
@@ -767,6 +856,8 @@ def _populate_step(
     }
     if clades is not None:
         named["clades"] = clades.subclades
+    if inputs.keep_after_build is not None:
+        named["built_full"] = layout.stage(BUILD) / FULL_TREE
     limits_path = inputs.placement_limits
     clock = sub.clock_settings()
     parameters = {
@@ -784,7 +875,7 @@ def _populate_step(
         for stale in out.iterdir():
             stale.unlink()
         tree = load_finished_tree(layout.tree)
-        leaves = read_leaves(inputs.leaves, read_alignment(layout.alignment))
+        leaves = read_leaves(inputs.leaves, read_alignment(layout.alignment), cut_away(layout))
         names = {key: record.name for key, record in leaves.items()}
         excluded = json.loads(layout.build_meta.read_text())["excluded"]
         for row in excluded:

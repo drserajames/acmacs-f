@@ -190,3 +190,28 @@ def test_the_command_line_exits_1_on_a_failure(area, capsys) -> None:
     assert gates.main([*argv, "--placement", "0.95"]) == 1
     with pytest.raises(SystemExit):
         gates.main(["trunk", str(area["i6"]), "P", "P.1", "K2", "--limit", "1"])
+
+
+CUT = {"cut_after_build": {"list_sha256": "c" * 64, "leaves_before": 13, "kept": 8, "removed": 5}}
+
+
+def test_a_cut_build_closes_its_leaf_total_with_the_cut(area) -> None:
+    """A build cut to a keep list holds fewer leaves than the export; the gate counts the cut."""
+    area["export"].write_text(
+        json.dumps({"sequences": {"dataset": "h3", "version": "v1"}, "leaves": 15})
+    )
+    report = populate(area, build=CUT)
+    assert report.passed, report.failed
+    assert (
+        "  PASS     leaves + dropped pre-build + cut after build = 8 + 2 + 5  "
+        "(want = the export's 15)"
+    ) in report.lines
+    # Without the cut recorded the same tree reads 5 short: what the gate did before.
+    assert not populate(area).passed
+
+
+def test_the_copy_check_prints_the_cut(tmp_path, area) -> None:
+    root = copied(tmp_path, build=CUT)
+    report = gates.check_copy(root, "h3/weekly", area["limits"], placement=0.85, unlabelled=5)
+    assert report.passed
+    assert any("cut after build to a keep list: 5 removed, 8 kept" in line for line in report.lines)
