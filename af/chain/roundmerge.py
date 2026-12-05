@@ -667,8 +667,9 @@ def _round_merge_step(
         "acceptance": accepted,
     }
     diagnostics = step_diagnostics(
-        chart, _previous_kept(cfg, previous), None, None, arrays, mapper.optimiser, view, report
-    )
+        chart, _previous_kept(cfg, previous), None, None, arrays, mapper.optimiser, view, report,
+        merged=whole,  # the report's indices are the merge's, before [[select.remove]] (Q436 a)
+    )  # fmt: skip
     # control_flags are the flags one step's own table newly completes; with every source merged
     # at once they would be the last table's read as the whole map's (as for merge_all)
     diagnostics.pop("control_flags", None)
