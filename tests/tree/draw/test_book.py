@@ -57,3 +57,29 @@ def test_book_refuses_rows_too_wide_for_the_page(tmp_path):
     g = BookGeometry(font=40.0)
     with pytest.raises(BookLayoutError, match="for the tree"):
         make_book(standard_tree(), PARENTS, config(), tmp_path / "b.pdf", {}, geometry=g)
+
+
+def _with_long_name(chars: int):
+    """The standard tree with one drawn leaf renamed to an invented name of ``chars``."""
+    tree = standard_tree()
+    leaf = next(i for i, v in enumerate(tree.leaf_id) if v)
+    names = list(tree.name)
+    names[leaf] = "TEST/" + "X" * (chars - 5)
+    return replace(tree, name=names), str(tree.leaf_id[leaf])
+
+
+def test_an_over_wide_name_is_drawn_whole_in_a_smaller_font(tmp_path):
+    plain = make_book(standard_tree(), PARENTS, config(), tmp_path / "a.pdf", {})
+    assert "rows_in_smaller_font" not in plain  # other books keep their bytes
+    tree, leaf_id = _with_long_name(130)
+    report = make_book(tree, PARENTS, config(), tmp_path / "b.pdf", {})
+    small = report["rows_in_smaller_font"]
+    assert small["rows"] == 1 and small["leaf_ids"] == [leaf_id]
+    g = BookGeometry()
+    assert g.min_font <= small["font_pt_min"] < g.font
+
+
+def test_a_name_too_long_even_for_the_smallest_font_is_refused(tmp_path):
+    tree, _ = _with_long_name(400)
+    with pytest.raises(BookLayoutError, match="min_font"):
+        make_book(tree, PARENTS, config(), tmp_path / "b.pdf", {})
