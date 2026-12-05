@@ -216,12 +216,18 @@ class CladesConfig:
 
     paths: PathsConfig  # [paths]: nomenclature (the upstream clones) is required here
     local: Path  # acmacs-f-data clades/local.tsv (local sub-groups under their upstream parent)
-    clades_json: Path  # acmacs-data clades.json: the local groups' signatures, until switch-over
+    # The round's clade-tables snapshot (Q435; af.clades.snapshot): its clades.json gives the
+    # local groups' signatures, from the acmacs-data commit the round names, never the tree.
+    clade_tables: Path
     subtypes: dict[str, str]  # tree I7 subtype -> clade-set subtype, e.g. h3 = "A(H3N2)"
 
 
 def load_clades(path: Path) -> CladesConfig:
     """Load a clades config; ``[paths] nomenclature`` must be set, since every mapping reads it."""
+    from af.clades.snapshot import REPLACED
+
+    if "clades_json" in tomllib.loads(Path(path).read_text()):
+        raise ConfigError(path, [f"clades_json: {REPLACED}"])
     cfg = load_config(path, CladesConfig)
     if cfg.paths.nomenclature is None:
         raise ConfigError(path, ["[paths] nomenclature (the nomenclature clones) is required"])
@@ -247,7 +253,11 @@ def clade_set_for(tree_doc: dict[str, Any], cfg: CladesConfig, cache: dict[str, 
     repository, commit = pin_text.rsplit("@", 1)
     assert cfg.paths.nomenclature is not None  # load_clades checks it
     clade_set = load_clade_set(name, cfg.paths.nomenclature, Pin(name, repository, commit))
-    signatures = clades_json_signatures(cfg.clades_json).get(name, {})
+    from af.clades.snapshot import CLADES_JSON
+    from af.clades.snapshot import load as load_tables
+
+    by_subtype = clades_json_signatures(load_tables(cfg.clade_tables).path(CLADES_JSON))
+    signatures = by_subtype.get(name, {})
     cache[pin_text] = extend_from_file(clade_set, cfg.local, signatures=signatures)
     return cache[pin_text]
 

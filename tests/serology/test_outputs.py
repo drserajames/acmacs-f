@@ -683,7 +683,8 @@ def test_map_colours_read_the_pinned_versions(tmp_path: Path, syn: Any, monkeypa
 
     # the user's colour tables are not what this test is about
     monkeypatch.setattr("af.serology.outputs.read_clade_tables", lambda *args: None)
-    cfg: Any = types.SimpleNamespace(nomenclature=tmp_path, acmacs_data=tmp_path)
+    tables = types.SimpleNamespace(resolve=lambda: None)
+    cfg: Any = types.SimpleNamespace(nomenclature=tmp_path, clade_tables=tables)
     rules = matching_rules(
         write_af_data(tmp_path / "af-data", submitters="", number="", equivalents="")
     )

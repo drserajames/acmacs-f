@@ -18,6 +18,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from af.clades.snapshot import CladeTablesSource
 from af.geo.figures import clade_key, write_geo_figures
 from af.geo.records import DotRule, Month, partial_title
 from af.geo.style import read_geo_looks, read_geo_placements
@@ -33,14 +34,14 @@ from af.util.subtypes import subtypes
 # what a geo build reads: tables (the serology staleness guard), serology, sequences, clades
 KINDS_READ = frozenset({"tables", "serology", "sequences", "clades"})
 # what each figure says of where its colours came from (the run record has the rest)
-COLOUR_SOURCE = ("source", "scheme", "user_tables")
+COLOUR_SOURCE = ("source", "scheme", "user_tables", "clade_tables")
 
 
 def build_geo(
     store: Store,
     af_data: Path,
     clones: Path,
-    acmacs_data: Path,
+    clade_tables: CladeTablesSource,
     coastline: Path,
     first: Month,
     last: Month,
@@ -64,6 +65,9 @@ def build_geo(
     the slot's dots and colours were READ from: serology, and the sequences and clades its
     colours can come from (:meth:`StoreColours.store_refs`), so a stale geo input is refused by
     the report rather than unchecked.
+
+    ``clade_tables``: where the user's clade schemes and groups come from, a snapshot of one
+    acmacs-data commit (:mod:`af.clades.snapshot`, Q435); every figure records the commit.
 
     ``schemes``: subtype row -> scheme name (``{"h3": "clades-v10", ...}``). ``slots``: table
     subtype -> report slot (``{"A(H3N2)": "h3", "B": "bvic", ...}``). A table subtype drawn
@@ -96,7 +100,7 @@ def build_geo(
         # the maps' one read of the join and the user's tables (design rule 6): a virus is the
         # colour on a geo page that it is on a map
         colours = StoreColours(
-            store, ColouringConfig("store", acmacs_data, clones, sequence_pin),
+            store, ColouringConfig("store", clade_tables, clones, sequence_pin),
             matching_rules(af_data, sequence_pin), ignore_busy=ignore_busy,
         )  # fmt: skip
         report = make_geo_and_stat(
@@ -229,7 +233,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--af-data", type=Path, required=True, help="acmacs-f-data checkout")
     parser.add_argument("--clones", type=Path, required=True, help="clade nomenclature clones")
-    parser.add_argument("--acmacs-data", type=Path, required=True, help="the user's clade tables")
+    tables = parser.add_mutually_exclusive_group(required=True)
+    tables.add_argument(
+        "--clade-tables", type=Path,
+        help="a past round: the clade-tables snapshot it names (acmacs-f-data/clade-tables/<c>)",
+    )  # fmt: skip
+    tables.add_argument(
+        "--clade-tables-live", type=Path, metavar="ACMACS_DATA",
+        help="the live round: snapshot acmacs-data's HEAD into --clade-tables-into",
+    )  # fmt: skip
+    parser.add_argument("--clade-tables-into", type=Path, help="with --clade-tables-live")
     parser.add_argument("--coastline", type=Path, required=True, help="Natural Earth .shp")
     parser.add_argument("--first", type=_month, required=True, help="YYYY-MM")
     parser.add_argument("--last", type=_month, required=True, help="YYYY-MM")
@@ -257,7 +270,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--ignore-busy", action="store_true", help="diagnosis only")
     args = parser.parse_args(argv)
     record = build_geo(
-        Store.open(args.store), args.af_data, args.clones, args.acmacs_data, args.coastline,
+        Store.open(args.store), args.af_data, args.clones,
+        CladeTablesSource(args.clade_tables, args.clade_tables_live, args.clade_tables_into),
+        args.coastline,
         args.first, args.last, args.figures, args.work, _pairs(args.scheme, "scheme"),
         _pairs(args.slot, "slot"), args.figure_config, ignore_busy=args.ignore_busy,
         cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=args.sequence_pin,

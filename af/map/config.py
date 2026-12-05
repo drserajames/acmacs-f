@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from af.clades.snapshot import CladeTablesSource
 from af.map.new_antigens import NewAntigenTier
 from af.map.pins import PinnedChart
 
@@ -529,9 +530,10 @@ class ColouringConfig:
 
     ``"store"``: the shared clade colouring geo uses (Sarah, Q46). Each antigen is matched to
     its sequence, takes the store's clade, and is coloured by the user's scheme from
-    ``acmacs_data``; which entry wins is decided by the shared rule (the scheme's row order,
-    Sarah, Q80), not by the map. The join's rule tables come from the config's top-level
-    ``af_data`` (one root for acmacs-f-data, used by everything that reads it).
+    ``clade_tables`` (a snapshot of one acmacs-data commit, Q435); which entry wins is decided
+    by the shared rule (the scheme's row order, Sarah, Q80), not by the map. The join's rule
+    tables come from the config's top-level ``af_data`` (one root for acmacs-f-data, used by
+    everything that reads it).
 
     ``source`` is the default for every map; a map's own ``colouring`` overrides it, so maps can
     switch one at a time (Sarah, 29 Sep). A mixed round can draw one virus in two colours on
@@ -539,7 +541,7 @@ class ColouringConfig:
     """
 
     source: str
-    acmacs_data: Path | None = None
+    clade_tables: CladeTablesSource | None = None
     nomenclature: Path | None = None  # the influenza-clade-nomenclature clones
     # A past round's sequence pin manifest (af.seq.round_pin): store colouring uses only the
     # sequence records the round held. None: every stored record is a candidate.
@@ -563,7 +565,7 @@ class ColouringConfig:
 
     def missing_for_store(self) -> list[str]:
         """The inputs store colouring needs that are not configured."""
-        return [k for k in ("acmacs_data", "nomenclature") if getattr(self, k) is None]
+        return [k for k in ("clade_tables", "nomenclature") if getattr(self, k) is None]
 
 
 @dataclass(frozen=True)

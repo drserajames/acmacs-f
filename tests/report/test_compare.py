@@ -743,7 +743,7 @@ def test_clades_config_reads_nomenclature_from_paths(tmp_path: Path) -> None:
     from af.util.config import ConfigError
 
     body = (
-        'local = "l.tsv"\nclades_json = "c.json"\n'
+        'local = "l.tsv"\nclade_tables = "t"\n'
         '[subtypes]\nx = "X"\n[paths]\nstore = "s"\nwork = "w"\n'
     )
     (tmp_path / "bare.toml").write_text(body)
@@ -751,6 +751,19 @@ def test_clades_config_reads_nomenclature_from_paths(tmp_path: Path) -> None:
         load_clades(tmp_path / "bare.toml")
     (tmp_path / "ok.toml").write_text(body + 'nomenclature = "n"\n')
     assert load_clades(tmp_path / "ok.toml").paths.nomenclature is not None
+
+
+def test_a_clades_config_naming_acmacs_data_is_refused(tmp_path: Path) -> None:
+    """Q435: the round names a clade-tables snapshot, never acmacs-data's working tree."""
+    from af.report.compare.run import load_clades
+    from af.util.config import ConfigError
+
+    (tmp_path / "old.toml").write_text(
+        'local = "l.tsv"\nclades_json = "c.json"\n[subtypes]\nx = "X"\n'
+        '[paths]\nstore = "s"\nwork = "w"\nnomenclature = "n"\n'
+    )
+    with pytest.raises(ConfigError, match="clades_json: af no longer reads acmacs-data"):
+        load_clades(tmp_path / "old.toml")
 
 
 def _with_depths(doc: dict[str, Any], depths: list[float]) -> dict[str, Any]:
