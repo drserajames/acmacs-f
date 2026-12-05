@@ -519,6 +519,18 @@ def _map_stage(
             f"Column bases at the map stage, {cb.get('override')}: {cb.get('changed')} of "
             f"{cb.get('sera')} sera changed ({cb.get('reason', '')}; {when})"
         )
+    if "table_only_bases" in dec:
+        t = dec["table_only_bases"]
+        when = _when(note, t, "map-stage table-only bases")
+        st, mv = t.get("stress", {}), t.get("moved", {})
+        note.item(
+            f"Column bases from the table alone at the map stage, {t.get('name')}: "
+            f"{t.get('changed')} of {t.get('sera')} sera changed, then one relax from the chain's "
+            f"layout (stress {st.get('old_bases', float('nan')):.1f} under the old bases, "
+            f"{st.get('after_relax', float('nan')):.1f} after; points moved mean "
+            f"{mv.get('mean', float('nan')):.2f}, max {mv.get('max', float('nan')):.2f}) "
+            f"({t.get('reason', '')}; {when})"
+        )
     if "chain_until" in dec:
         cu = dec["chain_until"]
         when = _when(note, cu, "chain cut(s)")

@@ -16,9 +16,9 @@ from af.store import (
     StoreRef,
     check_refs,
     read_manifest,
-    read_snapshot,
+    # read_snapshot,  DORMANT (5 Dec 2026)
     write_manifest,
-    write_snapshot,
+    # write_snapshot,  DORMANT (5 Dec 2026)
 )
 from af.util.running import running_af
 
@@ -116,15 +116,16 @@ def test_which_af_wrote_it_changes_no_version_id(
     assert written["af"]["commit"] == running_af()["commit"]
 
 
-def test_a_snapshot_says_which_af_wrote_it_and_keeps_its_id(
-    store: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    tree = publish(store, "trees", "h3/report", {"tree.nwk": "(a,b);"})
-    snapshot = write_snapshot(store, [tree], "example")
-    document = json.loads((store.root / "snapshots" / f"{snapshot}.json").read_text())
-    assert document["af"] == running_af()
-    another_af(monkeypatch)
-    assert write_snapshot(store, [tree], "the same refs, from another af") == snapshot
+# DORMANT (5 Dec 2026): tests a feature commented out of af.store (snapshots / the store cache).
+# def test_a_snapshot_says_which_af_wrote_it_and_keeps_its_id(
+#     store: Store, monkeypatch: pytest.MonkeyPatch
+# ) -> None:
+#     tree = publish(store, "trees", "h3/report", {"tree.nwk": "(a,b);"})
+#     snapshot = write_snapshot(store, [tree], "example")
+#     document = json.loads((store.root / "snapshots" / f"{snapshot}.json").read_text())
+#     assert document["af"] == running_af()
+#     another_af(monkeypatch)
+#     assert write_snapshot(store, [tree], "the same refs, from another af") == snapshot
 
 
 def test_new_version_links_unchanged_files(store: Store) -> None:
@@ -220,8 +221,11 @@ def test_list_datasets(store: Store) -> None:
         publish(store, "tables", "labx/h1-hi", {"t": "2"}),
         publish(store, "tables", "laby/bvic-hi", {"t": "3"}),
     ]
-    with store.build_cache_entry("tables", "labx/h3-hi", "k1") as entry:
-        (entry / "CURRENT").write_text("decoy inside a cache entry")
+    # A cache/ directory is still skipped, though nothing writes one (the store cache API is
+    # DORMANT since 5 Dec 2026), so the decoy is made by hand.
+    entry = store.dataset_dir("tables", "labx/h3-hi") / "cache" / "k1"
+    entry.mkdir(parents=True)
+    (entry / "CURRENT").write_text("decoy inside a cache entry")
     listed = store.list_datasets("tables")
     assert [ref.dataset for ref in listed] == ["labx/h1-hi", "labx/h3-hi", "laby/bvic-hi"]
     assert sorted(listed, key=lambda r: r.dataset) == sorted(refs, key=lambda r: r.dataset)
@@ -241,33 +245,35 @@ def test_resolve_detects_tampering(store: Store) -> None:
         store.resolve(forged)
 
 
-def test_cache_entries_are_write_once(store: Store) -> None:
-    with store.build_cache_entry("chains", "labx/h3-hi", "step-0001-abc") as entry:
-        (entry / "map.ace.json").write_text("first")
-    with store.build_cache_entry("chains", "labx/h3-hi", "step-0001-abc") as entry:
-        (entry / "map.ace.json").write_text("second")
-    found = store.cache_entry("chains", "labx/h3-hi", "step-0001-abc")
-    assert found is not None and (found / "map.ace.json").read_text() == "first"
-    assert store.cache_entry("chains", "labx/h3-hi", "missing") is None
-    with (
-        pytest.raises(StoreError, match="empty"),
-        store.build_cache_entry("chains", "labx/h3-hi", "empty"),
-    ):
-        pass
-    cache = store.dataset_dir("chains", "labx/h3-hi") / "cache"
-    assert sorted(path.name for path in cache.iterdir()) == ["step-0001-abc"], "no tmp left"
+# DORMANT (5 Dec 2026): tests a feature commented out of af.store (snapshots / the store cache).
+# def test_cache_entries_are_write_once(store: Store) -> None:
+#     with store.build_cache_entry("chains", "labx/h3-hi", "step-0001-abc") as entry:
+#         (entry / "map.ace.json").write_text("first")
+#     with store.build_cache_entry("chains", "labx/h3-hi", "step-0001-abc") as entry:
+#         (entry / "map.ace.json").write_text("second")
+#     found = store.cache_entry("chains", "labx/h3-hi", "step-0001-abc")
+#     assert found is not None and (found / "map.ace.json").read_text() == "first"
+#     assert store.cache_entry("chains", "labx/h3-hi", "missing") is None
+#     with (
+#         pytest.raises(StoreError, match="empty"),
+#         store.build_cache_entry("chains", "labx/h3-hi", "empty"),
+#     ):
+#         pass
+#     cache = store.dataset_dir("chains", "labx/h3-hi") / "cache"
+#     assert sorted(path.name for path in cache.iterdir()) == ["step-0001-abc"], "no tmp left"
 
 
-def test_version_links_cache_entries(store: Store) -> None:
-    with store.build_cache_entry("chains", "labx/h3-hi", "k1") as entry:
-        (entry / "step.json").write_text("{}")
-    cached = store.cache_entry("chains", "labx/h3-hi", "k1")
-    assert cached is not None
-    with store.build("chains", "labx/h3-hi") as build:
-        build.link(cached, "steps/0001-k1")
-        ref = build.publish(provenance())
-    linked = store.version_dir(ref) / "steps" / "0001-k1" / "step.json"
-    assert Path(linked).stat().st_ino == Path(cached / "step.json").stat().st_ino
+# DORMANT (5 Dec 2026): tests a feature commented out of af.store (snapshots / the store cache).
+# def test_version_links_cache_entries(store: Store) -> None:
+#     with store.build_cache_entry("chains", "labx/h3-hi", "k1") as entry:
+#         (entry / "step.json").write_text("{}")
+#     cached = store.cache_entry("chains", "labx/h3-hi", "k1")
+#     assert cached is not None
+#     with store.build("chains", "labx/h3-hi") as build:
+#         build.link(cached, "steps/0001-k1")
+#         ref = build.publish(provenance())
+#     linked = store.version_dir(ref) / "steps" / "0001-k1" / "step.json"
+#     assert Path(linked).stat().st_ino == Path(cached / "step.json").stat().st_ino
 
 
 def test_provenance_mixed_inputs(store: Store, tmp_path: Path) -> None:
@@ -297,9 +303,10 @@ def test_provenance_mixed_inputs(store: Store, tmp_path: Path) -> None:
 def test_snapshots_and_report_manifests(store: Store, tmp_path: Path) -> None:
     tree = publish(store, "trees", "h3/report", {"tree.nwk": "(a,b);"})
     chain = publish(store, "chains", "labx/h3-hi", {"chain.json": "1"})
-    snapshot = write_snapshot(store, [tree, chain], "example")
-    assert write_snapshot(store, [chain, tree], "same refs, other order") == snapshot
-    assert set(read_snapshot(store, snapshot)) == {tree, chain}
+    # DORMANT (5 Dec 2026): snapshots, with write_snapshot/read_snapshot in af.store.snapshot.
+    # snapshot = write_snapshot(store, [tree, chain], "example")
+    # assert write_snapshot(store, [chain, tree], "same refs, other order") == snapshot
+    # assert set(read_snapshot(store, snapshot)) == {tree, chain}
 
     manifest = write_manifest(tmp_path / "report" / "manifest.json", [tree, chain], "report")
     refs = read_manifest(manifest)
@@ -308,8 +315,9 @@ def test_snapshots_and_report_manifests(store: Store, tmp_path: Path) -> None:
     missing = StoreRef("trees", "h1/report", tree.version, tree.manifest_sha256)
     problems = check_refs(store, [*refs, missing], deep=False)
     assert len(problems) == 1 and "h1/report" in problems[0]
-    with pytest.raises(StoreError, match="cannot snapshot"):
-        write_snapshot(store, [missing], "broken")
+    # DORMANT (5 Dec 2026), with write_snapshot:
+    # with pytest.raises(StoreError, match="cannot snapshot"):
+    #     write_snapshot(store, [missing], "broken")
     with pytest.raises(StoreError, match="only once"):
         write_manifest(tmp_path / "m.json", [tree, tree], "dup")
 

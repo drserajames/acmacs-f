@@ -20,8 +20,9 @@ from af.tree.model import Tree
 
 BACKENDS = [
     pytest.param("treetime", "treetime", id="treetime", marks=pytest.mark.tool("treetime")),
-    pytest.param("iqtree", "iqtree3", id="iqtree", marks=pytest.mark.tool("iqtree3")),
-    pytest.param("raxml", "raxml-ng", id="raxml-ng", marks=pytest.mark.tool("raxml-ng")),
+    # DORMANT (5 Dec 2026): the iqtree and raxml backends are commented out of af.tree.asr.
+    # pytest.param("iqtree", "iqtree3", id="iqtree", marks=pytest.mark.tool("iqtree3")),
+    # pytest.param("raxml", "raxml-ng", id="raxml-ng", marks=pytest.mark.tool("raxml-ng")),
 ]
 
 
@@ -112,6 +113,6 @@ def test_a_backend_that_is_not_installed_says_so(tmp_path) -> None:
     tree, sequences = synthetic(n_leaves=4, length=30)
     alignment = tmp_path / "aln.fasta"
     fasta.write_alignment(alignment, sequences)
-    backend = asr.get_backend("iqtree", executable="definitely-not-a-real-binary")
+    backend = asr.get_backend("treetime", executable="definitely-not-a-real-binary")
     with pytest.raises(asr.BackendUnavailable):
         backend.reconstruct(tree, alignment, tmp_path)
