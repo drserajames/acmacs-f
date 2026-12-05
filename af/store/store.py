@@ -81,9 +81,13 @@ class Provenance:
     parameters: Mapping[str, Any]
     started: datetime.datetime
     finished: datetime.datetime
+    # What launched it: run config, command, job, host (af.util.launch.launch_record).
+    # Optional only so that library calls and tests need not invent one; every af entry
+    # point that publishes passes it.
+    launch: Mapping[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        record = {
             "step": self.step,
             "af_version": af.__version__,
             "af": running_af(),  # which af wrote it: af_version alone cannot say
@@ -92,6 +96,9 @@ class Provenance:
             "started": _utc(self.started),
             "finished": _utc(self.finished),
         }
+        if self.launch is not None:
+            record["launch"] = json.loads(json.dumps(dict(self.launch), sort_keys=True))
+        return record
 
 
 class Store:

@@ -195,6 +195,10 @@ def test_command_line(tables, tmp_path):
     assert (root / "state").is_dir() and (root / "review" / "index.html").exists()
     ref = Store.open(tmp_path / "store").current("chains", "testlab/h9/main")
     assert (Store.open(tmp_path / "store").resolve(ref) / "steps" / "0003" / "chosen.ace").exists()
+    launch = json.loads(
+        (Store.open(tmp_path / "store").resolve(ref) / "PROVENANCE.json").read_text()
+    )["launch"]
+    assert launch["launcher"] == "af.chain" and launch["run_config"]["text"] == RUN_TOML
     assert main([str(chain), str(tmp_path / "run.toml"), "--review"]) == 0
 
 
