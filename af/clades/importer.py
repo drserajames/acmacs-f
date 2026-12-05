@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import sys
 import types
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -430,12 +430,19 @@ def clades_json_names(path: Path) -> dict[str, set[str]]:
     }
 
 
-def clades_json_signatures(path: Path) -> dict[str, dict[str, tuple[str, ...]]]:
+def clades_json_signatures(
+    path: Path, *, names: Mapping[str, Collection[str]] | None = None
+) -> dict[str, dict[str, tuple[str, ...]]]:
     """Each old ``clades.json`` entry's signature, per subtype, in ``local.tsv`` notation.
 
     Amino acids as ``145S``, nucleotides as ``nuc1230A``. This is how carried-over local
     clades get their mutations while ``acmacs-data`` is still the one editable copy
     (:func:`af.clades.local.from_signatures`).
+
+    ``names`` (subtype -> names) reads only those entries: a past commit can define a name
+    the caller never uses twice, with different signatures (fixed upstream later), and that
+    must not stop a round that names the commit. A name that is read is still refused when
+    its two definitions differ.
     """
     import json
 
@@ -447,6 +454,8 @@ def clades_json_signatures(path: Path) -> dict[str, dict[str, tuple[str, ...]]]:
             continue
         for entry in entries:
             if not isinstance(entry, dict) or not entry.get("N"):
+                continue
+            if names is not None and entry["N"] not in names.get(subtype, ()):
                 continue
             tokens = (entry.get("aa") or "").split()
             tokens += [f"nuc{token}" for token in (entry.get("nuc") or "").split()]

@@ -253,11 +253,14 @@ def clade_set_for(tree_doc: dict[str, Any], cfg: CladesConfig, cache: dict[str, 
     repository, commit = pin_text.rsplit("@", 1)
     assert cfg.paths.nomenclature is not None  # load_clades checks it
     clade_set = load_clade_set(name, cfg.paths.nomenclature, Pin(name, repository, commit))
+    from af.clades.local import load_local_clades
     from af.clades.snapshot import CLADES_JSON
     from af.clades.snapshot import load as load_tables
 
-    by_subtype = clades_json_signatures(load_tables(cfg.clade_tables).path(CLADES_JSON))
-    signatures = by_subtype.get(name, {})
+    # only the names local.tsv carries over: the ones whose signature the mapping uses
+    used = {name: {row.name for row in load_local_clades(cfg.local).get(name, [])}}
+    path = load_tables(cfg.clade_tables).path(CLADES_JSON)
+    signatures = clades_json_signatures(path, names=used).get(name, {})
     cache[pin_text] = extend_from_file(clade_set, cfg.local, signatures=signatures)
     return cache[pin_text]
 
