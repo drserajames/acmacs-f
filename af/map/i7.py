@@ -9,7 +9,6 @@ point is (passage class, vaccine, clade), which the renderer itself never reads.
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -21,6 +20,7 @@ from af.map.labels import Placed
 from af.map.render import DEFAULT_LOOK, CircleMark, Look, PointStyle, grey_of, look_opt_ins
 from af.map.style import Scene, ScenePoint
 from af.map.viewport import Frame
+from af.util.artefacts import sha256_path
 
 #: sequence_why of a point no join looked up (a stand-in chart's colours, a scene built by hand)
 NOT_JOINED = "not joined"
@@ -71,7 +71,7 @@ def i7_document(
     if created.tzinfo is None:
         raise ValueError("I7 'created' needs a time zone")
     check_provenance_inputs(provenance.get("inputs"))
-    digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    digest = sha256_path(pdf)
     page = frame.page(scene.xy())
     inside = np.asarray((page >= 0).all(axis=1) & (page <= 1).all(axis=1), dtype=np.bool_)
 
@@ -166,7 +166,7 @@ def i7_document(
 
 def write_i7(document: dict[str, Any], out_pdf: Path) -> Path:
     """Write ``<pdf stem>.i7.json`` beside the PDF, after checking the PDF hash still matches."""
-    digest = hashlib.sha256(out_pdf.read_bytes()).hexdigest()
+    digest = sha256_path(out_pdf)
     if document["figure"]["sha256"] != digest:
         raise RuntimeError(f"{out_pdf} changed after its I7 was built")
     target = out_pdf.with_name(out_pdf.stem + ".i7.json")

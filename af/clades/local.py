@@ -43,6 +43,7 @@ from pathlib import Path
 
 from af.clades.coordinates import Position
 from af.clades.nomenclature import CladeSet, Subclade
+from af.util.artefacts import sha256_path
 
 COLUMNS = ("subtype", "name", "parent", "mutations", "scope", "note")
 #: Columns a file may leave out. Without ``mutations`` every row takes its signature from
@@ -144,7 +145,7 @@ def load_local_clades(path: Path) -> dict[str, list[LocalClade]]:
 
 def content_version(path: Path) -> str:
     """A short hash of the file's contents, for the clade-set version."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
+    return sha256_path(Path(path))[:12]
 
 
 def extend(

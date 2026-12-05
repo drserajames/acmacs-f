@@ -30,7 +30,6 @@ scripts and logs look for; keep them.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import sys
@@ -46,6 +45,7 @@ from af.clades.conflicts import (
     load_conflict_limits,
 )
 from af.store import Store
+from af.util.artefacts import sha256_path
 from af.util.subtypes import SubtypeError, subtypes
 
 TREE_JSON = "tree.json"
@@ -294,7 +294,7 @@ def check_copy(
     version = store.resolve(ref)
     meta = json.loads((version / TREE_JSON).read_text())
     counts = meta.get("counts", {})
-    nwk = hashlib.sha256((version / "tree.nwk").read_bytes()).hexdigest()
+    nwk = sha256_path(version / "tree.nwk")
     # test_only is in the publish event's summary (HISTORY.jsonl), not in tree.json.
     summary: dict[str, Any] = {}
     for event in store.history("trees", dataset):

@@ -44,6 +44,7 @@ from af.report.howmade import figure_warnings
 from af.store import Store, StoreRef
 from af.store.work import PathsConfig
 from af.tables.labs import Lab, read_labs
+from af.util.artefacts import sha256_path
 from af.util.config import ConfigError, load_config
 from af.util.running import running_af
 
@@ -812,7 +813,7 @@ def tree_topology(
     tjz = Path(prov["tree"])
     if not tjz.is_file():
         return {"tested": False, "why": f"reference tree file not found: {tjz}"}
-    if (found := trees.sha256_file(tjz)) != prov["tree_sha256"]:
+    if (found := sha256_path(tjz)) != prov["tree_sha256"]:
         raise ValueError(f"{tjz}: sha256 {found} is not the recorded {prov['tree_sha256']}")
     store_refs = new_doc.get("provenance", {}).get("store_refs", [])
     refs = [r for r in store_refs if r.get("kind") == "trees"]
