@@ -985,3 +985,67 @@ def test_a_selector_rule_needs_every_residue_and_a_long_enough_sequence():
     rule = DashRule(("2N", "7F"), "#000000")
     assert rule.matches("KNXXXXF") and not rule.matches("KNXXXXL")
     assert not rule.matches("KN") and not rule.matches(None) and not rule.matches("")
+
+
+def _x_and_below():
+    """Root at the MRCA of rows 0 and 44: clade X (45 leaves), leaving ROOTCL's 5 outside."""
+    from af.tree.draw.figure import RootAt
+
+    return RootAt("EPI_ISL_0000000", "EPI_ISL_0000044", "test: draw from X")
+
+
+def test_subtree_keeps_pre_order_and_drops_the_root_branch():
+    t = standard_tree()
+    node = next(i for i in range(len(t)) if t.leaf_count(i) == 45)
+    sub = t.subtree(node)
+    assert sub.parent[0] == -1 and sub.edge[0] == 0.0 and sub.aa_subs[0] == []
+    assert len(sub.leaves()) == 45
+    assert {sub.leaf_id[i] for i in sub.leaves()} == {
+        t.leaf_id[i] for i in t.leaves() if node in t.ancestors(i)
+    }
+
+
+def test_root_at_draws_the_subtree_and_records_it(tmp_path):
+    t = standard_tree()
+    whole = make_figure(t, PARENTS, config(), tmp_path / "a.pdf", {})
+    full = {
+        x["id"]: x["depth"]
+        for x in json.loads((tmp_path / "a.i7.json").read_text())["tree"]["leaves"]
+    }
+    report = make_figure(t, PARENTS, config(root_at=_x_and_below()), tmp_path / "b.pdf", {})
+    assert "root_at" not in whole and whole["rows"] == 50
+    root = report["root_at"]
+    assert report["rows"] == 45 and root["leaves"] == 45 and root["leaves_outside"] == 5
+    assert root["first"] == "EPI_ISL_0000000" and root["reason"] == "test: draw from X"
+    i7 = json.loads((tmp_path / "b.i7.json").read_text())["tree"]
+    assert i7["root"] == root and len(i7["leaves"]) == 45
+    # depths are measured from the new root: every leaf moves up by the same amount
+    assert all(
+        leaf["depth"] == pytest.approx(full[leaf["id"]] - root["depth_below_tree_root"])
+        for leaf in i7["leaves"]
+    )
+    assert root["depth_below_tree_root"] > 0
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "match"),
+    [
+        ("EPI_ISL_0000000", "EPI_ISL_9999999", "does not have"),
+        ("EPI_ISL_0000000", "EPI_ISL_0000045", "own root"),
+    ],
+)
+def test_root_at_refuses_an_unknown_leaf_or_the_tree_root(tmp_path, first, last, match):
+    from af.tree.draw.figure import RootAt, RootAtError
+
+    cfg = config(root_at=RootAt(first, last, "test"))
+    with pytest.raises(RootAtError, match=match):
+        make_figure(standard_tree(), PARENTS, cfg, tmp_path / "f.pdf", {})
+
+
+def test_root_at_flag_rules_see_only_the_subtree(tmp_path):
+    from af.tree.draw.layout import HideRuleError, HideRules
+
+    flags = {"EPI_ISL_0000046": ["clock_outlier"]}  # a ROOTCL leaf, outside the subtree
+    cfg = config(root_at=_x_and_below(), hide=HideRules(flag_reasons=frozenset({"clock_outlier"})))
+    with pytest.raises(HideRuleError):
+        make_figure(standard_tree(), PARENTS, cfg, tmp_path / "f.pdf", {}, flags=flags)
