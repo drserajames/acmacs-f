@@ -27,6 +27,7 @@ from af.chart.ace import read_chart, write_chart
 from af.chart.merge import MergeOptions, MergeType, merge_many
 from af.store.store import Store
 from af.store.work import Work
+from af.tables.model import Serum
 
 from .sera_markers import write_markers
 from .test_tables import DATASET, make_table, publish
@@ -349,6 +350,29 @@ def test_the_incremental_start_keeps_the_previous_layout_of_the_points_kept(area
 
 def test_a_rule_matching_nothing_in_any_source_is_refused_before_running(area):
     path = write_round(area, "r", "previous-simple", [tid(2)], 3, extra=rule('name = "NOWHERE"'))
+    with pytest.raises(ChainConfigError, match="match nothing in any source"):
+        load(area, path)
+
+
+def test_a_rule_matching_only_a_spelling_the_bridge_converts_is_refused_before_running(area):
+    # 06's review (5 Dec 2026): the previous map's serum ids carry the lab code and step 0's bridge
+    # drops it, so a rule matching only that spelling removes nothing from the merged chart. Until
+    # then it passed the load (checked on the raw file) and failed after the merge.
+    extra = rule(f'designation = "{PREFIX}"', "sera")
+    path = write_round(area, "r", "previous-simple", [tid(2), tid(3)], 4, extra=extra)
+    with pytest.raises(ChainConfigError, match="match nothing in any source"):
+        load(area, path)
+
+
+def test_a_rule_matching_only_a_serum_the_ferret_policy_removes_is_refused_before_running(area):
+    pooled = make_table(5)
+    pooled.sera.append(Serum("TESTPOOL-1", "TESTPOOL-1", serum_id="LOT9", passage="E3"))
+    for row in pooled.titres:
+        row.append(["80"])
+    publish(area.root / "store", [make_table(k) for k in range(5)] + [pooled])
+    path = write_round(
+        area, "r", "previous-simple", [tid(2), tid(5)], 4, extra=rule('name = "TESTPOOL-1"', "sera")
+    )
     with pytest.raises(ChainConfigError, match="match nothing in any source"):
         load(area, path)
 

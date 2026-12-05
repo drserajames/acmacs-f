@@ -78,6 +78,7 @@ import logging
 import shutil
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -343,7 +344,6 @@ def load_round_config(
                 f"{path}: the previous map shares no table with {s.tables.dataset}: nothing to"
                 " bridge its identities through"
             )
-    _check_rules_match(path, sel.remove, s.previous, sources)
     total = previous_sources + len(sources)
     if total != s.acceptance.expected_sources:
         raise ChainConfigError(
@@ -351,7 +351,7 @@ def load_round_config(
             f" merge would have {total} ({previous_sources} from the previous map +"
             f" {len(sources)} listed)"
         )
-    return RoundMergeConfig(
+    cfg = RoundMergeConfig(
         name=s.name,
         seed=s.seed,
         shape=s.shape,
@@ -368,26 +368,47 @@ def load_round_config(
         remove=list(sel.remove),
         bridge_tables=bridge_tables,
     )
+    _check_rules_match(path, cfg)
+    return cfg
 
 
-def _check_rules_match(
-    path: Path, rules: list[select.RemoveRule], previous: Path | None, sources: list[TableRef]
-) -> None:
+def _check_rules_match(path: Path, cfg: RoundMergeConfig) -> None:
     """Design rule 1 for a round merge: every rule removes something from the merged chart, so
-    from at least one source (the previous map or any listed table). Read once per distinct
-    table: a repeat holds the same points."""
-    if not rules:
+    from at least one source. Checked on the sources as the merge step sees them: the previous map
+    as step 0 makes it (bridged to the store's identities when [previous_chart] bridge = true) and
+    each distinct table after the ferret-only policy. Read once per distinct table: a repeat holds
+    the same points. A rule matching only a spelling the bridge converts, or only a serum the
+    policy removes, is refused here, not after the merge."""
+    if not cfg.remove:
         return
-    paths = ([previous] if previous is not None else []) + list(
-        dict.fromkeys(t.path for t in sources)
+    left = list(cfg.remove)
+    for chart in _sources_as_merged(path, cfg):
+        left = [r for r in left if not select.removed_by([r], chart)[0]["points"]]
+        if not left:
+            return
+    raise ChainConfigError(
+        f"{path}: select.remove rule(s) match nothing in any source of the round (the previous"
+        " map as step 0 makes it, and every listed table after the ferret-only policy): "
+        + "; ".join(str(r.to_json()) for r in left)
     )
-    unmatched = select._unmatched(rules, paths)
-    if unmatched:
-        raise ChainConfigError(
-            f"{path}: select.remove rule(s) match nothing in any source of the round (the"
-            " previous map and every listed table): "
-            + "; ".join(str(r.to_json()) for r in unmatched)
-        )
+
+
+def _sources_as_merged(path: Path, cfg: RoundMergeConfig) -> Iterator[Chart]:
+    """The previous map and each distinct listed table, as `_round_merge_step` receives them."""
+    if cfg.previous is not None:
+        previous = read_chart(cfg.previous)
+        # step 0's conversion (engine._bridged_first_step); its layout does not matter here
+        if cfg.bridged:
+            assert cfg.previous_chart is not None
+            try:
+                previous = bridge.bridge_seed(
+                    previous, seed_split(cfg.engine_view()), cfg.previous_chart.drop_serum_id_prefix
+                ).chart
+            except bridge.BridgeError as e:
+                raise ChainConfigError(f"{path}: bridging the previous map: {e}") from None
+        yield previous
+    for p in dict.fromkeys(t.path for t in cfg.sources):
+        yield select.apply_sera_policy(cfg.sera_policy, read_chart(p))[0]
 
 
 def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:

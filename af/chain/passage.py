@@ -214,12 +214,47 @@ def _egg(step: _Step) -> bool:
     return not step.count and ("EGG" in step.name or "EMBRYON" in step.name)
 
 
+# ae element_t::cell(): cell lines named exactly, and the tokens it accepts anywhere in
+# unparsed text
+_CELL_NAMES = frozenset({"MDCK", "SIAT", "HCK", "SPFCK", "MK", "QMC"}) | _COMPOUND
+_CELL_TOKENS = ("MDCK", "SIAT", "HCK", "QMC", "SPFCK")
+_DIGIT_OR_SPACE = frozenset("0123456789 \t\n\v\f\r")  # C isdigit/isspace in the "C" locale
+
+
+def _cell(step: _Step) -> bool:
+    if step.name in _CELL_NAMES:
+        return True
+    if step.count or not step.name or _egg(step):
+        return False
+    if any(token in step.name for token in _CELL_TOKENS):
+        return True
+    return all(c in _DIGIT_OR_SPACE for c in step.name)
+
+
+def _step_good(step: _Step) -> bool:
+    """ae element_t::good()."""
+    return bool(step.name) and (step.name == "OR" or bool(step.count))
+
+
+def _unrecognised(step: _Step) -> bool:
+    known = _egg(step) or _cell(step) or step.name == "OR"  # ae element_t::known()
+    return not _step_good(step) or (step.count.startswith("?") and not known)
+
+
+def _good(steps: list[_Step]) -> bool:
+    """ae deconstructed_t::good(): a good first step and fewer than two unrecognised steps.
+    ae's parse() refuses a reading that is not good and keeps the string whole."""
+    return bool(steps) and _step_good(steps[0]) and sum(map(_unrecognised, steps)) < 2
+
+
 def last_step_is_egg(passage: str) -> bool:
     """Whether the last passage step is in eggs, as ae's `Passage::is_egg()` reads it."""
     if not passage:
         return False
     try:
         steps = _steps(passage)
+        if not _good(steps):
+            raise _Unreadable
     except _Unreadable:
         steps = [_Step(passage.upper(), "")]  # kept whole; ae compares it upper-cased
     return bool(steps) and _egg(steps[-1])

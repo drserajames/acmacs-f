@@ -11,6 +11,18 @@ from af.chain.passage import last_step_is_egg
 from af.map.vaccines import passage_class
 
 AE_IS_EGG = [
+    # ae refuses a reading with two or more unrecognised steps (deconstructed_t::good())
+    # and keeps the string whole: egg then only if it says EGG or EMBRYON (06's review, 5 Dec 2026)
+    ("N/A, E1", False),
+    ("ZZ/YY/E1", False),
+    ("AB/CD/E3", False),
+    ("NIL/NA/E4", False),
+    ("AA,BB,E5", False),
+    ("Q.EGG-1 Px(AM2AL2)", True),
+    ("MDCK1/ZZ/E1", True),
+    ("E?/E?", True),
+    ("MDCKX/E1", True),
+    ("N/A, MDCK1", False),
     ("E3/E2SIAT1 (2022-12-11)", False),
     ("E3", True),
     ("E4(AM2AL2)", True),
