@@ -88,7 +88,10 @@ class RootAt:
     """Draw the figure from the MRCA of two leaves, not from the tree's root: what lies outside
     that subtree (an outgroup, an old backbone a page does not show) is not drawn, and depths
     are measured from the MRCA. Named by leaf ids, as a label pin's node is (design rule 2);
-    recorded in the I7 and the draw report."""
+    recorded in the I7 and the draw report.
+
+    Opt-in, per subtype, in a round's figure config: af's default (``FigureConfig.root_at``
+    None) draws from the tree's own root, and nothing sets this by itself."""
 
     first: str  # leaf id
     last: str  # leaf id
