@@ -170,6 +170,34 @@ def test_store_colouring_reads_a_rounds_sequence_pin(tmp_path: Path) -> None:
     assert unpinned.colouring.sequence_pin is None
 
 
+SHA = "0123456789abcdef" * 4
+
+
+def test_store_colouring_names_its_chart_names_table_by_path_and_hash(tmp_path: Path) -> None:
+    """Q417: the join's lookup table is named by path AND content hash; no default."""
+    names = f'chart_names = "pins/names.tsv"\nchart_names_sha256 = "{SHA}"\n'
+    text = GOOD + STORE_COLOURING + names
+    config, _ = load_maps_config(write(tmp_path, text))
+    assert config.colouring.chart_names == (tmp_path / "pins/names.tsv").resolve()
+    assert config.colouring.chart_names_sha256 == SHA
+    plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert (plain.colouring.chart_names, plain.colouring.chart_names_sha256) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        'chart_names = "pins/names.tsv"\n',
+        f'chart_names_sha256 = "{SHA}"\n',
+        'chart_names = "pins/names.tsv"\nchart_names_sha256 = "not-a-hash"\n',
+        'chart_names = "pins/names.tsv"\nchart_names_sha256 = 12\n',
+    ],
+)
+def test_chart_names_needs_both_a_path_and_a_sha256(tmp_path: Path, lines: str) -> None:
+    with pytest.raises(ConfigError, match="chart_names"):
+        load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + lines))
+
+
 def test_colouring_source_must_be_said(tmp_path: Path) -> None:
     text = GOOD + STORE_COLOURING.replace('source = "store"\n', "")
     with pytest.raises(ConfigError, match="source is required"):
