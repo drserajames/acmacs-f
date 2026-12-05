@@ -39,7 +39,7 @@ from typing import Any, NamedTuple
 
 from af.chain.config import TableRef
 from af.chart.ace import read_chart
-from af.chart.identity import antigen_identity, serum_identity
+from af.chart.identity import antigen_identity, serum_identity, spelling_key
 from af.chart.model import Antigen, Chart, Layer, Serum
 
 _PASSAGE_DATE = re.compile(r"\s*\(\d{4}-\d{2}-\d{2}\)\s*$")
@@ -230,10 +230,6 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", s.upper())
 
 
-def _loose_name(s: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", s.upper())
-
-
 def _passage(p: str) -> str:
     return _norm(_PASSAGE_DATE.sub("", p))
 
@@ -341,7 +337,7 @@ def _pair_table(table: Chart, seed: Chart, layer: Layer, prefix: str | None) -> 
             how = TITRES
             if len(hits) > 1:  # identical rows: a name spelled alike decides
                 hits = [
-                    k for k in hits if _loose_name(seed.antigens[k].name) == _loose_name(a.name)
+                    k for k in hits if spelling_key(seed.antigens[k].name) == spelling_key(a.name)
                 ]
                 how = TITRES_NAME
             if len(hits) == 1:
@@ -356,7 +352,9 @@ def _pair_table(table: Chart, seed: Chart, layer: Layer, prefix: str | None) -> 
             hits = [kk for kk in layer_sr if kk not in used and _equal(compare_columns(j, kk))]
             how = TITRES
             if len(hits) > 1:
-                hits = [kk for kk in hits if _loose_name(seed.sera[kk].name) == _loose_name(s.name)]
+                hits = [
+                    kk for kk in hits if spelling_key(seed.sera[kk].name) == spelling_key(s.name)
+                ]
                 how = TITRES_NAME
             if len(hits) == 1:
                 out.sera[j] = (hits[0], how)

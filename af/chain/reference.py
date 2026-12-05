@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 
 from af.chain.seed import DRAWN, lowest_stress_index, seed_projection
+from af.chart.identity import place_respelled
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
 
@@ -47,12 +48,6 @@ BASIN_METHOD = "random+map-fitted"  # recorded with each check; "random" before 
 BASIN_PROJECTION = None  # seeded_relax: random from #0, map-fitted from the lowest stress
 CHOOSE = ("stress", "fidelity")  # seeded_relax: how the kept placement is chosen
 LABS = r"^(NIID|VIDRL|CDC|CNIC|CRICK)\s+"  # af keeps the lab's serum-id prefix; others may not
-
-
-def _bare(name: str) -> str:
-    """The place without punctuation: 'NIIGATA C' and 'NIIGATA-C' are one place."""
-    p = name.split("/")
-    return "/".join([p[0], re.sub(r"[^A-Z0-9]", "", p[1].upper()), *p[2:]]) if len(p) > 2 else name
 
 
 def _respelled(name: str) -> tuple[str, str]:
@@ -85,16 +80,16 @@ def _same(x: str) -> str:
 
 ANTIGEN_STAGES: tuple[tuple[str, Callable[[Any], tuple]], ...] = (
     ("exact", _ag(_same, _same)),
-    ("place punctuation", _ag(_bare, _same)),
+    ("place punctuation", _ag(place_respelled, _same)),
     ("place respelled", _ag(_respelled, _same)),
     ("passage date", _ag(_same, _undated)),
     ("name only", _ag(_same, None)),
-    ("place punctuation, name only", _ag(_bare, None)),
+    ("place punctuation, name only", _ag(place_respelled, None)),
 )
 SERUM_STAGES: tuple[tuple[str, Callable[[Any], tuple]], ...] = (
     ("serum id", lambda s: (s.serum_id,)),
     ("serum id without lab", lambda s: (s.name, _sid(s.serum_id))),
-    ("place punctuation", lambda s: (_bare(s.name), _sid(s.serum_id))),
+    ("place punctuation", lambda s: (place_respelled(s.name), _sid(s.serum_id))),
     ("name only", lambda s: (s.name, s.reassortant, tuple(s.annotations))),
 )
 
