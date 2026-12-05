@@ -25,8 +25,9 @@ def test_colouring_uses_the_labelling_clade_set_and_the_users_scheme(tmp_path: P
     assert h3.group_set is not None and "P.1 20V" in h3.group_set.names
     # the scheme's sources travel with it, for the report's provenance
     assert [(i.path.name, i.sha256) for i in h3.inputs] == [
-        (name, sha256_path(data / name)) for name in ("semantic_clades.py", "clades.json")
+        (name, sha256_path(data.directory / name)) for name in ("semantic_clades.py", "clades.json")
     ]
+    assert h3.source == data.label  # the acmacs-data commit the scheme came from (Q435)
 
 
 def test_unknown_schemes_and_subtypes_are_errors(tmp_path: Path) -> None:

@@ -378,7 +378,7 @@ class StoreColours:
         from af.serology.joins import link_from_store, preparation_sequences
         from af.serology.outputs import aligned_sequences, labelled_rows, read_clade_tables
 
-        assert cfg.nomenclature and cfg.acmacs_data  # checked by the config
+        assert cfg.nomenclature and cfg.clade_tables  # checked by the config
         self._store = store
         self._clones = cfg.nomenclature
         self.rules = rules
@@ -408,7 +408,7 @@ class StoreColours:
                 raise MapColouringError(str(exc)) from exc
         self._aligned = aligned_sequences(store, con, self.links)
         self._user = read_clade_tables(
-            store, cfg.nomenclature, cfg.acmacs_data, labelled_rows(), self._clade_refs
+            store, cfg.nomenclature, cfg.clade_tables.resolve(), labelled_rows(), self._clade_refs
         )
         self._colourings: dict[tuple[str, str], SubtypeColouring] = {}
         self._sets: dict[str, tuple[CladeSet, GroupSet | None]] = {}
@@ -479,7 +479,11 @@ class StoreColours:
         # The user's tables are an input only if a row names one of THEIR groups.
         uses_groups = groups is None and any(entry.is_group for entry in checked.entries)
         return SubtypeColouring(
-            checked, clade_set, group_set, self._user.inputs if uses_groups else ()
+            checked,
+            clade_set,
+            group_set,
+            self._user.inputs if uses_groups else (),
+            source=self._user.source if uses_groups else "",
         )
 
     def _clade_sets(self, row: str) -> tuple[CladeSet, GroupSet | None]:
@@ -611,6 +615,9 @@ class StoreColours:
             "source": "store",
             "scheme": rows.name,
             "user_tables": {str(i.path): i.sha256 for i in colouring.inputs},
+            # the acmacs-data commit the scheme came from (Q435); None: the clade tables were
+            # not read (the caller's own scheme, and none of the user's groups)
+            "clade_tables": colouring.source or None,
             "matching_rules": self.rules.provenance(),
             "store_read": self.store_read,
             "coloured": dict(counts.coloured),

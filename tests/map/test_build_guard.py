@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from af.clades.snapshot import CladeTablesSource
 from af.map.build import BuildError, build
 from af.map.config import (
     ColouringConfig,
@@ -25,7 +26,7 @@ def test_stale_serology_stops_the_build_before_any_map(tmp_path: Path) -> None:
         maps=(MapConfig("example-lab", "test", chain="lab/example/main"),),
         colouring=ColouringConfig(
             "store",
-            acmacs_data=tmp_path / "acmacs-data",
+            clade_tables=CladeTablesSource(snapshot=tmp_path / "clade-tables"),
             nomenclature=tmp_path / "clones",
         ),
         af_data=tmp_path / "af-data",
@@ -50,7 +51,9 @@ def _store_config(tmp_path: Path) -> MapsConfig:
         frames=(FrameConfig("B", 15.0, "HI"),),
         maps=(MapConfig("example-lab", "test", chain="lab/example/main"),),
         colouring=ColouringConfig(
-            "store", acmacs_data=tmp_path / "acmacs-data", nomenclature=tmp_path / "clones"
+            "store",
+            clade_tables=CladeTablesSource(snapshot=tmp_path / "clade-tables"),
+            nomenclature=tmp_path / "clones",
         ),
         af_data=tmp_path / "af-data",
     )
