@@ -859,7 +859,9 @@ def previous_input(
 
     A weekly or incremental tree grows from the last one, so a reader must be able to see from
     the version alone which file it grew from (00, 5 Dec 2026): HISTORY's parent names a version,
-    not the file the build read. Declared only when the build used it.
+    not the file the build read. Declared only when the build used it. The file declared is the
+    previous tree as given: with ``incremental`` CMAPLE starts from it pruned to this build's
+    leaves (``starting.nwk``), which is what the tree grew from, not a separate input.
 
     Hashed at publish, from the file the run config names. That is the file the build read: it
     is a declared input of the build step, so the pipeline re-runs the build when it changes,
