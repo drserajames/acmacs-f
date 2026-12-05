@@ -34,9 +34,10 @@ from typing import Any
 import numpy as np
 
 from af.chain.seed import DRAWN, lowest_stress_index, seed_projection
+from af.chart.identity import place_respelled
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
-from af.seq.names import loose_key
+from af.tables.passage import ISO_DATE, MDY_DATE, split_passage_date
 
 LISTED = 50  # one-side points listed by name (all are counted)
 MOVERS = 20  # points listed by how far apart they sit in the two layouts
@@ -50,13 +51,6 @@ CHOOSE = ("stress", "fidelity")  # seeded_relax: how the kept placement is chose
 LABS = r"^(NIID|VIDRL|CDC|CNIC|CRICK)\s+"  # af keeps the lab's serum-id prefix; others may not
 
 
-def _bare(name: str) -> str:
-    """The place without punctuation: 'NIIGATA C' and 'NIIGATA-C' are one place. Letters of every
-    script are kept (:func:`af.seq.names.loose_key`)."""
-    p = name.split("/")
-    return "/".join([p[0], loose_key(p[1]), *p[2:]]) if len(p) > 2 else name
-
-
 def _respelled(name: str) -> tuple[str, str]:
     """Type and everything after the place: the place itself respelled (SAINT/ST)."""
     p = name.split("/")
@@ -64,7 +58,11 @@ def _respelled(name: str) -> tuple[str, str]:
 
 
 def _undated(passage: str) -> str:
-    return re.sub(r" \((\d{4}-\d\d-\d\d|\d\d/\d\d/\d{4})\)", "", passage)
+    """The passage without its harvest date, in EITHER spelling: these stages pair against charts
+    the older pipeline wrote, which carry the date as M/D/Y where af writes ISO (DECISIONS 25 Sep
+    2026). Reading ISO alone loses a real pair (DEDUP-PAIRING-SURVEY §8), so the second spelling
+    is asked for here and nowhere else."""
+    return split_passage_date(passage, (ISO_DATE, MDY_DATE))[0]
 
 
 def _sid(serum_id: str) -> str:
@@ -87,16 +85,16 @@ def _same(x: str) -> str:
 
 ANTIGEN_STAGES: tuple[tuple[str, Callable[[Any], tuple]], ...] = (
     ("exact", _ag(_same, _same)),
-    ("place punctuation", _ag(_bare, _same)),
+    ("place punctuation", _ag(place_respelled, _same)),
     ("place respelled", _ag(_respelled, _same)),
     ("passage date", _ag(_same, _undated)),
     ("name only", _ag(_same, None)),
-    ("place punctuation, name only", _ag(_bare, None)),
+    ("place punctuation, name only", _ag(place_respelled, None)),
 )
 SERUM_STAGES: tuple[tuple[str, Callable[[Any], tuple]], ...] = (
     ("serum id", lambda s: (s.serum_id,)),
     ("serum id without lab", lambda s: (s.name, _sid(s.serum_id))),
-    ("place punctuation", lambda s: (_bare(s.name), _sid(s.serum_id))),
+    ("place punctuation", lambda s: (place_respelled(s.name), _sid(s.serum_id))),
     ("name only", lambda s: (s.name, s.reassortant, tuple(s.annotations))),
 )
 
