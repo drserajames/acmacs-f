@@ -1,4 +1,4 @@
-"""A passage's harvest date (af.tables.passage.split_passage_date): the one reading every caller uses."""
+"""A passage's harvest date (af.tables.passage.split_passage_date), the one reading."""
 
 from __future__ import annotations
 

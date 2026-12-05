@@ -1113,24 +1113,24 @@ class SerumStrain:
 
 
 def serum_record_rank(serum_passage: str, record_passage: str, passages: PassageMatcher) -> int:
-    """How far a sequence record's passage is from a serum's, as ae ranks seqdb records
-    (SeqdbSelected::filter_name): 0 the same passage, 10 the same last step, 20 the same last
-    step name, 50 both egg or both not, 90 otherwise or when either has none. Passages are
-    compared written canonically (:class:`af.seq.passage_match.PassageMatcher`)."""
+    """How far a sequence record's passage is from a serum's, as ae ranks seqdb records: ae's
+    ladder, :func:`af.seq.matching.ae_rank_ladder`, which antigen ties use too. Here the passages
+    are compared written canonically (:class:`af.seq.passage_match.PassageMatcher`), and the egg
+    test is the last step's, as ae's; a passage that is not canonical ranks 90."""
     from af.chart.serum_circles import last_step_is_egg
+    from af.seq.matching import ae_rank_ladder
 
     mine = _canonical_passage(serum_passage, passages)
     theirs = _canonical_passage(record_passage, passages)
     if not mine or not theirs:
         return 90
-    if mine == theirs:
-        return 0
     a, b = _STEPS.findall(mine), _STEPS.findall(theirs)
-    if a and b and a[-1] == b[-1]:
-        return 10
-    if a and b and a[-1][0] == b[-1][0]:
-        return 20
-    return 50 if last_step_is_egg(mine) == last_step_is_egg(theirs) else 90
+    return ae_rank_ladder(
+        mine == theirs,
+        a[-1] if a else None,
+        b[-1] if b else None,
+        last_step_is_egg(mine) == last_step_is_egg(theirs),
+    )
 
 
 def _canonical_passage(text: str, passages: PassageMatcher) -> str | None:
