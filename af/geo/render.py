@@ -16,7 +16,8 @@ Two inputs are explicit rather than fetched or guessed:
   workstream's location lookup. A location it cannot place is not drawn and is reported,
   never dropped silently.
 
-The returned :class:`RenderReport` says how many dots each month drew and which
+Each month is drawn by :func:`render_period` (one report figure per month, :mod:`af.geo.figures`).
+Its :class:`PeriodDrawn` says how many dots the month drew, and the caller's counter which
 locations had no coordinates, so a thin map says why. It also says how many of those dots
 neighbouring locations are drawn over (:class:`Hiding`): at this scale a dot is 3.6 degrees
 wide, so places closer than that overlap whatever is done, and a page that loses dots behind
@@ -127,42 +128,6 @@ class PeriodDrawn:
     # the rule's parameters and what it cost in position (af.geo.placement.displacement), when
     # a rule was given; None draws and records exactly as before Q280
     placement: dict[str, Any] | None = None
-
-
-@dataclass
-class RenderReport:
-    drawn: dict[str, int] = field(default_factory=dict)  # period -> dots drawn
-    hiding: dict[str, Hiding] = field(default_factory=dict)  # period -> dots hidden by neighbours
-    no_coordinates: Counter[str] = field(default_factory=Counter)  # location -> dots
-    # location -> dots in clusters moved inward so the map's edge cuts none of them
-    moved_inside: Counter[str] = field(default_factory=Counter)
-    files: list[Path] = field(default_factory=list)
-
-
-def render_geo(
-    doc: Mapping[str, Any],
-    coordinates: Coordinates,
-    coastline: Path,
-    out_dir: Path,
-    prefix: str,
-    look: Look | None = None,
-    placement: Placement | None = None,
-) -> RenderReport:
-    """Write ``<out_dir>/<prefix>-<YYYY-MM>.pdf`` for every period of ``doc``."""
-    look = look if look is not None else Look()
-    shapes = _coastline(coastline)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    report = RenderReport()
-    for period in doc["periods"]:
-        path = out_dir / f"{prefix}-{period['period']}.pdf"
-        got = _render_period(
-            period, coordinates, shapes, path, look, report.no_coordinates, report.moved_inside,
-            placement,
-        )  # fmt: skip
-        report.drawn[period["period"]] = got.dots
-        report.hiding[period["period"]] = got.hiding
-        report.files.append(path)
-    return report
 
 
 def render_period(
