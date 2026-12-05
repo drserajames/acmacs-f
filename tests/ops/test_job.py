@@ -2,59 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from af.ops import job
 from af.store import Store
-from af.tree import gates, stages
+from af.tree import gates
 
-from ..tree.test_stages import exported_project, with_clades
-
-
-def head(clone: Path) -> str:
-    done = subprocess.run(
-        ["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    )
-    return done.stdout.strip()
-
-
-@pytest.fixture
-def weekly(tmp_path: Path) -> dict[str, Path | str]:
-    """A weekly h3 tree published from a pinned clone, and a run config for the next one."""
-    root = tmp_path / "p"
-    config = exported_project(root, purpose=stages.WEEKLY_PURPOSE)
-    with_clades(config)
-    pin = head(root / "clones" / "synthetic_HA")
-    config.write_text(config.read_text() + f'clade_pin = "{pin}"\n')
-    stages.run(config)
-    previous = Store.open(root / "store").current("trees", "h3/weekly").version
-    nxt = root / "next.toml"
-    text = config.read_text().replace('work = "work"\n', 'work = "work-next"\n', 1)
-    nxt.write_text(text + f'previous = "store/trees/h3/weekly/versions/{previous}/tree.nwk"\n')
-    return {"root": root, "config": nxt, "previous": previous, "pin": pin}
-
-
-def write_spec(weekly: dict, *, pins: dict[str, str] | None = None, trunk: str = "") -> Path:
-    root = weekly["root"]
-    if pins is None:
-        export = root / "export" / "export.json"
-        pins = {"export/export.json": hashlib.sha256(export.read_bytes()).hexdigest()}
-    lines = [
-        f'run_config = "{weekly["config"].name}"',
-        'subtype = "h3"',
-        f'previous = "{weekly["previous"]}"',
-        "trunk_previous = []",
-        "trunk_new = []",
-    ]
-    lines += [f'[[pins]]\npath = "{p}"\nsha256 = "{s}"' for p, s in pins.items()]
-    spec = root / "weekly-job.toml"
-    spec.write_text("\n".join(lines) + "\n" + trunk)
-    return spec
+from .jobs import write_spec
 
 
 def test_the_checks_pass_on_a_ready_run(weekly) -> None:
