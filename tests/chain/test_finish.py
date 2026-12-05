@@ -125,6 +125,8 @@ def test_a_finished_map_is_the_next_version_and_says_how_it_was_made(made, monke
     ).read_bytes()
     params = json.loads((new_dir / "PROVENANCE.json").read_text())["parameters"]
     assert params["finished_from"]["version"] == made.version and params["finish"]["move_groups"]
+    launch = json.loads((new_dir / "PROVENANCE.json").read_text())["launch"]
+    assert launch["launcher"] == "af.chain.finish" and launch["run_config"]["text"]
     assert "finished from" in (new_dir / "review/index.html").read_text()
 
     from af.chain.continuity import record, sentences

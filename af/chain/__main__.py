@@ -60,6 +60,7 @@ from af.run.runtime import release_info, require_python
 from af.store.work import PathsConfig, Work
 from af.util.artefacts import sha256_path
 from af.util.config import load_config
+from af.util.launch import launch_record
 
 
 @dataclass(frozen=True)
@@ -251,7 +252,9 @@ def main(argv: list[str]) -> int:
     page = build_review(work.root)
     logging.info("review page: %s", page)
     if run.publish and not args.review:
-        ref = publish_chain(run.paths.store, dataset, work.root)
+        ref = publish_chain(
+            run.paths.store, dataset, work.root, launch=launch_record("af.chain", args.run)
+        )
         logging.info("published %s", ref)
     return 0
 

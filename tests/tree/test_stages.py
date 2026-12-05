@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import hashlib
 import json
 import shutil
 import stat
@@ -633,3 +634,17 @@ def test_an_old_build_record_leaves_unrecorded_settings_out() -> None:
     record = stages.build_record(old)
     assert "model" not in record["parameters"] and "min_branch_length" not in record["parameters"]
     assert record["parameters"]["from_scratch"] is False and record["starting_tree"] == "previous"
+
+
+def test_the_published_tree_names_its_run_config_and_launcher(tmp_path: Path) -> None:
+    """STORES-PLAN §2.2: a version names what made it, so the store keeps its scripts' record."""
+    config = make_project(tmp_path / "p")
+    statuses(config)
+    store = Store.open(tmp_path / "p" / "store")
+    ref = store.current("trees", f"h3/{FIXTURE_PURPOSE}")
+    provenance = json.loads((store.version_dir(ref) / "PROVENANCE.json").read_text())
+    launch = provenance["launch"]
+    assert launch["launcher"] == "af.tree.stages"
+    assert launch["run_config"]["path"] == str(config.resolve())
+    assert launch["run_config"]["text"] == config.read_text()
+    assert launch["run_config"]["sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()

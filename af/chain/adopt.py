@@ -117,6 +117,7 @@ from af.store.store import Store
 from af.store.work import Work
 from af.util.artefacts import Artefact, sha256_path
 from af.util.config import load_config
+from af.util.launch import launch_record
 
 log = logging.getLogger(__name__)
 
@@ -711,7 +712,9 @@ def main(argv: list[str]) -> int:
     page = build_review(root)
     log.info("review page: %s", page)
     if run.publish:
-        ref = publish_chain(Path(run.paths.store), dataset, root)
+        ref = publish_chain(
+            Path(run.paths.store), dataset, root, launch=launch_record("af.chain.adopt", args.run)
+        )
         log.info("published %s (parent %s)", ref, args.version)
     return 0
 
