@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import types
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -75,3 +76,41 @@ def test_a_figure_that_read_no_clade_tables_is_neither_counted_nor_refused() -> 
         "commits": {ONE: ["new"]},
         "store_coloured_without_commit": [],
     }
+
+
+def test_a_declared_second_commit_is_allowed_with_exactly_its_figures() -> None:
+    """00-v34, opt-in: a past round styled from two commits, each further one declared."""
+    from af.report.config import DeclaredCladeTables
+
+    figs = {"a": map_fig("store", ONE), "b": map_fig("store", ONE), "c": map_fig("store", TWO)}
+    declared = [DeclaredCladeTables(TWO, ["c"], "legend comparison")]
+    record = clade_tables_used(figs, declared)
+    assert record["commits"] == {ONE: ["a", "b"], TWO: ["c"]}
+    assert record["declared"] == [{"commit": TWO, "slots": ["c"], "why": "legend comparison"}]
+    # wrong figures, or a commit no figure used: refused, never silently accepted
+    with pytest.raises(BuildError, match="declared for b, but coloured c"):
+        clade_tables_used(figs, [DeclaredCladeTables(TWO, ["b"], "x")])
+    three = "acmacs-data@" + "3" * 40
+    with pytest.raises(BuildError, match="no figure was coloured from it"):
+        clade_tables_used(figs, [*declared, DeclaredCladeTables(three, ["a"], "x")])
+    # without the declaration, the default is unchanged: two commits are refused
+    with pytest.raises(BuildError, match="2 clade-tables commits"):
+        clade_tables_used(figs)
+
+
+def test_declarations_are_checked_when_the_config_loads(tmp_path: Path) -> None:
+    from af.report.config import load
+    from af.util.config import ConfigError
+
+    from .test_build import CONFIG  # a valid report config
+
+    bad = (
+        CONFIG.replace("ALLOW", "true")
+        + '\n[[clade_tables]]\ncommit = "abc1234"\nslots = []\nwhy = ""\n'
+    )
+    (tmp_path / "r.toml").write_text(bad)
+    with pytest.raises(ConfigError) as caught:
+        load(tmp_path / "r.toml")
+    text = str(caught.value)
+    assert "is not 'acmacs-data@<40 hex>'" in text
+    assert "slots: empty" in text and "why: empty" in text
