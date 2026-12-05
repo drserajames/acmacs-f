@@ -183,6 +183,8 @@ def test_the_main_chains_layout_becomes_the_next_merged_version(both):
         {k: s[k] for k in ("kind", "dataset", "version")} for s in stores
     ]
     assert provenance["parameters"]["adopted_from"]["version"] == both.main
+    assert provenance["launch"]["launcher"] == "af.chain.adopt"
+    assert provenance["launch"]["run_config"]["path"] == str(Path(both.run).resolve())
     # the map drawn is the main chain's, moved by at most the last bits of a fine minimise
     main_dir = _vdir(both, MAIN, both.main)
     last = sorted((main_dir / "steps").iterdir())[-1]
