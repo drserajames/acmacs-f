@@ -10,11 +10,17 @@ Two things are worth carrying over and two are not:
 
 * **Carried:** the sub-groupings (``attributes``) and the colour schemes
   (``clades``, ``clades-vN``), which are the user's own choices.
-* **Not carried:** rows that match nothing today. 24 attribute rows name a clade
-  ``clades.json`` no longer defines, and four colour rows name neither a clade nor an
-  attribute (INVENTORY E §2.3). They are inert: the labels never appear, and nobody is
-  told. Rather than copy that silence forward, the importer lists every such row with its
-  table and line so the user can decide to re-anchor or drop it.
+* **Not carried:** rows that match nothing: an attribute row naming a clade that nothing
+  defines, or a colour row naming neither a clade nor an attribute. In ae such rows are
+  inert: the labels never appear, and nobody is told. Rather than copy that silence
+  forward, the importer lists every such row with its table and line
+  (:attr:`ImportReport.dead`, :func:`dead_row_report`) so the user can decide to re-anchor
+  or drop it. How many there are depends on the file read, so none is counted here: run the
+  importer over the file in question (INVENTORY E §2.3 counted the file of its day; the
+  file has changed since, and a count copied from there has misled since).
+
+A group is carried whether or not any colour row names it. A group that no colour scheme
+names paints nothing, and is not a dead row: it is not listed in the report.
 
 The old file is a Python module wrapping Org-mode tables, and importing it needs ae on
 the path. Rather than depend on ae, :func:`read_semantic_clades` runs the module with a
@@ -66,8 +72,8 @@ class ImportReport:
     Three outcomes, deliberately distinguished. A row is **carried** when its clade exists
     upstream; it **needs a local definition** when the name is one the old system defined
     but the nomenclature does not (a legacy or locally invented clade, which af keeps in
-    its local layer); and it is **dead** when nothing anywhere defines the name, which is
-    the 24 rows that have been labelling nothing at all.
+    its local layer); and it is **dead** when nothing anywhere defines the name, so it has
+    been labelling nothing at all.
     """
 
     groups: dict[str, GroupSet] = field(default_factory=dict)
@@ -168,8 +174,8 @@ def import_semantic_clades(
 
     ``defined_locally`` is the set of clade names the *old* system defines (the entry
     names of ``clades.json``), per subtype. Without it every legacy and locally invented
-    clade looks dead, which overstates the problem by a factor of seven; with it, those
-    rows are reported separately as needing a local definition.
+    clade looks dead, which overstates the problem many times over; with it, those rows
+    are reported separately as needing a local definition.
     """
     report = ImportReport()
     data = read_semantic_clades(path)
