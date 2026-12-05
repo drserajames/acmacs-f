@@ -163,4 +163,5 @@ def test_main_draws_the_figure(tmp_path, published, capsys):
     for name in ("figure.pdf", "figure.i7.json", "figure.draw.json"):
         assert (figure / name).stat().st_size > 0
     assert not (out / "tree" / "h3" / "book").exists()
+    assert (out / "tree" / "h3" / "text" / "af" / "tree.txt").stat().st_size > 0
     assert capsys.readouterr().err.startswith("h3: 5 rows, ")
