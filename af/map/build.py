@@ -1711,7 +1711,10 @@ def build(
             if config.af_data is None:
                 raise BuildError("store colouring needs af_data (the acmacs-f-data checkout)")
             colours = StoreColours(
-                store, config.colouring, matching_rules(config.af_data), ignore_busy=ignore_busy
+                store,
+                config.colouring,
+                matching_rules(config.af_data, config.colouring.sequence_pin),
+                ignore_busy=ignore_busy,
             )
             log(f"{'colouring':24s} {time.monotonic() - started:5.1f}s  store join and user tables")
         # Read once per run. Every map built from a round config reports its non-ferret sera; a

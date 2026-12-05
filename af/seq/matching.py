@@ -73,6 +73,7 @@ from pathlib import Path
 
 import duckdb
 
+from af.seq.round_pin import RoundPin
 from af.store import Store, StoreRef
 
 EGG, CELL, ORIGINAL, MIXED, UNKNOWN = "egg", "cell", "original", "mixed", "unknown"
@@ -588,6 +589,7 @@ def index_from_store(
     passage_rules: Sequence[PassageRule],
     refs: Mapping[str, StoreRef] | None = None,
     withheld: Mapping[str, str] | None = None,
+    pin: RoundPin | None = None,
 ) -> SequenceIndex:
     """Candidates from ``sequences/<dataset>``: the ``refs`` versions, else CURRENT.
 
@@ -595,6 +597,12 @@ def index_from_store(
     :attr:`af.seq.matching_rules.MatchingRules.withheld`) is no candidate, under any of its
     accessions (Q281 a): it does not represent the virus it is named for, so an antigen falls to
     another record of that virus or stays unmatched. Each is counted, ``withheld.<rule>``.
+
+    With a round ``pin`` (:mod:`af.seq.round_pin`) a record the round did not hold is no
+    candidate either, for the same reason it must be dropped here and not after matching: the
+    antigen then falls to the record the round held. Counted ``pin.not-admitted``, and each
+    admitted record by its key, ``pin.admitted.epi_isl`` or ``pin.admitted.name+hash``. A
+    dataset the pin admits nothing of is an error (design rule 1).
     """
     withheld = withheld or {}
     index = SequenceIndex()
@@ -609,6 +617,13 @@ def index_from_store(
         sequences = str(version / "sequences" / "*" / "*.parquet")
         stored = {c for (c, *_) in duckdb.execute(
             "describe select * from read_parquet(?)", [sequences]).fetchall()}  # fmt: skip
+        dataset_pin = pin.for_dataset(dataset) if pin is not None else None
+        if dataset_pin is not None and dataset_pin.name_hashes and "nuc_aligned" not in stored:
+            raise ValueError(
+                f"sequences/{dataset}: the pin admits by name and ae hash, which needs the "
+                "aligned sequences this version does not have"
+            )
+        aligned = "s.nuc_aligned" if dataset_pin is not None and "nuc_aligned" in stored else "NULL"
         if stored >= ALIGNMENT_COLUMNS:
             identity = identity_sql("s")
         else:  # a version without the alignment knows only its raw sequences: counted
@@ -616,18 +631,31 @@ def index_from_store(
             index.counts["identity.version-without-alignment"] += 1
         rows = duckdb.execute(
             f"select i.epi_isl, i.accession, i.name, i.passage, {identity}, " + submitter +
-            " from read_parquet(?) i join read_parquet(?) s using (epi_isl, accession)",
+            f", {aligned} from read_parquet(?) i join read_parquet(?) s using (epi_isl, accession)",
             [isolates, sequences],
         ).fetchall()  # fmt: skip
-        for epi_isl, accession, name, passage, identity, submitter in rows:
+        admitted = refused = 0
+        for epi_isl, accession, name, passage, identity, submitter, nuc_aligned in rows:
             if (rule := withheld.get(epi_isl)) is not None:
                 index.counts[f"withheld.{rule}"] += 1
                 continue
+            if dataset_pin is not None:
+                if (key := dataset_pin.admits(epi_isl, name, nuc_aligned)) is None:
+                    index.counts["pin.not-admitted"] += 1
+                    refused += 1
+                    continue
+                index.counts[f"pin.admitted.{key}"] += 1
+                admitted += 1
             kind = passage_class(passage, passage_rules)
             index.counts[f"passage.{kind}"] += 1
             index.counts[f"identity.{identity.split(':', 1)[0]}"] += 1
             index.add(
                 Candidate(epi_isl, accession, dataset, name, passage, kind, identity, submitter)
+            )
+        if dataset_pin is not None and refused and not admitted:
+            raise ValueError(
+                f"sequences/{dataset}: the pin {dataset_pin.path} admits none of its "
+                f"{refused} records"
             )
     return index
 
