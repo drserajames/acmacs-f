@@ -83,3 +83,11 @@ def test_a_name_too_long_even_for_the_smallest_font_is_refused(tmp_path):
     tree, _ = _with_long_name(400)
     with pytest.raises(BookLayoutError, match="min_font"):
         make_book(tree, PARENTS, config(), tmp_path / "b.pdf", {})
+
+
+def test_book_with_no_sections_has_no_bands(tmp_path):
+    report = make_book(
+        standard_tree(), PARENTS, replace(config(), sections="none"), tmp_path / "b.pdf", {}
+    )
+    assert report["bands"] == [] and report["rows"] == 50
+    assert sum(c["leaves"] for c in report["clades"]) == 50
