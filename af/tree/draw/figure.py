@@ -134,10 +134,13 @@ class FigureConfig:
     # <stem>.labels.html, the editor (af.tree.draw.editor), from this drawing, and each label's
     # node and box in the draw report (aa_label_layout). "": no editor.
     label_editor: str = ""
-    # Horizontal sections: "hz" cuts the rows into lettered bands (hz_partition), which rule
-    # across the time series at every band edge; "none" cuts no band, for a page drawn with no
-    # horizontal section switched on. The clade brackets, and the rule where each bracket ends,
-    # are drawn either way.
+    # Horizontal sections, what the figure RECORDS: "hz" partitions the rows into lettered bands
+    # (hz_partition), listed in the I7's tree.sections, the draw report's hz and the book's band
+    # index; "none" lists none, for a page drawn with no horizontal section switched on, so a
+    # comparison with it matches section for section. The drawing is the same either way: every
+    # band edge is a drawn clade bracket's edge (the bands are cut from the shown clades' bands),
+    # so the rules across the time series are the same set. Measured on two report pages: both
+    # PDFs byte-identical with "hz" and "none". (colour_by "clade" would differ; "none" refuses it.)
     sections: str = "hz"
 
 
