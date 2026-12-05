@@ -9,7 +9,9 @@ from af.store import PathsConfig, Store, Work
 from af.tables import cdc, identity
 from af.tables.rules import Rules
 from af.tables.store import INDEX, KIND, read_table
-from af.tables.update import PUBLISHED, CDCInputs, TablesSettings, make_step, state_dir, update
+
+# DORMANT (5 Dec 2026): make_step, the tables-update pipeline step.
+from af.tables.update import PUBLISHED, CDCInputs, TablesSettings, state_dir, update
 
 from .synthetic_rules import write_rules
 from .test_cdc import row, write_tsv
@@ -117,13 +119,14 @@ def test_stored_table_reads_back_with_its_hash(tmp_path):
     assert stored.content_hash() == fresh.content_hash()
 
 
-def test_pipeline_step_names_its_inputs_by_role(tmp_path):
-    tables, paths = settings(tmp_path, [row(**H3)])
-    assert tables.cdc is not None
-    parameters = {"rules": str(tables.rules), "run": "cdc/all", "cdc": {"tsv": str(tables.cdc.tsv)}}
-    step = make_step(parameters, base_dir=tmp_path, paths=paths)
-    assert step.name == "tables-update" and set(step.inputs) == {
-        "rules",
-        "input:" + tables.cdc.tsv.parent.name + "/cdc.tsv",
-    }
-    assert step.outputs[0].path == paths.work / "tables" / "cdc" / "all" / "state" / PUBLISHED
+# DORMANT (5 Dec 2026): tests af.tables.update.make_step, commented out.
+# def test_pipeline_step_names_its_inputs_by_role(tmp_path):
+#     tables, paths = settings(tmp_path, [row(**H3)])
+#     assert tables.cdc is not None
+#     parameters = {"rules": str(tables.rules), "run": "cdc/all", "cdc": {"tsv": str(tables.cdc.tsv)}}  # noqa: E501
+#     step = make_step(parameters, base_dir=tmp_path, paths=paths)
+#     assert step.name == "tables-update" and set(step.inputs) == {
+#         "rules",
+#         "input:" + tables.cdc.tsv.parent.name + "/cdc.tsv",
+#     }
+#     assert step.outputs[0].path == paths.work / "tables" / "cdc" / "all" / "state" / PUBLISHED

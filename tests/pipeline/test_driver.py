@@ -1,7 +1,6 @@
 """af.pipeline: dependency order, incremental skipping, failure propagation, config."""
 
 import json
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +12,12 @@ from af.pipeline import (
     Step,
     StepContext,
     StepInputMissing,
-    build_pipeline,
-    run_from_config,
 )
+
+# DORMANT (5 Dec 2026): running a pipeline from TOML; see af.pipeline.config.
+# from af.pipeline import build_pipeline, run_from_config
+# from collections.abc import Mapping  (used by registry_for)
+from af.pipeline.config import RunnerSettings, make_runner
 from af.run import Job, LocalRunner
 from af.util.artefacts import Artefact, ArtefactError, read_provenance
 from af.util.config import ConfigError
@@ -247,68 +249,68 @@ def test_definition_errors(tmp_path: Path) -> None:
         good.run(force=["y"])
 
 
-def registry_for(chain: Chain) -> dict[str, Any]:
-    def upper(parameters: Mapping[str, Any]) -> Step:
-        return next(s for s in chain.steps(int(parameters.get("repeat", 1))) if s.name == "upper")
-
-    def count(parameters: Mapping[str, Any]) -> Step:
-        return next(s for s in chain.steps() if s.name == "count")
-
-    return {"upper": upper, "count": count}
-
-
-def test_run_from_config(tmp_path: Path) -> None:
-    chain = Chain(tmp_path)
-    config = tmp_path / "pipeline.toml"
-    config.write_text(
-        """
-        [pipeline]
-        state_dir = "state"
-        steps = ["upper", "count"]
-
-        [runner]
-        kind = "local"
-
-        [parameters.upper]
-        repeat = 3
-        """
-    )
-    outcomes = run_from_config(config, registry_for(chain))
-    assert statuses(outcomes) == [("upper", "ran"), ("count", "ran")]
-    assert chain.count.read_text() == "12"
-    assert (tmp_path / "state" / "count.json").exists()
+# DORMANT (5 Dec 2026): tests running a pipeline from TOML, commented out of af.pipeline.config.
+# def registry_for(chain: Chain) -> dict[str, Any]:
+#     def upper(parameters: Mapping[str, Any]) -> Step:
+#         return next(s for s in chain.steps(int(parameters.get("repeat", 1))) if s.name == "upper")
+#
+#     def count(parameters: Mapping[str, Any]) -> Step:
+#         return next(s for s in chain.steps() if s.name == "count")
+#
+#     return {"upper": upper, "count": count}
 
 
-def test_config_errors(tmp_path: Path) -> None:
-    chain = Chain(tmp_path)
-    config = tmp_path / "pipeline.toml"
-    config.write_text(
-        """
-        [pipeline]
-        state_dir = "state"
-        steps = ["upper", "unknown"]
+# DORMANT (5 Dec 2026): tests running a pipeline from TOML, commented out of af.pipeline.config.
+# def test_run_from_config(tmp_path: Path) -> None:
+#     chain = Chain(tmp_path)
+#     config = tmp_path / "pipeline.toml"
+#     config.write_text(
+#         """
+#         [pipeline]
+#         state_dir = "state"
+#         steps = ["upper", "count"]
+#
+#         [runner]
+#         kind = "local"
+#
+#         [parameters.upper]
+#         repeat = 3
+#         """
+#     )
+#     outcomes = run_from_config(config, registry_for(chain))
+#     assert statuses(outcomes) == [("upper", "ran"), ("count", "ran")]
+#     assert chain.count.read_text() == "12"
+#     assert (tmp_path / "state" / "count.json").exists()
 
-        [runner]
-        kind = "local"
 
-        [parameters.count]
-        x = 1
-        """
-    )
-    with pytest.raises(ConfigError) as caught:
-        build_pipeline(config, registry_for(chain))
-    assert caught.value.problems == [
-        "pipeline.steps: unknown step 'unknown'",
-        "parameters.count: no such step in pipeline.steps",
-    ]
+# DORMANT (5 Dec 2026): tests running a pipeline from TOML, commented out of af.pipeline.config.
+# def test_config_errors(tmp_path: Path) -> None:
+#     chain = Chain(tmp_path)
+#     config = tmp_path / "pipeline.toml"
+#     config.write_text(
+#         """
+#         [pipeline]
+#         state_dir = "state"
+#         steps = ["upper", "unknown"]
+#
+#         [runner]
+#         kind = "local"
+#
+#         [parameters.count]
+#         x = 1
+#         """
+#     )
+#     with pytest.raises(ConfigError) as caught:
+#         build_pipeline(config, registry_for(chain))
+#     assert caught.value.problems == [
+#         "pipeline.steps: unknown step 'unknown'",
+#         "parameters.count: no such step in pipeline.steps",
+#     ]
 
 
-def test_slurm_runner_needs_its_table(tmp_path: Path) -> None:
-    chain = Chain(tmp_path)
-    config = tmp_path / "pipeline.toml"
-    config.write_text('[pipeline]\nstate_dir = "s"\nsteps = []\n[runner]\nkind = "slurm"\n')
+def test_slurm_runner_needs_its_table() -> None:
+    # Through make_runner directly: build_pipeline, which used to carry this, is DORMANT.
     with pytest.raises(ConfigError, match="runner.slurm: required"):
-        build_pipeline(config, registry_for(chain))
-    config.write_text('[pipeline]\nstate_dir = "s"\nsteps = []\n[runner]\nkind = "cloud"\n')
+        make_runner(RunnerSettings(kind="slurm"))
     with pytest.raises(ConfigError, match="expected 'local' or 'slurm'"):
-        build_pipeline(config, registry_for(chain))
+        make_runner(RunnerSettings(kind="cloud"))
