@@ -194,7 +194,7 @@ def measure_references(cfg: Any, run: RunSettings, root: Path) -> None:
             write_json_atomic(cache_path, cache, indent=1)
         out.append({"label": ref.label, "chart": ref.chart, **key, **check})
     doc["references"] = out
-    write_json_atomic(doc_path, doc, indent=1)  # as the engine writes it: never half a chain.json
+    write_json_atomic(doc_path, doc, indent=1)  # the layout the engine writes
 
 
 def _optimiser(run: RunSettings) -> Any:
