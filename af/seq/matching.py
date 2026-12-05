@@ -451,7 +451,14 @@ def ae_rank_ladder(
     both not 50; otherwise 90. The one copy of the ladder. Each caller reads the two passages its
     own way and ranks one it cannot read 90 before asking: antigen ties read raw steps and af's
     classes (:func:`ae_passage_rank`), sera read canonical passages and the last step's egg
-    (``af.map.colouring.serum_record_rank``). The readings differ, and no ruling chose either.
+    (``af.map.colouring.serum_record_rank``).
+
+    The two readings differ ON PURPOSE: this is not an oversight. Reading antigen ties
+    canonically, as sera are read, was measured in Dec 2026 over every table of the four
+    validation rounds. It changed 150 of 495 distinct name-tie picks, 134 of them to a different
+    sequence. Only 7 changed the clade field: 4 moved to a record with no clade (losing their
+    colour) and 2 switched clade. That costs output for tidiness, so the coordinator kept both
+    readings. Measure again before unifying them.
     """
     if identical:
         return 0

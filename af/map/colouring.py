@@ -1116,7 +1116,8 @@ def serum_record_rank(serum_passage: str, record_passage: str, passages: Passage
     """How far a sequence record's passage is from a serum's, as ae ranks seqdb records: ae's
     ladder, :func:`af.seq.matching.ae_rank_ladder`, which antigen ties use too. Here the passages
     are compared written canonically (:class:`af.seq.passage_match.PassageMatcher`), and the egg
-    test is the last step's, as ae's; a passage that is not canonical ranks 90."""
+    test is the last step's, as ae's; a passage that is not canonical ranks 90. Antigen ties
+    read passages differently, on purpose and after measurement: see ``ae_rank_ladder``."""
     from af.chart.serum_circles import last_step_is_egg
     from af.seq.matching import ae_rank_ladder
 
