@@ -291,6 +291,17 @@ class ColumnBaseConfig:
 
 
 @dataclass(frozen=True)
+class TableOnlyBasesConfig:
+    """Every serum's column base from the table alone, every forced base dropped, then ONE relax of
+    every point from the chain's layout: the older pipeline's post-download strip (a map
+    decision, named, with its reason). See af.chart.column_bases.table_only_bases."""
+
+    name: str
+    reason: str
+    decided: dt.date
+
+
+@dataclass(frozen=True)
 class RotationConfig:
     """A one-off turn applied after the automatic orientation. It turns the map from where the
     fit to ``reference`` (the previous round it was decided against) leaves it, so it is only
@@ -425,6 +436,9 @@ class MapConfig:
     # Steps run in the order a recipe needs: column bases first (they change what the stress
     # means), then moves, moves_to and block offsets in the order given, then hides.
     column_bases: tuple[ColumnBaseConfig, ...] = ()
+    # the table's own bases and one relax, before the moves; not with column_bases
+    # (TableOnlyBasesConfig)
+    table_only_bases: TableOnlyBasesConfig | None = None
     moves: tuple[MoveConfig, ...] = ()
     # after moves, before blocks (00-v21, Q354 plan Q5)
     moves_to: tuple[MoveToConfig, ...] = ()
@@ -455,6 +469,11 @@ class MapConfig:
             )
         if self.frame is not None and self.frame_shift is not None:
             raise ValueError(f"map {self.folder!r}: a given frame and a frame_shift: give one")
+        if self.table_only_bases is not None and self.column_bases:
+            raise ValueError(
+                f"map {self.folder!r}: table_only_bases and column_bases: give one (both set the"
+                " bases this map is relaxed and measured with)"
+            )
         if self.chain_until is not None and not self.chain:
             raise ValueError(f"map {self.folder!r}: chain_until needs a chain")
         if self.colouring is not None and self.colouring not in COLOUR_SOURCES:
