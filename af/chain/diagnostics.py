@@ -131,7 +131,11 @@ def _cell_readings(chart: Chart, i: int, j: int) -> list[Titre]:
 
 
 def _dropped_cells(chart: Chart, dropped: list[tuple[int, int, str]]) -> list[dict]:
-    """Cells the layer merge turned into `*` although they have readings, and why."""
+    """Cells the layer merge turned into `*` although they have readings, and why.
+
+    `chart` must be the chart the merge report's indices belong to -- the MERGED chart, before
+    `[[select.remove]]` took points out of it (see `step_diagnostics`'s `merged`).
+    """
     return [
         {
             "cell": f"{_names(chart, [i])[0]} × {_names(chart, [chart.n_antigens + j])[0]}",
@@ -140,6 +144,33 @@ def _dropped_cells(chart: Chart, dropped: list[tuple[int, int, str]]) -> list[di
         }
         for i, j, outcome in dropped
     ]
+
+
+def _on_removed_points(cells: list[dict], chosen: Chart) -> int:
+    """How many of those cells name a point the finished map does not contain.
+
+    A round merge removes points AFTER the layer merge (af.chain.roundmerge), so the merge can drop
+    a cell sitting on a point a `[[select.remove]]` rule then removed. Q436 (Sarah, 5 Dec 2026):
+    name such a cell from the merged chart rather than hide or re-index it -- so the record can
+    name a point the map does not contain, and this counts how often it does.
+
+    Non-zero is not an error, but it IS the case to look at: the record then describes a reading
+    that was dropped from a map the point is not in. Across every published record on this machine
+    at the time of writing it was 0 (notes/chains/STATUS.md, 5 Dec 2026) -- a fact about that data,
+    not a guarantee about the code, which is why it is counted rather than asserted.
+
+    Compared by designation, so a removed point whose designation another point also carries is not
+    counted; the count is a floor, which is the safe direction for something meant to draw the eye.
+    """
+    present = {p.designation() for p in chosen.antigens} | {s.designation() for s in chosen.sera}
+    n = 0
+    for cell in cells:
+        antigen, _, serum = str(cell["cell"]).partition(" × ")
+        for text, prefix in ((antigen, "AG "), (serum, "SR ")):
+            if text.removeprefix(prefix).strip() not in present:
+                n += 1
+                break
+    return n
 
 
 # hicontrol (af.chart.control) on the series of readings of a cell across tables. Measurement
@@ -286,7 +317,11 @@ def step_diagnostics(
     optimiser: Any,
     cfg: Any,
     report: Any = None,
+    merged: Chart | None = None,
 ) -> dict:
+    """The step's diagnostics. `merged` is the chart the `report`'s point indices belong to, which
+    differs from `chosen` only for a round merge, where `[[select.remove]]` runs after the layer
+    merge; every other caller leaves it unset and the indices are `chosen`'s own."""
     d: dict[str, Any] = {"antigens": chosen.n_antigens, "sera": chosen.n_sera}
     best = chosen.best()
     if arrays is not None:
@@ -300,13 +335,24 @@ def step_diagnostics(
             incremental.best().layout, scratch.best().layout
         ).rmsd
     if report is not None:
+        # the report's indices are the merged chart's, which is `chosen` unless points were removed
+        # after the merge (`merged`); naming them from `chosen` ran off the end of a 10-serum
+        # removal and mis-named smaller ones silently
+        named = merged if merged is not None else chosen
         slack = {int(k): v for k, v in report.column_basis_slack.items() if v >= RECORD_SLACK}
-        names = _names(chosen, [chosen.n_antigens + j for j in slack])
+        names = _names(named, [named.n_antigens + j for j in slack])
         d["column_basis_slack"] = [
             {"serum": n, "slack": slack[j]} for j, n in zip(slack, names, strict=True)
         ]
         d["sd_too_big_cells"] = report.outcomes.get("sd-too-big", 0)
-        d["dropped_cells"] = _dropped_cells(chosen, report.dropped)
+        d["dropped_cells"] = _dropped_cells(named, report.dropped)
+        if named is not chosen:
+            d["dropped_cells_on_removed_points"] = _on_removed_points(d["dropped_cells"], chosen)
+            d["column_basis_slack_on_removed_sera"] = sum(
+                1 for e in d["column_basis_slack"]
+                if str(e["serum"]).removeprefix("SR ").strip()
+                not in {s.designation() for s in chosen.sera}
+            )  # fmt: skip
         if not report.copied_references:  # a skipped table adds no layer, so no new readings
             d["control_flags"] = control_flags(chosen)
     if optimiser is not None and arrays is not None and cfg.options.grid_test:
