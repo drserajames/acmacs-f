@@ -22,6 +22,7 @@ from typing import Literal
 
 from af.map.style import Marker
 from af.tables.labs import Lab
+from af.tables.passage import split_passage_date
 
 PassageClass = Literal["egg", "cell", "reassortant"]
 PASSAGE_CLASSES: tuple[PassageClass, ...] = ("cell", "egg", "reassortant")
@@ -31,7 +32,6 @@ PASSAGE_CLASSES: tuple[PassageClass, ...] = ("cell", "egg", "reassortant")
 # an SPF-egg or monkey-kidney step left vaccines unmarked).
 EGG_TOKENS = frozenset({"E", "SPE", "SPF", "SPFCE", "D", "AM", "AL", "CE", "EGG"})
 CELL_PREFIXES = ("MDCK", "SIAT", "HCK", "QMC", "SPFCK", "MK", "CACO")
-_DATE = re.compile(r"\((\d{4}-\d{2}-\d{2})\)")
 _SUBTYPE_PREFIX = re.compile(r"^(A\(H\d+N\d+\)|A\(H\d+\)|B)/")
 
 
@@ -45,7 +45,7 @@ def passage_class(passage: str, reassortant: str) -> PassageClass | None:
     passage; such antigens are never vaccine candidates and are counted, not guessed)."""
     if reassortant.strip():
         return "reassortant"
-    tokens = re.findall(r"[A-Z]+(?:-[A-Z]+)?", _DATE.sub("", passage.upper()))
+    tokens = re.findall(r"[A-Z]+(?:-[A-Z]+)?", split_passage_date(passage)[0].upper())
     if any(t in EGG_TOKENS or t.startswith("EGG") for t in tokens):
         return "egg"
     if any(t.startswith(CELL_PREFIXES) for t in tokens):
@@ -55,8 +55,8 @@ def passage_class(passage: str, reassortant: str) -> PassageClass | None:
 
 def passage_date(passage: str) -> dt.date | None:
     """The date a lab appends to a passage, e.g. ``MDCK1 (2020-01-31)``, parsed (design rule 7)."""
-    m = _DATE.search(passage)
-    return dt.date.fromisoformat(m.group(1)) if m else None
+    date = split_passage_date(passage)[1]
+    return dt.date.fromisoformat(date) if date else None
 
 
 def strain_name(name: str) -> str:
@@ -228,9 +228,9 @@ def _choose(
 
 
 def _same_passage(passage: str, wanted: str) -> bool:
-    if _DATE.search(wanted):
+    if split_passage_date(wanted)[1]:
         return " ".join(passage.split()) == " ".join(wanted.split())
-    return _DATE.sub("", passage).strip() == wanted.strip()
+    return split_passage_date(passage)[0].strip() == wanted.strip()
 
 
 def _require_used(kind: str, rules: Sequence[object], used: Collection[object]) -> None:

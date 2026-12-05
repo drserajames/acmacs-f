@@ -41,8 +41,7 @@ from af.chain.config import TableRef
 from af.chart.ace import read_chart
 from af.chart.identity import antigen_identity, serum_identity, spelling_key
 from af.chart.model import Antigen, Chart, Layer, Serum
-
-_PASSAGE_DATE = re.compile(r"\s*\(\d{4}-\d{2}-\d{2}\)\s*$")
+from af.tables.passage import split_passage_date
 
 # how a pairing was made
 KEY = "key"
@@ -231,7 +230,7 @@ def _norm(s: str) -> str:
 
 
 def _passage(p: str) -> str:
-    return _norm(_PASSAGE_DATE.sub("", p))
+    return _norm(split_passage_date(p)[0])
 
 
 def _serum_id(serum_id: str, prefix: str | None) -> str:
