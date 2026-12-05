@@ -11,7 +11,7 @@
 # Rows are kept in this order wherever several match (B/Vic before B/Yam).
 
 [table_subtype."A(H1N1)"]
-geo = "h1"                      # geographic map files: geo/<geo>-YYYY-MM.pdf
+geo = "h1"                      # geographic records file: geo/<geo>-records.json
 
 [table_subtype."A(H3N2)"]
 geo = "h3"

@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from af.chain.backend import StubOptimiser
 from af.chain.config import ChainConfigError, config_to_json
 from af.chain.engine import run_chain
 from af.chain.select import SelectError, Selection
@@ -28,6 +27,7 @@ from af.chain.sequence_select import (
 )
 from af.chart.ace import read_chart
 
+from .stub_optimiser import StubOptimiser
 from .test_engine import config, reused, run, tables  # noqa: F401  (tables is a fixture)
 
 RULE = dict(what="both", tables_until="2021-01-31", deletion=[3, 4], unsequenced="remove",
