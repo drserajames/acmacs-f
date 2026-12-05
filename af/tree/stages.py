@@ -833,6 +833,50 @@ def build_record(meta: Mapping[str, Any]) -> dict[str, Any]:
     return record
 
 
+PREVIOUS_AS_START = "starting_tree"
+PREVIOUS_FOR_LONG_BRANCHES = "long_branches"
+
+
+def previous_used_for(meta: Mapping[str, Any]) -> list[str]:
+    """What a build used the previous tree for, read from its build.json.
+
+    CMAPLE started from it when build.json has a ``starting_tree``. The long-branch rule was
+    measured on it when ``prebuild_not_applied`` is present and null: every other case of
+    :func:`_prebuild` names a reason instead.
+    """
+    used = []
+    if meta.get("starting_tree"):
+        used.append(PREVIOUS_AS_START)
+    if "prebuild_not_applied" in meta and meta["prebuild_not_applied"] is None:
+        used.append(PREVIOUS_FOR_LONG_BRANCHES)
+    return used
+
+
+def previous_input(
+    meta: Mapping[str, Any], previous: Path | None
+) -> tuple[ExternalInput | None, list[str]]:
+    """The previous tree as a declared input of the published version, and what it was used for.
+
+    A weekly or incremental tree grows from the last one, so a reader must be able to see from
+    the version alone which file it grew from (00, 5 Dec 2026): HISTORY's parent names a version,
+    not the file the build read. Declared only when the build used it.
+
+    Hashed at publish, from the file the run config names. That is the file the build read: it
+    is a declared input of the build step, so the pipeline re-runs the build when it changes,
+    and publish runs only after an up-to-date build. build.json is left as it was: it is an
+    input of every file's provenance record, so a new key there would change the version id.
+    """
+    used = previous_used_for(meta)
+    if not used:
+        return None, []
+    if previous is None:
+        raise StageError(
+            f"build.json says the build used a previous tree ({', '.join(used)}), "
+            "but the run config names no previous tree"
+        )
+    return ExternalInput.of(previous), used
+
+
 def _populate_step(
     subtype: str,
     sub: SubtypeSettings,
@@ -954,6 +998,12 @@ def _publish_step(
             provenance_inputs.append(sequences)
         if clades is not None:
             provenance_inputs.append(clades.provenance())
+        parameters: dict[str, Any] = {"subtype": subtype, "purpose": inputs.purpose}
+        # PROVENANCE only, outside the manifest: a version id does not change (STORES-PLAN §2.2).
+        previous, used = previous_input(json.loads(layout.build_meta.read_text()), inputs.previous)
+        if previous is not None:
+            provenance_inputs.append(previous)
+            parameters["previous_used_for"] = used
         with store.build(KIND, f"{subtype}/{inputs.purpose}") as builder:
             builder.copy(layout.i6, ".")  # from the work area: copy, never link (store.link)
             meta = i6.read_metadata(layout.i6)
@@ -967,7 +1017,7 @@ def _publish_step(
             provenance = Provenance(
                 step=f"{KIND}.{PUBLISH}",
                 inputs=tuple(provenance_inputs),
-                parameters={"subtype": subtype, "purpose": inputs.purpose},
+                parameters=parameters,
                 started=started,
                 finished=datetime.datetime.now(datetime.UTC),
                 launch=launch
