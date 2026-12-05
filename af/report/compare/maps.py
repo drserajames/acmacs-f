@@ -71,6 +71,13 @@ RECORDED_SOURCE = "recorded"
 def spelling_key(name: str) -> str:
     """Name with punctuation and spacing removed, upper case; letters of every script kept.
 
+    The same reduction as `af.chart.identity.spelling_key`, and deliberately NOT imported from it:
+    this module is the harness that checks what af produced, so it must not share code with the
+    thing it checks, or a change to the key would move both the output and the measurement of it
+    together and the comparison would report nothing. `tests/chart/test_identity_spelling.py`
+    (`test_the_harness_copy_still_agrees_with_this_one`) fails if the two ever diverge, so the copy
+    is pinned rather than merely duplicated. Change both, or neither.
+
     af keeps each lab's spelling of a location (DECISIONS 24 Sep: no locdb rewrites), where ae
     rewrote names, so the same virus is COTE D'IVOIRE on one side and COTE DIVOIRE on the other,
     or LASERENA and LA SERENA. Letters and digits of any script stay: some CNIC places are known
