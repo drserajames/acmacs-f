@@ -73,6 +73,7 @@ from pathlib import Path
 
 import duckdb
 
+from af.seq.names import loose_key
 from af.seq.round_pin import RoundPin
 from af.store import Store, StoreRef
 
@@ -155,8 +156,9 @@ def location_forms_key(key: tuple[str, str, str]) -> tuple[str, str, str]:
 
 
 def _location_form(location: str) -> str:
-    """A location with its spaces and punctuation dropped: one place however it is spaced."""
-    return re.sub(r"[^A-Z0-9]", "", location.upper())
+    """A location with its spaces and punctuation dropped: one place however it is spaced.
+    Letters of every script are kept (:func:`af.seq.names.loose_key`)."""
+    return loose_key(location)
 
 
 @dataclass(frozen=True)

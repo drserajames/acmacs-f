@@ -41,6 +41,7 @@ from af.chain.config import TableRef
 from af.chart.ace import read_chart
 from af.chart.identity import antigen_identity, serum_identity
 from af.chart.model import Antigen, Chart, Layer, Serum
+from af.seq.names import loose_key
 
 _PASSAGE_DATE = re.compile(r"\s*\(\d{4}-\d{2}-\d{2}\)\s*$")
 
@@ -231,7 +232,9 @@ def _norm(s: str) -> str:
 
 
 def _loose_name(s: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", s.upper())
+    """Letters and digits only, of every script (:func:`af.seq.names.loose_key`): an ASCII-only
+    key makes two Chinese place names equal."""
+    return loose_key(s)
 
 
 def _passage(p: str) -> str:

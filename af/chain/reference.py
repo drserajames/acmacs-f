@@ -36,6 +36,7 @@ import numpy as np
 from af.chain.seed import DRAWN, lowest_stress_index, seed_projection
 from af.chart.model import Chart
 from af.chart.procrustes import procrustes
+from af.seq.names import loose_key
 
 LISTED = 50  # one-side points listed by name (all are counted)
 MOVERS = 20  # points listed by how far apart they sit in the two layouts
@@ -50,9 +51,10 @@ LABS = r"^(NIID|VIDRL|CDC|CNIC|CRICK)\s+"  # af keeps the lab's serum-id prefix;
 
 
 def _bare(name: str) -> str:
-    """The place without punctuation: 'NIIGATA C' and 'NIIGATA-C' are one place."""
+    """The place without punctuation: 'NIIGATA C' and 'NIIGATA-C' are one place. Letters of every
+    script are kept (:func:`af.seq.names.loose_key`)."""
     p = name.split("/")
-    return "/".join([p[0], re.sub(r"[^A-Z0-9]", "", p[1].upper()), *p[2:]]) if len(p) > 2 else name
+    return "/".join([p[0], loose_key(p[1]), *p[2:]]) if len(p) > 2 else name
 
 
 def _respelled(name: str) -> tuple[str, str]:

@@ -239,3 +239,20 @@ class TestTwoDigitYear:
         assert expand_year("26", 1950) is None
         assert all(expand_year(f"{yy:02d}", year) is not None
                    for yy in range(100) for year in (1900 + yy, 2000 + yy))  # fmt: skip
+
+
+def test_loose_key_keeps_letters_of_every_script() -> None:
+    """An ASCII-only key makes every Chinese place name the empty string, so two places compare
+    equal. Invented strings."""
+    from af.seq.names import loose_key
+
+    assert loose_key("甲乙 TOWN") != loose_key("丙丁 TOWN")
+    assert loose_key("甲乙") == "甲乙"
+    assert loose_key("Côte d'Example") == loose_key("COTE DEXAMPLE") == "COTEDEXAMPLE"
+
+
+def test_paren_is_kept_apart_from_extra() -> None:
+    from af.seq.names import normalise
+
+    n = normalise("A/EXAMPLETOWN/1/2029 X-1 (V2)")
+    assert (n.extra, n.paren) == ("X-1 (V2)", "V2")

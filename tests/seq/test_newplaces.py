@@ -138,3 +138,10 @@ def test_proposals_are_rows_the_places_reader_accepts(
 def test_a_missing_geonames_file_is_fatal(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="missing"):
         N.GeoNames.read(tmp_path)
+
+
+def test_norm_drops_accents_and_keeps_other_scripts() -> None:
+    """Encoding to ASCII would turn a Chinese place name into the empty key (invented strings)."""
+    assert N.norm("Côte-d'Example") == "COTE DEXAMPLE"
+    assert N.norm("甲乙") == "甲乙"
+    assert N.norm("EXAMPLE’S TOWN") == "EXAMPLES TOWN"  # a typographic apostrophe still goes
