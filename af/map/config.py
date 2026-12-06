@@ -560,6 +560,10 @@ class ColouringConfig:
     # so the file read is the one reviewed (Sarah, Q417). None: charts are joined as written.
     chart_names: Path | None = None
     chart_names_sha256: str | None = None
+    # Keep the user's dead colour rows (rows naming nothing) in the legend with a count of 0,
+    # as ae's legends show them, instead of leaving them out. A fidelity setting, opt-in per
+    # round (Sarah: fidelity fixes are opt-in by config, never a default); store colouring only.
+    keep_dead_rows: bool = False
 
     def __post_init__(self) -> None:
         if self.source not in COLOUR_SOURCES:
@@ -571,6 +575,8 @@ class ColouringConfig:
         sha = self.chart_names_sha256
         if sha is not None and not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
             raise ValueError("colouring.chart_names_sha256: a sha256, 64 lower-case hex digits")
+        if not isinstance(self.keep_dead_rows, bool):
+            raise ValueError("colouring.keep_dead_rows: true or false")
 
     def missing_for_store(self) -> list[str]:
         """The inputs store colouring needs that are not configured."""

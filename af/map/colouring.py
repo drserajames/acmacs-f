@@ -100,7 +100,13 @@ def groups_sha256(groups: GroupSet) -> str:
 def scheme_sha256(scheme: CladeColourScheme) -> str:
     """A content hash of a scheme's rows (order, key, legend, colour, group or clade), so a
     figure coloured by a scheme with no file of its own still says exactly what coloured it."""
-    rows = [[e.order, e.key, e.legend, e.colour, e.is_group] for e in scheme.entries]
+    # a kept dead row (opt-in) is marked, so a scheme with it never hashes as one without it;
+    # a scheme with none hashes exactly as before
+    rows = [
+        [e.order, e.key, e.legend, e.colour, e.is_group]
+        + (["matches nothing"] if e.matches_nothing else [])
+        for e in scheme.entries
+    ]
     text = json.dumps({"subtype": scheme.subtype, "name": scheme.name, "rows": rows})
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -335,6 +341,7 @@ class StoreColours:
     store_read: dict[str, Any] | None = None  # the guarded read, set by the constructor
     pins: Pins = Pins()  # the caller's pinned versions (none: everything read from CURRENT)
     _join: ChartJoin | None = None  # the chart-names join, when the config names a table
+    _keep_dead_rows: bool = False  # ColouringConfig.keep_dead_rows (opt-in), set by _read
 
     def __init__(
         self,
@@ -409,8 +416,14 @@ class StoreColours:
                 raise MapColouringError(str(exc)) from exc
         self._aligned = aligned_sequences(store, con, self.links)
         self._rows = labelled_rows()  # the subtype rows the user's tables are read for
+        self._keep_dead_rows = cfg.keep_dead_rows
         self._user = read_clade_tables(
-            store, cfg.nomenclature, cfg.clade_tables.resolve(), self._rows, self._clade_refs
+            store,
+            cfg.nomenclature,
+            cfg.clade_tables.resolve(),
+            self._rows,
+            self._clade_refs,
+            keep_dead_rows=cfg.keep_dead_rows,
         )
         self._colourings: dict[tuple[str, str], SubtypeColouring] = {}
         self._sets: dict[str, tuple[CladeSet, GroupSet | None]] = {}
@@ -427,7 +440,12 @@ class StoreColours:
 
         other = copy.copy(self)
         other._user = read_clade_tables(
-            self._store, self._clones, tables, self._rows, self._clade_refs
+            self._store,
+            self._clones,
+            tables,
+            self._rows,
+            self._clade_refs,
+            keep_dead_rows=self._keep_dead_rows,
         )
         other._colourings = {}
         other._sets = {}
@@ -646,6 +664,15 @@ class StoreColours:
             "doubtful": dict(counts.doubtful),
             "rows": dict(counts.rows),
             "shadowed_rows": [str(s) for s in shadowed],
+            **(
+                {
+                    "kept_dead_rows": [
+                        e.key for e in colouring.scheme.in_order() if e.matches_nothing
+                    ]
+                }
+                if self._keep_dead_rows
+                else {}
+            ),
             # clade tables labelled from another sequences version than the join read: dataset
             # -> [the version they labelled, the version read]. Empty when they agree.
             "clades_behind": {

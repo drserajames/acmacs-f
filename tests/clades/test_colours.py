@@ -218,3 +218,29 @@ def test_unused_entries_are_reported(tmp_path: Path) -> None:
     path = write_scheme(tmp_path / "s", "report", "1\tP\tP\t#112233", "2\tP.1\tP.1\t#445566")
     scheme = load_colour_scheme(path, SUBTYPE, clade_set)
     assert unused_entries(scheme, {"P": 17}) == ("P.1",)
+
+
+def test_a_row_kept_as_matching_nothing_is_never_chosen(tmp_path: Path) -> None:
+    """A dead row kept for the legend (opt-in) paints nothing, and is not called shadowed."""
+    from af.clades.colours import scheme_from_rows
+
+    clade_set = synthetic(tmp_path)
+    rows = [
+        ("r1", {"order": "1", "key": "P", "legend": "P", "colour": "#112233"}),
+        ("r2", {"order": "2", "key": "31Y 32Z", "legend": "31Y 32Z", "colour": "#445566"}),
+    ]
+    scheme = scheme_from_rows(rows, SUBTYPE, "kept", clade_set, matches_nothing={"31Y 32Z"})
+    assert [e.matches_nothing for e in scheme.in_order()] == [False, True]
+    entry = scheme.entry_for("P.1", sequence(), clade_set)
+    assert entry is not None and entry.key == "P"
+    assert scheme.entry_for(None, sequence(), clade_set) is None
+    assert shadowed_entries(scheme, clade_set) == ()
+
+
+def test_matching_nothing_is_only_for_the_keys_named(tmp_path: Path) -> None:
+    """Any other unknown key is still an error (design rule 1)."""
+    from af.clades.colours import scheme_from_rows
+
+    rows = [("r1", {"order": "1", "key": "NOPE", "legend": "NOPE", "colour": "#112233"})]
+    with pytest.raises(ColourSchemeError, match="NOPE"):
+        scheme_from_rows(rows, SUBTYPE, "kept", synthetic(tmp_path), matches_nothing={"OTHER"})
