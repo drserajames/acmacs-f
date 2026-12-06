@@ -487,13 +487,16 @@ def read_clade_tables(
     tables: CladeTables,
     rows: Sequence[str],
     clade_refs: Mapping[str, StoreRef] | None = None,
+    *,
+    keep_dead_rows: bool = False,
 ) -> UserClades:
     """The user's schemes and groups, read once, for the clade sets of these subtype rows.
 
     Read once per run and handed to :func:`subtype_colouring` for every figure (geo per
     subtype, maps per map), so every figure of a run is coloured from the same read.
     ``clade_refs`` (row -> clades version) are the versions to judge by, e.g. the ones a join
-    read; a row without one reads CURRENT.
+    read; a row without one reads CURRENT. ``keep_dead_rows``: see
+    :func:`af.clades.importer.read_user_clades` (opt-in; maps only, by their config).
     """
     from af.clades.importer import read_user_clades
 
@@ -501,6 +504,7 @@ def read_clade_tables(
     return read_user_clades(
         tables,
         {_labelled(row).name: clade_set_of(store, clones, row, refs.get(row)) for row in rows},
+        keep_dead_rows=keep_dead_rows,
     )
 
 

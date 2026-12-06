@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import csv
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,6 +65,9 @@ class ColourEntry:
     legend: str
     colour: str
     is_group: bool
+    matches_nothing: bool = False
+    """A legend row kept although its key names nothing (opt-in, ``keep_dead_rows``): it is
+    drawn in the legend with a count of 0 and never chosen for a virus."""
 
     def __str__(self) -> str:
         return f"{self.key} ({self.colour})"
@@ -118,6 +121,8 @@ class ColourScheme:
         )
         chosen: ColourEntry | None = None
         for entry in self.in_order():
+            if entry.matches_nothing:
+                continue
             if entry.is_group:
                 matched = entry.key in in_groups
             else:
@@ -164,12 +169,19 @@ def scheme_from_rows(
     clade_set: CladeSet,
     group_set: GroupSet | None = None,
     source: Path | None = None,
+    *,
+    matches_nothing: Collection[str] = (),
 ) -> ColourScheme:
     """Check scheme rows, each ``(where, {order, key, legend, colour})``, and build it.
 
     The one place a scheme is validated, whether its rows came from a file here or were
     read at run time from the user's tables elsewhere (:mod:`af.clades.importer`), so the
     two routes cannot drift apart in what they accept.
+
+    ``matches_nothing`` names keys the caller knows define nothing and wants kept as legend
+    rows all the same (the importer's dead rows, opt-in): such a key is accepted although it
+    is neither a clade nor a group, and its entry is marked so it is never chosen. Any other
+    unknown key is still an error.
     """
     problems: list[str] = []
     entries: list[ColourEntry] = []
@@ -185,7 +197,8 @@ def scheme_from_rows(
             problems.append(f"{where}: no key")
             continue
         is_group = key in group_names
-        if not is_group and key not in clade_set:
+        kept_dead = not is_group and key not in clade_set and key in matches_nothing
+        if not is_group and key not in clade_set and not kept_dead:
             problems.append(
                 f"{where}: key {key!r} is neither a clade of {subtype} at "
                 f"{clade_set.version} nor a known group"
@@ -208,7 +221,14 @@ def scheme_from_rows(
             continue
         seen_orders[order] = key
         entries.append(
-            ColourEntry(order, key, values["legend"] or key, values["colour"].lower(), is_group)
+            ColourEntry(
+                order,
+                key,
+                values["legend"] or key,
+                values["colour"].lower(),
+                is_group,
+                matches_nothing=kept_dead,
+            )
         )
     label = source if source is not None else f"{subtype} {name}"
     if not entries and not problems:
@@ -289,7 +309,13 @@ def _covers(
     clade_set: CladeSet,
     groups: Mapping[str, Group],
 ) -> bool:
-    """True when every virus ``earlier`` matches is also matched by ``later``."""
+    """True when every virus ``earlier`` matches is also matched by ``later``.
+
+    A row that matches nothing neither covers nor is covered: it is listed as dead by the
+    importer, not as shadowed, and its key is no clade to ask about.
+    """
+    if later.matches_nothing or earlier.matches_nothing:
+        return False
     earlier_group = groups.get(earlier.key) if earlier.is_group else None
     earlier_anchor = earlier_group.anchor if earlier_group is not None else earlier.key
     if earlier.is_group and earlier_group is None:

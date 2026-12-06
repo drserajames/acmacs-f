@@ -242,7 +242,11 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
         )
     if "acmacs_data" in c:
         raise ConfigError(f"colouring.acmacs_data: {REPLACED}")
-    _known(c, {"source", "chart_names_sha256", "clade_tables", *_COLOURING_PATHS}, "colouring")
+    _known(
+        c,
+        {"source", "chart_names_sha256", "clade_tables", "keep_dead_rows", *_COLOURING_PATHS},
+        "colouring",
+    )
     if "source" not in c:
         raise ConfigError("colouring: source is required (stand-in or store)")
     paths = {k: _path(c[k], base) for k in _COLOURING_PATHS if k in c}
@@ -251,7 +255,11 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
             source_from_toml(c["clade_tables"], base, "colouring") if "clade_tables" in c else None
         )
         return ColouringConfig(
-            c["source"], tables, **paths, chart_names_sha256=c.get("chart_names_sha256")
+            c["source"],
+            tables,
+            **paths,
+            chart_names_sha256=c.get("chart_names_sha256"),
+            keep_dead_rows=c.get("keep_dead_rows", False),
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc

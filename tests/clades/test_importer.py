@@ -354,3 +354,53 @@ def test_a_name_upstream_has_aliased_resolves_by_its_path(tmp_path: Path) -> Non
     assert not report.dead
     _resolve("X.2.7", {}, clades, report, SUBTYPE, 1, "row")
     assert len(report.dead) == 1
+
+
+#: MODULE with a colour row between P.1 and P.1 20V that names nothing anywhere: not a clade,
+#: not an attribute row, not in clades.json. A dead row.
+DEAD_COLOUR = MODULE.replace(
+    "| P.1 20V | P.1 20V | #445566 |",
+    "| 31Y 32Z | 31Y 32Z | #abcdef |\n| P.1 20V | P.1 20V | #445566 |",
+)
+
+
+def test_a_dead_colour_row_is_left_out_by_default(tmp_path: Path) -> None:
+    from af.clades.importer import read_user_clades
+
+    user = read_user_clades(acmacs_data(tmp_path, DEAD_COLOUR), synthetic(tmp_path))
+    assert user.scheme(SUBTYPE, "clades-v1").keys == ("P.1", "P.1 20V")
+    dead = [row for row in user.report.dead if row.table == "clades-v1"]
+    assert [(row.row, row.name) for row in dead] == [(2, "31Y 32Z")]
+    # recorded as written, at hand for a caller that keeps it
+    assert user.report.dead_colour_rows == {
+        (SUBTYPE, "clades-v1"): [
+            {"order": "2", "key": "31Y 32Z", "legend": "31Y 32Z", "colour": "#abcdef"}
+        ]
+    }
+
+
+def test_keep_dead_rows_keeps_it_in_its_place_matching_nothing(tmp_path: Path) -> None:
+    from af.clades.importer import read_user_clades
+
+    sets = synthetic(tmp_path)
+    user = read_user_clades(acmacs_data(tmp_path, DEAD_COLOUR), sets, keep_dead_rows=True)
+    scheme = user.scheme(SUBTYPE, "clades-v1")
+    assert scheme.keys == ("P.1", "31Y 32Z", "P.1 20V")
+    assert [(e.order, e.matches_nothing) for e in scheme.in_order()] == [
+        (1, False),
+        (2, True),
+        (3, False),
+    ]
+    assert scheme.legend()[1] == ("31Y 32Z", "#abcdef")
+    # still a dead row, reported as such; a row needing a local definition is not kept
+    assert "31Y 32Z" in {row.name for row in user.report.dead}
+    assert "P.9" not in scheme.keys
+
+
+def test_without_dead_rows_keeping_them_changes_nothing(tmp_path: Path) -> None:
+    from af.clades.importer import read_user_clades
+
+    sets = synthetic(tmp_path)
+    plain = read_user_clades(acmacs_data(tmp_path), sets)
+    kept = read_user_clades(acmacs_data(tmp_path), sets, keep_dead_rows=True)
+    assert kept.scheme(SUBTYPE, "clades-v1") == plain.scheme(SUBTYPE, "clades-v1")
