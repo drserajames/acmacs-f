@@ -402,11 +402,20 @@ def stepped(cfg: ChainConfig, version: Path) -> list[tuple[int, TableRef]]:
     return out
 
 
+def _compared(key: str, value: Any) -> Any:
+    """A config entry as compared: without paths. A chain of directory tables publishes the
+    directory it read, an absolute path where it ran; a copy read anywhere else is the same chain,
+    and every table is still proven by its sha256 (table_sha256, prepared_sha256)."""
+    if key == "selection" and isinstance(value, dict):
+        return {k: v for k, v in value.items() if k != "directory"}
+    return value
+
+
 def check_config(cfg: ChainConfig, version: Path) -> None:
     """The chain file must prepare and map tables as the version did."""
     published = json.loads((version / CHAIN_RECORD).read_text())["config"]
     here = config_to_json(cfg)
-    differ = [k for k in COMPARED if published.get(k) != here.get(k)]
+    differ = [k for k in COMPARED if _compared(k, published.get(k)) != _compared(k, here.get(k))]
     p_nf, h_nf = published.get("non_ferret_sera", {}), here.get("non_ferret_sera", {})
     if (p_nf.get("mode"), (p_nf.get("markers") or {}).get("sha256")) != (
         h_nf.get("mode"),
