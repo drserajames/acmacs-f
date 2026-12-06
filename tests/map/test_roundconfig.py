@@ -199,6 +199,16 @@ def test_chart_names_needs_both_a_path_and_a_sha256(tmp_path: Path, lines: str) 
         load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + lines))
 
 
+def test_store_colouring_keeps_dead_rows_only_when_asked(tmp_path: Path) -> None:
+    """A fidelity setting: off unless the round's config turns it on, and a boolean."""
+    plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert plain.colouring.keep_dead_rows is False
+    kept, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + "keep_dead_rows = true\n"))
+    assert kept.colouring.keep_dead_rows is True
+    with pytest.raises(ConfigError, match="keep_dead_rows"):
+        load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + 'keep_dead_rows = "yes"\n'))
+
+
 def test_colouring_source_must_be_said(tmp_path: Path) -> None:
     text = GOOD + STORE_COLOURING.replace('source = "store"\n', "")
     with pytest.raises(ConfigError, match="source is required"):
