@@ -287,6 +287,56 @@ def test_tree_clade_evidence_decides_which_clade_paints(tmp_path: Path) -> None:
     assert counts.basis == {BASIS_CLADE: 2, BASIS_SUPPORTED_CLADE: 1, BASIS_PLACEMENT: 1}
 
 
+def test_paint_clade_placement_paints_the_tree_clade_and_only_counts_the_evidence(
+    tmp_path: Path,
+) -> None:
+    """Q455, opt-in per round: with paint_clade = "placement" a tree-labelled record is painted
+    by its tree clade whatever its evidence, as the tree pages draw it; the evidence is still
+    counted, and each record it would have repainted is counted by state. A tree clade the scheme
+    has no row for stays a scheme gap; a Nextclade row is unchanged; the default is unchanged."""
+    import pytest
+
+    from af.geo.colours import BASIS_PLACEMENT_BY_CONFIG, STATE_NO_SCHEME_ROW_OWN_CLADE
+
+    clade_set = load_synthetic(build_clone(tmp_path / "clone").parent)
+    only_p1 = ColourScheme(
+        SUBTYPE, "only-p1",
+        (ColourEntry(order=1, key="P.1", legend="Clade P.1", colour="#0000aa", is_group=False),),
+    )  # fmt: skip
+
+    def tree(clade: str, evidence: str, supported: str | None = None) -> PreparationSequence:
+        return PreparationSequence(
+            "EPI_ISL_1", "ACC1", clade, "exact", conflict=False,
+            clade_evidence=evidence, supported_clade=supported,
+        )  # fmt: skip
+
+    names = ("supported", "unobserved", "demoted", "none-supported", "no-row", "fallback")
+    preps = {n: prep(n) for n in names}
+    links = {
+        key(preps["supported"]): tree("P.1.1", "supported"),
+        key(preps["unobserved"]): tree("P.1.1", "unobserved"),
+        key(preps["demoted"]): tree("P.1.1", "contradicted", "P.1"),
+        key(preps["none-supported"]): tree("P.1.1", "contradicted", None),
+        key(preps["no-row"]): tree("P.2", "contradicted", None),
+        key(preps["fallback"]): linked("P.1.1"),
+    }
+    aligned = lambda e, a: AlignedSequence("K" * 30)  # noqa: E731
+    style, counts = dot_styles(links, aligned, only_p1, clade_set, paint_clade="placement")
+    painted = DotStyle("Clade P.1", "#0000aa", BASIS_PLACEMENT_BY_CONFIG)
+    for name in ("unobserved", "demoted", "none-supported"):
+        assert style(preps[name]) == painted, name
+    assert style(preps["supported"]) == DotStyle("Clade P.1", "#0000aa", BASIS_CLADE)
+    assert style(preps["fallback"]) == DotStyle("Clade P.1", "#0000aa", BASIS_CLADE)
+    gap = style(preps["no-row"])
+    assert (gap.colour, gap.state, gap.clade) == (None, STATE_NO_SCHEME_ROW_OWN_CLADE, "P.2")
+    assert counts.evidence == {"supported": 1, "unobserved": 1, "contradicted": 3}
+    assert counts.evidence_overridden == {"unobserved": 1, "contradicted": 2}
+    assert counts.basis == {BASIS_CLADE: 2, BASIS_PLACEMENT_BY_CONFIG: 3}
+    assert not counts.placement_clades  # not the Q183 b flag: nothing is warned about
+    with pytest.raises(ValueError, match="paint_clade"):
+        dot_styles(links, aligned, only_p1, clade_set, paint_clade="tree")
+
+
 def test_tied_candidates_painted_by_placement_agree(tmp_path: Path) -> None:
     """Q183 b in a tie: candidates whose tree clade is contradicted with nothing supported are
     each painted by placement; when they agree, so does the tie, and the dot stays flagged."""

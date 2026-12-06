@@ -342,6 +342,7 @@ class StoreColours:
     pins: Pins = Pins()  # the caller's pinned versions (none: everything read from CURRENT)
     _join: ChartJoin | None = None  # the chart-names join, when the config names a table
     _keep_dead_rows: bool = False  # ColouringConfig.keep_dead_rows (opt-in), set by _read
+    _paint_clade: str = "evidence"  # ColouringConfig.paint_clade (Q455), set by _read
 
     def __init__(
         self,
@@ -417,6 +418,7 @@ class StoreColours:
         self._aligned = aligned_sequences(store, con, self.links)
         self._rows = labelled_rows()  # the subtype rows the user's tables are read for
         self._keep_dead_rows = cfg.keep_dead_rows
+        self._paint_clade = cfg.paint_clade
         self._user = read_clade_tables(
             store,
             cfg.nomenclature,
@@ -632,6 +634,7 @@ class StoreColours:
             colouring.scheme,
             colouring.clade_set,
             colouring.group_set,
+            paint_clade=self._paint_clade,
         )
         legend_keys = key_for_legend(colouring.scheme)
         labels, sequenced, basis, styles = [], [], [], []
@@ -703,6 +706,16 @@ class StoreColours:
             "unpainted_clades": dict(sorted(counts.unpainted_clades.items())),
             # tree clades painted by placement alone, flagged (Q183 b): preparations
             "placement_clades": dict(sorted(counts.placement_clades.items())),
+            # paint_clade = "placement" (opt-in, Q455): the evidence states painted over by the
+            # tree's clade (preparations); absent under the default, which records what it did
+            **(
+                {
+                    "paint_clade": self._paint_clade,
+                    "evidence_painted_over": dict(sorted(counts.evidence_overridden.items())),
+                }
+                if self._paint_clade != "evidence"
+                else {}
+            ),
             "coloured_without_clade": [
                 f"ag{i}" for i, b in enumerate(basis) if b == BASIS_GROUP_NO_CLADE
             ],
@@ -793,6 +806,7 @@ class StoreColours:
                     colouring.scheme,
                     colouring.clade_set,
                     colouring.group_set,
+                    paint_clade=self._paint_clade,
                 )
                 styled = [(r, style_of(_record_key(i))) for i, r in enumerate(chosen)]
                 style, why = resolve(styled)
@@ -878,7 +892,7 @@ class StoreColours:
                 }  # fmt: skip
                 style_of, _ = dot_styles(
                     fake, aligned.get_pair, colouring.scheme, colouring.clade_set,
-                    colouring.group_set,
+                    colouring.group_set, paint_clade=self._paint_clade,
                 )  # fmt: skip
                 labels = labels_for(
                     style_of(_record_key(0)).label, key_for_legend(colouring.scheme)
