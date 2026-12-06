@@ -92,3 +92,11 @@ def test_the_command_line_takes_no_second_pin_or_tables(tmp_path: Path) -> None:
         main([*common, "--maps-config", str(path), "--clade-tables", "t"])
     with pytest.raises(SystemExit):  # without --maps-config, --clones is still required
         main([*common, "--clade-tables", "t"])
+
+
+def test_takes_the_maps_versions(tmp_path: Path) -> None:
+    """A past round's pinned sequences and clades colour its geo pages as they colour its maps."""
+    af_data = tmp_path / "shared/acmacs-f-data"
+    text = STORE + STORE_COLOURING + '[colouring.versions]\n"clades/h1" = "0123456789abcdef"\n'
+    source = maps_colour_source(write(tmp_path, text), SCHEMES, af_data)
+    assert source.versions == (("clades/h1", "0123456789abcdef"),)

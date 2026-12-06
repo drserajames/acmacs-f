@@ -1836,6 +1836,7 @@ def build(
                 store,
                 config.colouring,
                 matching_rules(config.af_data, config.colouring.sequence_pin),
+                versions=dict(config.colouring.versions) or None,
                 ignore_busy=ignore_busy,
                 chart_names=names,
             )

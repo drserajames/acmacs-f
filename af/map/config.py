@@ -581,6 +581,12 @@ class ColouringConfig:
     # ancestor) or "placement" (the tree's clade, as the tree pages draw it; the evidence is
     # recorded and counted only). Opt-in per round; store colouring only.
     paint_clade: str = "evidence"
+    # Store versions store colouring reads instead of CURRENT, ``(("clades/h1", version), ...)``:
+    # a past round's rebuild pins the sequences and clades its figures were coloured from, so a
+    # later sequence pull or relabel (a new nomenclature commit) does not recolour it. The
+    # nomenclature commit follows from the clades versions (af.clades.store.clade_set_for).
+    # Sequences and clades only, each all or none (af.map.colouring.pinned_refs); empty: CURRENT.
+    versions: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.source not in COLOUR_SOURCES:
@@ -596,6 +602,14 @@ class ColouringConfig:
             raise ValueError("colouring.keep_dead_rows: true or false")
         if not isinstance(self.vaccine_layer_fills, bool):
             raise ValueError("colouring.vaccine_layer_fills: true or false")
+        for key, version in self.versions:
+            kind = key.partition("/")[0]
+            if kind not in ("sequences", "clades"):
+                raise ValueError(
+                    f"colouring.versions {key!r}: only sequences/* and clades/* are pinned here"
+                )
+            if not (isinstance(version, str) and re.fullmatch(r"[0-9a-f]{16}", version)):
+                raise ValueError(f"colouring.versions {key!r}: a store version, 16 hex digits")
         if self.paint_clade not in ("evidence", "placement"):
             raise ValueError(
                 f"colouring.paint_clade {self.paint_clade!r}: expected evidence or placement"

@@ -60,6 +60,7 @@ def build_geo(
     colour_config: Path | None = None,
     keep_dead_rows: bool = False,
     paint_clade: str = "evidence",
+    versions: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, Any]:
     """Write the geo figures, key and run record; returns the run record.
 
@@ -89,6 +90,8 @@ def build_geo(
     ``keep_dead_rows``: the maps' ``[colouring] keep_dead_rows`` (opt-in; recorded when on).
     ``paint_clade``: the maps' ``[colouring] paint_clade`` (Q455; ``placement`` opt-in, recorded
     when set), so a virus is painted on a geo page as on the round's maps.
+    ``versions``: the maps' ``[colouring] versions``, the sequences and clades versions a past
+    round's colours are pinned to (recorded in each figure's ``store_refs`` as read).
 
     ``cutoff``: the day the data were fetched, for a window whose last month is not over (a
     monthly report, Q243). That month's page says so ("October 2026 (to 21 October)"); a cut-off
@@ -113,9 +116,10 @@ def build_geo(
             store,
             ColouringConfig(
                 "store", clade_tables, clones, sequence_pin, keep_dead_rows=keep_dead_rows,
-                paint_clade=paint_clade,
+                paint_clade=paint_clade, versions=versions,
             ),
-            matching_rules(af_data, sequence_pin), ignore_busy=ignore_busy,
+            matching_rules(af_data, sequence_pin), versions=dict(versions) or None,
+            ignore_busy=ignore_busy,
         )  # fmt: skip
         report = make_geo_and_stat(
             store, af_data / "rules" / "locations", first, last, work,
@@ -240,6 +244,7 @@ class MapsColourSource:
     config: Path
     keep_dead_rows: bool = False
     paint_clade: str = "evidence"
+    versions: tuple[tuple[str, str], ...] = ()
 
 
 def maps_colour_source(
@@ -247,9 +252,9 @@ def maps_colour_source(
 ) -> MapsColourSource:
     """Geo's colours from the place the round's maps take theirs (Sarah, 6 Dec 2026: "Geo maps
     should use colors from the same place as the maps for af"): ``maps.toml``'s ``[colouring]``
-    clade tables, nomenclature, sequence pin, ``keep_dead_rows`` and ``paint_clade``, one copy of
-    each fact (design rule 6), rather than the same facts repeated on geo's command line, where
-    they can drift apart.
+    clade tables, nomenclature, sequence pin, ``keep_dead_rows``, ``paint_clade`` and
+    ``versions``, one copy of each fact (design rule 6), rather than the same facts repeated on
+    geo's command line, where they can drift apart.
 
     Refused, rather than guessed: a round with no store-coloured map (stand-in maps take their
     colours from charts, which geo has none of); a store map with its own clade tables (geo has
@@ -294,6 +299,7 @@ def maps_colour_source(
         Path(maps_toml),
         colouring.keep_dead_rows,
         colouring.paint_clade,
+        colouring.versions,
     )
 
 
@@ -368,6 +374,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     schemes = _pairs(args.scheme, "scheme")
     clones, sequence_pin, colour_config, keep_dead = args.clones, args.sequence_pin, None, False
     paint_clade = "evidence"
+    versions: tuple[tuple[str, str], ...] = ()
     if args.maps_config is not None:
         if args.sequence_pin is not None or args.clade_tables_into is not None:
             parser.error("with --maps-config the sequence pin and clade tables are the maps'")
@@ -377,7 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(str(exc))
         source, clones, sequence_pin = maps.clade_tables, maps.clones, maps.sequence_pin
         colour_config, keep_dead = maps.config, maps.keep_dead_rows
-        paint_clade = maps.paint_clade
+        paint_clade, versions = maps.paint_clade, maps.versions
     else:
         if clones is None:
             parser.error("--clones is required without --maps-config")
@@ -393,6 +400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _pairs(args.slot, "slot"), args.figure_config, ignore_busy=args.ignore_busy,
         cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=sequence_pin,
         colour_config=colour_config, keep_dead_rows=keep_dead, paint_clade=paint_clade,
+        versions=versions,
     )  # fmt: skip
     for slot, info in record["slots"].items():
         print(f"{slot:6s} {sum(info['drawn'].values()):6d} dots  {info['drawn']}")
