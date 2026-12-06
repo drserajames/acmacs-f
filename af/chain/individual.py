@@ -24,8 +24,9 @@ other than the one the chain merged would answer nothing.
 
 Maps go through the chain's own scratch route (`engine.scratch_arrays`, `Mapper`): the chain's
 starts, dimensions, minimum column basis, scratch precision and refine count, trapped-point loop
-and move-lower rule. Seeds follow the prepared table's content, so one table gets the same
-individual map in every chain and version that merged it the same way.
+and move-lower rule. Seeds follow the prepared table's content and the chain's `seed`, not the
+step, so a table gets the same individual map in every version of a chain, and in any chain with
+the same seed, options and arithmetic that prepared it the same way (08's review).
 
 The result is a companion store dataset, `chains/<lab>/<group>/<variant>-individual`, one version
 per chain version covered (recorded as `of`). The chain version is never written to. Only the
