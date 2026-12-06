@@ -135,6 +135,8 @@ def launch_line(
     if spec_kind(spec_path) == "chain":
         spec = load_chain_spec(spec_path)
         shape = _shape(site, "chains")
+        if spec.time_minutes is not None:  # the spec's own limit, over the site's
+            shape = JobShape(shape.cpus, shape.memory_gb, spec.time_minutes)
     else:
         spec = load_spec(spec_path)
         shape = _shape(site, "trees")
