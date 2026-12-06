@@ -25,12 +25,13 @@ import json
 import math
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.report.compare import ae_hash, geo, maps, provenance, sidebyside, trees
+from af.report.compare import ae_hash, geo, maps, pagetext, provenance, sidebyside, trees
 from af.report.compare import stat as stat_compare
 from af.report.compare.tables import (
     TABLE_CHECKS,
@@ -146,13 +147,19 @@ def draft_problems(approved_by: str, decided: dt.date, reason: str) -> list[str]
 @dataclass(frozen=True)
 class Expected:
     """A named, approved known difference. Who approved it and when are required: an
-    expectation without them is how exception lists rot. A drafted entry is refused."""
+    expectation without them is how exception lists rot. A drafted entry is refused.
+
+    ``items`` names exactly what is excused, for checks that list what they found (the printed-page
+    checks: the lines, counts or labels on one side only). With items, the check is excused only
+    when everything it found is among them: a second missing sentence on the same page still fails.
+    """
 
     slot: str
     check: str
     reason: str
     approved_by: str
     decided: dt.date
+    items: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         problems = draft_problems(self.approved_by, self.decided, self.reason)
@@ -453,7 +460,13 @@ def apply_expected(slot: str, checks: list[dict[str, Any]], expected: list[Expec
                 continue
             origin = f"{exp.reason} (approved by {exp.approved_by}, {exp.decided.isoformat()})"
             found = f"{check['value']:.3f} against limit {check['limit']}"
-            if check["ok"] is False:
+            beyond = Counter(check.get("items", [])) - Counter(exp.items) if exp.items else None
+            if check["ok"] is False and beyond:
+                check["expected"] = (
+                    f"NOT excused: found {sorted(beyond.elements())} beyond the items signed for "
+                    f"{origin}"
+                )
+            elif check["ok"] is False:
                 check["ok"] = "expected"
                 check["expected"] = f"expected difference: {origin}; found {found}"
             elif check["ok"] is True:
@@ -554,7 +567,7 @@ def compare_report(
     record: dict[str, Any], reference: Path, limits: Limits, how: str,
     clades: CladesConfig | None = None, store: Store | None = None,
     stat: tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None] | None = None,
-    tables: bool = False,
+    tables: bool = False, pdfs: tuple[Path, Path] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """Compare every figure in a build ``record``; return the rows and the number failing.
 
@@ -565,6 +578,8 @@ def compare_report(
     build record lists figures only, so these are given apart, and add one row per subtype.
     ``tables`` adds a ``table/`` row per map figure: its titre table against the shipped chart's
     (:mod:`af.report.compare.tables`), which needs ``store`` to read af's chain chart.
+    ``pdfs`` (af's report PDF, the reference's) adds a ``page/`` row per page pair: the printed
+    text, which no figure record carries (:mod:`af.report.compare.pagetext`).
     """
     manifest = record
     if limits.adoption.status not in ("provisional", "final"):
@@ -572,7 +587,14 @@ def compare_report(
     if limits.adoption.status == "provisional" and not limits.adoption.review:
         raise ValueError("adoption.review: a provisional set must say what re-tests it")
     known = {e.check for e in limits.expected}
-    valid = [*MAP_CHECKS, *TREE_CHECKS, *GEO_CHECKS, *STAT_CHECKS, *TABLE_CHECKS]
+    valid = [
+        *MAP_CHECKS,
+        *TREE_CHECKS,
+        *GEO_CHECKS,
+        *STAT_CHECKS,
+        *TABLE_CHECKS,
+        *pagetext.PAGE_CHECKS,
+    ]
     unknown = sorted(known - set(valid))
     if unknown:
         raise ValueError(f"expected: unknown check names {unknown}; valid: {valid}")
@@ -580,6 +602,14 @@ def compare_report(
     used = {f["slot"] for f in manifest["figures"]} | {row["slot"] for row in stat_rows}
     if tables:
         used |= {table_slot(f["slot"]) for f in manifest["figures"] if f["slot"].startswith("map/")}
+    page_rows: list[dict[str, Any]] = []
+    if pdfs is not None:
+        drawn = pagetext.drawn_as_paths(
+            json.loads(Path(f["i7"]).read_text())
+            for f in manifest["figures"] if f["slot"].startswith("map/")
+        )  # fmt: skip
+        page_rows = pagetext.compare_pdfs(*pdfs, drawn)
+        used |= {row["slot"] for row in page_rows}
     orphans = sorted(
         ({e.slot for e in limits.expected} | {s for e in limits.excused for s in e.slots}) - used
     )
@@ -638,6 +668,11 @@ def compare_report(
             rows.append({"slot": slot, "status": f"{new['kind']}: not compared on I7 yet"})
     rows += stat_rows
     failed += sum(row["status"] == "FAIL" for row in stat_rows)
+    for row in page_rows:
+        apply_expected(row["slot"], row["page_checks"], limits.expected)
+        row["status"] = pagetext.page_status(row["page_checks"], slot_status(row["page_checks"]))
+        failed += row["status"] in ("FAIL", pagetext.STOP)
+    rows += page_rows
     return rows, failed
 
 
@@ -1007,6 +1042,8 @@ def markdown(
     for row in rows:
         if "tree_checks" in row or "geo_checks" in row or "stat_checks" in row:
             continue
+        if "page_checks" in row:
+            continue
         if row["slot"].startswith("table/"):
             continue
         if "checks" in row:
@@ -1079,6 +1116,11 @@ def markdown(
                       for c in row["geo_checks"] if "expected" in c]  # fmt: skip
     if stat_rows:
         lines += ["", *_stat_lines(stat_rows)]
+    page_rows = [row for row in rows if "page_checks" in row]
+    if page_rows:
+        page_lines, page_notes = _page_lines(page_rows)
+        lines += ["", *page_lines]
+        notes += page_notes
     if table_rows:
         lines += ["", *table_lines(table_rows)]
         notes += [f"- {row['slot']} / {c['check']}: {c['expected']}"
@@ -1104,6 +1146,51 @@ def markdown(
     if one_sided:
         lines += ["", "Points on one side only (after excused points):", *one_sided]
     return "\n".join(lines) + "\n"
+
+
+PAGE_DETAIL = {
+    pagetext.PROSE_REF: "prose_only_reference", pagetext.PROSE_NEW: "prose_only_new",
+    pagetext.COUNTS_REF: "counts_only_reference", pagetext.COUNTS_NEW: "counts_only_new",
+    pagetext.LABELS_REF: "labels_only_reference", pagetext.LABELS_NEW: "labels_only_new",
+}  # fmt: skip
+
+
+def _page_lines(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """The printed pages' table, and a note naming what differs on every failing check."""
+    names = pagetext.PAGE_CHECKS
+    lines = [
+        "Printed pages, as text (af.report.compare.pagetext): any difference fails; a page whose "
+        "text cannot be read is a STOP. Pixel differences (separate blobs, and the box "
+        "holding them) are reported, not gated.", "",
+        "| Page | ref / new | Heading | Status | " + " | ".join(names) + " |",
+        "|---|---|---|---|" + "---|" * len(names),
+    ]  # fmt: skip
+    notes: list[str] = []
+    for row in rows:
+        by = {c["check"]: c for c in row["page_checks"]}
+        cells = " | ".join(_cell(by[n]) if n in by else "" for n in names)
+        heading = str(row["heading"]).replace("|", "/")[:60]
+        lines.append(f"| {row['slot']} | {row['reference_page']} / {row['new_page']} | "
+                     f"{heading} | {row['status']} | {cells} |")  # fmt: skip
+        box = (row.get("pixels") or {}).get("box_px")
+        if box:
+            notes.append(f"- {row['slot']}: pixels differ in {row['pixels']['blobs']:,} blob(s), "
+                         f"all within x {box[0]} to {box[2]}, y {box[1]} to {box[3]} px "
+                         f"at {row['pixels']['dpi']} dpi")  # fmt: skip
+        detail = row.get("detail", {})
+        for c in row["page_checks"]:
+            if "stop" in c:
+                notes.append(f"- {row['slot']}: STOP, text not read: {c['stop']}")
+            if "expected" in c:
+                notes.append(f"- {row['slot']} / {c['check']}: {c['expected']}")
+            if c["ok"] is not False and c["ok"] != "expected":
+                continue
+            if c["check"] in PAGE_DETAIL:
+                notes.append(f"- {row['slot']} / {c['check']}: {detail[PAGE_DETAIL[c['check']]]}")
+            elif c["check"] == pagetext.ORDER:
+                order = f"reference {detail['order_reference']}; new {detail['order_new']}"
+                notes.append(f"- {row['slot']} / {c['check']}: {order}")
+    return lines, notes
 
 
 def _stat_lines(rows: list[dict[str, Any]]) -> list[str]:
@@ -1239,6 +1326,21 @@ def sides_from(args: argparse.Namespace, manifest: dict[str, Any]) -> Sides:
     )
 
 
+def report_pdfs(record: Path, manifest: dict[str, Any], reference_pdf: Path) -> tuple[Path, Path]:
+    """af's report PDF (beside its build record, as built: its hash is checked) and the
+    reference's."""
+    output = manifest.get("output") or {}
+    if "pdf" not in output or "sha256" not in output:
+        raise ValueError(f"{record}: the build record names no output PDF")
+    new = record.parent / output["pdf"]
+    for pdf in (new, reference_pdf):
+        if not pdf.is_file() or pdf.stat().st_size == 0:
+            raise ValueError(f"report PDF missing or empty: {pdf}")
+    if sha256_path(new) != output["sha256"]:
+        raise ValueError(f"{new}: not the PDF this build record made (sha256 differs)")
+    return new, reference_pdf
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare a built report with a reference.")
     parser.add_argument("record", type=Path, help="the build record, <report id>.build.json")
@@ -1269,6 +1371,11 @@ def main(argv: list[str] | None = None) -> int:
         "--tables", action="store_true",
         help="also compare each map's titre table with the shipped chart's (needs --store)",
     )  # fmt: skip
+    parser.add_argument(
+        "--reference-pdf", type=Path,
+        help="the reference report's PDF (the shipped report): adds the printed-page text checks "
+        "against af's report PDF, the one the build record names",
+    )  # fmt: skip
     parser.add_argument("--stat", type=Path, help="af's stat.json (with --stat-reference)")
     parser.add_argument(
         "--stat-legacy-sera", type=Path,
@@ -1295,8 +1402,9 @@ def main(argv: list[str] | None = None) -> int:
     clades = load_clades(args.clades) if args.clades else None
     manifest = json.loads(args.record.read_text())
     store = Store.open(args.store) if args.store else None
+    pdfs = report_pdfs(args.record, manifest, args.reference_pdf) if args.reference_pdf else None
     rows, failed = compare_report(
-        manifest, args.reference, limits, args.match, clades, store, stat, args.tables
+        manifest, args.reference, limits, args.match, clades, store, stat, args.tables, pdfs
     )
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "COMPARISON.json").write_text(json.dumps(rows, indent=1))
@@ -1319,9 +1427,11 @@ def main(argv: list[str] | None = None) -> int:
         sides_text = (sides.new, sides.ref)
         sidebyside.write_procrustes(pairs, sides_text, [], args.out / name, how=args.match)
     missing = sum(r["status"] == "no reference" for r in rows)
+    stops = sum(r["status"] == pagetext.STOP for r in rows)
     print(
         f"{len(rows)} figures, {failed} failing, {missing} without reference "
-        f"(limits {limits.adoption.status})",
+        f"(limits {limits.adoption.status})"
+        + (f"; {stops} page(s) STOP: text not read" if stops else ""),
         file=sys.stderr,
     )
     return 1 if failed else 0
