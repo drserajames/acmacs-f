@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import resource
 import shutil
 import subprocess
 import sys
@@ -120,6 +121,18 @@ class TreeJobSpec:
             raise ValueError("target goes with seed: 'new' or the built dataset's CURRENT")
         if self.seed is not None and "/" not in self.seed.dataset:
             raise ValueError(f"seed dataset {self.seed.dataset!r}: '<subtype>/<purpose>'")
+
+
+def peak_memory() -> dict[str, Any]:
+    """This process's peak resident memory and its largest waited-for child's (the optimiser,
+    CMAPLE), as getrusage reports them: no reliance on SLURM accounting, whose MaxRSS is
+    blank on some sites (07-v12, 6 Dec 2026). Linux counts KiB, macOS bytes."""
+    unit = "bytes" if sys.platform == "darwin" else "KiB"
+    return {
+        "self": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        "children": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+        "unit": unit,
+    }
 
 
 def load_spec(path: Path) -> TreeJobSpec:
@@ -283,6 +296,7 @@ def run(spec: TreeJobSpec, spec_path: Path) -> str:
     if failed:
         raise JobError("not published:\n  " + "\n  ".join(failed))
     launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
+    launch["peak_memory"] = peak_memory()  # through build, ASR and populate
     _stages(spec, "publish", ran={"publish"}, launch=launch)
     store = Store.open(config.paths.store)
     version = store.current("trees", f"{spec.subtype}/{inputs.purpose}").version
@@ -338,6 +352,9 @@ def main(argv: list[str] | None = None) -> int:
     except JobError as error:
         print(f"STOP: {error}")
         return 1
+    finally:
+        memory = peak_memory()
+        print(f"PEAK MEMORY self={memory['self']} children={memory['children']} {memory['unit']}")
     return 0
 
 
