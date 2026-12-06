@@ -293,16 +293,22 @@ def chain_steps(cfg: ChainConfig, root: Path, mapper: Mapper) -> list[Step]:
         common["select_remove"] = [r.to_json() for r in cfg.remove]
     if cfg.drop_cells:  # likewise
         common["select_drop_cell"] = [r.to_json() for r in cfg.drop_cells]
-    if cfg.sequence_removals is not None:  # likewise: the rules and what they decided to remove
-        common["select_remove_by_sequence"] = cfg.sequence_removals.to_parameters()
-    if _removes_sera(cfg):  # likewise: only a chain whose tables HAVE non-ferret sera changes
-        common["non_ferret_sera"] = cfg.sera_policy.to_json()
+    # Removals by sequence and the ferret-only policy key each step by what they decide for
+    # THAT step's own table (_table_policy_parameters), never by the whole chain: a table
+    # appended later must not remake the steps before it (the previous step's map, an input,
+    # already carries everything earlier). merge_all maps every table at once, so its one step
+    # keeps the whole chain's decisions.
     if cfg.column_basis_adjustments:  # they change the map; a map without them keeps its steps
         common["column_basis_adjustments"] = [a.to_json() for a in cfg.column_basis_adjustments]
     if cfg.seed_chart is not None:  # likewise: how the seed is converted and what follows it
         common["seed_chart"] = cfg.seed_chart.to_json()
     if cfg.options.merge_all:
-        return [_merge_all_step_def(cfg, root, mapper, common)]
+        whole = dict(common)
+        if cfg.sequence_removals is not None:
+            whole["select_remove_by_sequence"] = cfg.sequence_removals.to_parameters()
+        if _removes_sera(cfg):
+            whole["non_ferret_sera"] = cfg.sera_policy.to_json()
+        return [_merge_all_step_def(cfg, root, mapper, whole)]
     steps = []
     d0 = step_dir(root, 0)
     first_outputs = [d0 / CHOSEN, d0 / STEP_RECORD] + (
@@ -322,7 +328,13 @@ def chain_steps(cfg: ChainConfig, root: Path, mapper: Mapper) -> list[Step]:
             outputs=[
                 Artefact(p, parse=_ace if p.suffix == ".ace" else _json) for p in first_outputs
             ],
-            parameters={**common, "index": 0, "source": Path(first_source).name},
+            parameters={
+                **common,
+                # a seeded step 0 applies neither policy; an unseeded one maps its own table
+                **({} if cfg.first_map else _table_policy_parameters(cfg, cfg.tables[0])),
+                "index": 0,
+                "source": Path(first_source).name,
+            },
         )
     )
     for index, table in enumerate(merged_tables, start=1):
@@ -347,7 +359,12 @@ def chain_steps(cfg: ChainConfig, root: Path, mapper: Mapper) -> list[Step]:
                 inputs={"previous": previous, "table": table.path},
                 outputs=[Artefact(p, parse=_ace) for p in outputs]
                 + [Artefact(d / STEP_RECORD, parse=_json)],
-                parameters={**common, "index": index, "table_id": table.table_id},
+                parameters={
+                    **common,
+                    **_table_policy_parameters(cfg, table),
+                    "index": index,
+                    "table_id": table.table_id,
+                },
             )
         )
     return steps
@@ -374,6 +391,26 @@ def _sera_summary(cfg: ChainConfig, results: list[StepResult], root: Path) -> di
             non_ferret_on_final_map=len(rep.non_ferret),
             verification=rep.verification(),
         )
+    return out
+
+
+def _table_policy_parameters(cfg: ChainConfig, table: TableRef) -> dict[str, Any]:
+    """The table-level policies as they apply to ONE table, for that table's step key.
+
+    Only what changes this table gets a key, as before for the whole chain: a step whose table
+    has no non-ferret serum (or that no rule touches) keeps the key it had without the policy.
+    """
+    if cfg.sequence_removals is None and cfg.sera_policy.mode != "exclude":
+        return {}
+    chart = read_chart(table.path)
+    out: dict[str, Any] = {}
+    if cfg.sequence_removals is not None:
+        out["select_remove_by_sequence"] = cfg.sequence_removals.to_parameters(chart)
+    if (
+        cfg.sera_policy.mode == "exclude"
+        and non_ferret(chart, list(cfg.sera_policy.markers)).non_ferret
+    ):
+        out["non_ferret_sera"] = cfg.sera_policy.to_json()
     return out
 
 
