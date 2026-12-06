@@ -293,6 +293,32 @@ def test_a_chain_spec_may_carry_its_own_time_limit(tmp_path) -> None:
         chainjob.load_chain_spec(spec_path)
 
 
+def test_a_spec_sets_its_own_cpus_and_its_threads_must_fit(tmp_path) -> None:
+    """00-v35/00-v36, 6 Dec: one chain needs 24 CPUs where the others take the site's 16, and a
+    run config asking for more threads than the job is given is refused, not oversubscribed."""
+    from .sites import make_site
+
+    spec_path = make_chain(tmp_path)
+    site, _ = make_site(tmp_path / "s")
+    site.write_text(
+        site.read_text() + "[jobs.chains]\ncpus = 16\nmemory_gb = 8\ntime_minutes = 120\n"
+    )
+    loaded = line.load_site(site)
+    spec_path.write_text("cpus = 24\ntime_minutes = 1080\n" + spec_path.read_text())
+    assert "-c 24 --mem=8G -t 1080 " in line.launch_line(spec_path, loaded)
+    run = spec_path.parent / chainjob.load_chain_spec(spec_path).run_config
+    run.write_text(run.read_text().replace("threads = 1\n", "threads = 24\n"))
+    assert "-c 24 " in line.launch_line(spec_path, loaded)  # 24 threads in 24 CPUs: fits
+    spec_path.write_text(spec_path.read_text().replace("cpus = 24\n", ""))
+    with pytest.raises(ValueError, match="asks for 24 threads; the job shape has 16 CPUs"):
+        line.launch_line(spec_path, loaded)  # the site's 16: refused
+    run.write_text(run.read_text().replace("threads = 24\n", "threads = 0\n"))
+    assert "-c 16 " in line.launch_line(spec_path, loaded)  # 0 = all cores: takes what it gets
+    spec_path.write_text("cpus = 0\n" + spec_path.read_text())
+    with pytest.raises(Exception, match="cpus must be at least 1"):
+        chainjob.load_chain_spec(spec_path)
+
+
 def test_peak_memory_is_recorded_and_printed(tmp_path, capsys) -> None:
     """07-v12, 6 Dec: o's sacct MaxRSS is blank, so each job records its own."""
     spec_path = make_chain(tmp_path)

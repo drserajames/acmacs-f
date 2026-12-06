@@ -461,6 +461,47 @@ def test_i7_points_say_which_sequence_they_are(tmp_path: Any) -> None:
     assert unjoined["sr0"]["sequence_why"] == SERUM_NOT_RESOLVED
 
 
+def test_i7_says_why_a_point_with_a_sequence_is_unsequenced(tmp_path: Any) -> None:
+    """A point whose sequence was found but whose clade the evidence could not observe counts as
+    unsequenced (Sarah, 8 Oct 2026): the I7 says why on that point, and on no other."""
+    import datetime as dt
+
+    from af.geo.colours import STATE_UNOBSERVED, DotStyle
+    from af.map.colouring import NO_SEQUENCE
+    from af.map.i7 import i7_document
+    from af.map.render import draw_pdf
+    from af.map.style import SequenceLink
+    from af.map.viewport import Frame
+
+    links = (
+        SequenceLink("EPI_1", "A1", "exact", ""),  # sequenced and painted
+        SequenceLink("EPI_2", "A2", "exact", ""),  # sequence found, clade not observable
+        SequenceLink.none(NO_SEQUENCE),  # no sequence: sequence_why says so already
+    )
+    styles = (
+        DotStyle("Clade X", "#123456"),
+        DotStyle("", None, state=STATE_UNOBSERVED),
+        DotStyle("", None),
+    )
+    colours = ChartColours(
+        SCHEME, COLOURS.labels, (True, False, False), {}, styles=styles, sequences=links
+    )
+    scene = chart_scene(chart(), XY, colours, title="T")
+    pdf = tmp_path / "s.pdf"
+    frame = Frame(-1.0, 4.0, 5.0)
+    draw_pdf(scene, frame, {}, pdf)
+    doc = i7_document(
+        scene, frame, {}, chart="c", pdf=pdf,
+        created=dt.datetime(2026, 10, 20, tzinfo=dt.UTC),
+        provenance={"inputs": {"x": {"sha256": "0" * 64}}},
+    )  # fmt: skip
+    got = {p["id"]: p.get("unsequenced_why") for p in doc["map"]["antigens"] + doc["map"]["sera"]}
+    assert got == {"ag0": None, "ag1": STATE_UNOBSERVED, "ag2": None, "sr0": None}
+    assert "unsequenced_why" not in doc["map"]["antigens"][0]  # absent, not null, elsewhere
+    with pytest.raises(FigureError, match="dot states"):
+        chart_points(chart(), XY, dot_states=["", ""])
+
+
 def test_points_are_drawn_without_per_patch_limit_updates(monkeypatch: Any) -> None:
     # The page's limits are set once; matplotlib's per-patch data-limit update (bezier extrema of
     # every marker) was half of a map figure's time and is never read (OWED 50).

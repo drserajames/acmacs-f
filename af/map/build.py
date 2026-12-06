@@ -1256,7 +1256,7 @@ def build_map(
     # says which virus the point is, not where its colour came from.
     points = chart_points(
         chart, xy, labels=labels, sequenced=sequenced, hidden=hidden, sequences=sequences,
-        column_bases=column_bases,
+        column_bases=column_bases, dot_states=[d.state for d in dots] if dots else None,
     )  # fmt: skip
     unpainted = unpainted_clades(chart, points, dots, scheme.name)
     if unpainted:

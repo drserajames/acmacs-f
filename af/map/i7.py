@@ -96,6 +96,10 @@ def i7_document(
         # the reason when there is no one sequence; "not joined" when nothing was looked up.
         d["sequence"] = p.sequence.record() if p.sequence else None
         d["sequence_why"] = p.sequence.why if p.sequence else NOT_JOINED
+        # Only on a point with a sequence that is still counted unsequenced (the clade evidence
+        # left it so): every other point's sequenced/sequence_why already say why.
+        if p.unsequenced_why:
+            d["unsequenced_why"] = p.unsequenced_why
         if p.hidden_reason:
             d["hidden_reason"] = p.hidden_reason
         if p.kind == "serum":
