@@ -26,14 +26,15 @@ Order, each step stopping the job on failure:
    store tables.
 2. the chain (``python -m af.chain``, in this process);
 3. the gate on the finished chain's artefacts (:func:`af.chain.gates.finished`);
-4. publish, recording this spec in PROVENANCE; CURRENT must then have moved off
-   ``previous``, so a gate that read the old CURRENT cannot pass a job that published nothing.
+4. publish, recording this spec in PROVENANCE, then the gate on the published version
+   (:func:`af.chain.gates.published`): it must be CURRENT, must not be ``previous`` (so a gate
+   that read the old CURRENT cannot pass a job that published nothing), must re-hash to its
+   manifest, and must pass the same content checks again.
 """
 
 from __future__ import annotations
 
 import logging
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -101,7 +102,7 @@ def _run_settings(spec: ChainJobSpec) -> RunSettings:
 def check(spec: ChainJobSpec) -> None:
     """Step 1. Raises :class:`JobError` listing every failure."""
     from af.chain.__main__ import check_tables_dataset, dataset_from_path
-    from af.chain.config import ChainConfigError, ChainSettings, load_chain_config
+    from af.chain.config import ChainConfigError, ChainSettings, selected_table_ids
 
     for note in spec.notes:
         log.info("NOTE: %s", note)
@@ -131,9 +132,7 @@ def check(spec: ChainJobSpec) -> None:
     _current(store, spec, failed)
     if spec.tables is not None:
         _tables(store, spec.tables, failed)
-    with tempfile.TemporaryDirectory() as scratch:  # the loader writes table charts there
-        cfg = load_chain_config(spec.chain, Path(scratch), tables_store=run.paths.store)
-        ids = [t.table_id for t in cfg.tables]
+    ids = selected_table_ids(spec.chain, run.paths.store)
     if len(ids) != spec.sources:
         failed.append(f"the chain selects {len(ids)} tables, not the spec's {spec.sources}")
     digest = gates.selection_digest(ids)
@@ -206,8 +205,15 @@ def run(spec: ChainJobSpec, spec_path: Path) -> str:
         raise JobError("not published:\n  " + "\n  ".join(report.failed))
     launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
     ref = publish_chain(settings.paths.store, spec.dataset, root, launch=launch)
-    current = Store.open(settings.paths.store).current("chains", spec.dataset)
-    if current.version != ref.version or current.version == spec.previous:
-        raise JobError(f"publish ran but CURRENT is {current.version}")
+    after = gates.published(
+        Store.open(settings.paths.store), ref, sources=spec.sources, previous=spec.previous
+    )
+    log.info("%s", after.text().rstrip())
+    if not after.passed:
+        # the version is in the store and may be CURRENT: say so, and exit non-zero
+        raise JobError(
+            f"published chains/{spec.dataset}@{ref.version}, but its gate failed:\n  "
+            + "\n  ".join(after.failed)
+        )
     log.info("PUBLISHED chains/%s@%s", spec.dataset, ref.version)
     return ref.version
