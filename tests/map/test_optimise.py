@@ -1269,5 +1269,5 @@ def test_table_distances_match_the_written_out_targets_and_stress():
 #         opt.fit_antigen_reactivity(problem, layout, penalty=-1.0)
 #     with pytest.raises(ValueError, match="column_bases"):
 #         opt.fit_antigen_reactivity(
-#             problem, layout, column_bases="moving"  # type: ignore[arg-type]
-#         )
+#             problem, layout, column_bases="moving"
+#         )  # type: ignore[arg-type]
