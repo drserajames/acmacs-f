@@ -32,6 +32,19 @@ class StoreError(RuntimeError):
     """A store, dataset or version is missing, malformed or does not match its reference."""
 
 
+class NoSuchDataset(StoreError):
+    """The dataset has no CURRENT: it was never published here."""
+
+
+class DatasetRetired(StoreError):
+    """The dataset is retired (af.store.retire): its versions stay and resolve by id, but it
+    has no current version until it is published again. ``record`` is its ``retired`` event."""
+
+    def __init__(self, message: str, record: dict[str, object]) -> None:
+        super().__init__(message)
+        self.record = record
+
+
 def check_kind(kind: str) -> str:
     if kind not in KINDS:
         raise StoreError(f"unknown store kind {kind!r}; expected one of {', '.join(KINDS)}")
