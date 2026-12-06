@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
 import numpy as np
@@ -321,6 +321,8 @@ class MoveToResult:
     rest_fit_det: float  # +1: the alignment is a rotation, never a mirror
     largest_other_move: float  # in that same frame
     checks: tuple[GuardCheck, ...] = ()
+    #: "antigen" or "serum" per mover, in rule order (Q477); empty where the caller did not say.
+    mover_kinds: tuple[str, ...] = ()
 
 
 #: The config table each kind of hand move is written in, for the messages that name it.
@@ -335,11 +337,12 @@ def match_movers(
     *,
     sera: Collection[str] = (),
 ) -> list[int]:
-    """The row of each mover, in rule order: every mover must name exactly one antigen, once.
+    """The row of each mover, in rule order: every mover must name exactly one point, once.
 
     ``kind`` and ``name`` say which rule, for the refusal. ``sera``: designations that name a
-    serum here; a mover among them is refused as such (a move takes antigens only), which says
-    more than "matches 0 antigens". The one matcher for every kind of hand move."""
+    serum here; a mover among them is refused as such, which says more than "matches 0". Only the
+    rules that take antigens alone pass it: a ``moves_to`` mover may be a serum (Q477), and its
+    caller passes designations for every point instead. The one matcher for every hand move."""
     if not movers:
         raise CurationError(
             f"{kind} {name!r}: no movers", guard="movers", measured=0, limit=1, bound="min"
@@ -358,7 +361,7 @@ def match_movers(
         hits = [i for i, d in enumerate(designations) if d == want]
         if len(hits) != 1:
             raise CurationError(
-                f"{kind} {name!r}: mover {want!r} matches {len(hits)} antigens",
+                f"{kind} {name!r}: mover {want!r} matches {len(hits)} points",
                 guard="mover_match",
                 measured=len(hits),
                 limit=1,
@@ -571,7 +574,7 @@ def apply_moves_to(
     targets_for: TargetsFor,
     stress: Callable[[Array], float],
     relax: Relax,
-    sera: Collection[str] = (),
+    n_antigens: int | None = None,
     moved_by_moves: Collection[str] = (),
 ) -> tuple[Array, list[MoveToResult]]:
     """Run a map's moves_to in order, each from the layout the one before left.
@@ -579,8 +582,10 @@ def apply_moves_to(
     Unlike moves, every refusal raises (:class:`CurationError`): this form exists to put a point
     somewhere specific, so a refused or empty move means the figure is not the one that was
     decided. Before a rule's targets are asked for, its movers are checked: none may also be
-    moved by a ``moves`` rule (``moved_by_moves``), name a serum (``sera``), or match other than
-    one antigen once. ``targets_for`` carries each target into the raw layout; it is the caller's,
+    moved by a ``moves`` rule (``moved_by_moves``), or match other than one point once. Movers may
+    be antigens or sera (Sarah, Q477): ``designations`` covers both, antigens first, and
+    ``n_antigens`` says where the sera start, so each mover's kind is recorded.
+    ``targets_for`` carries each target into the raw layout; it is the caller's,
     because the frame a target was stated in (another round's drawn map, or this map's own drawn
     orientation) is the caller's knowledge."""
     results: list[MoveToResult] = []
@@ -593,7 +598,7 @@ def apply_moves_to(
                 limit=0,
                 bound="exact",
             )
-        rows = match_movers("move_to", rule.name, rule.movers, designations, sera=sera)
+        rows = match_movers("move_to", rule.name, rule.movers, designations)
         targets = targets_for(k, rows, layout)
         result = apply_move_to(
             rule,
@@ -604,6 +609,11 @@ def apply_moves_to(
             stress=stress,
             relax=relax,
         )
+        if n_antigens is not None:
+            result = replace(
+                result,
+                mover_kinds=tuple("antigen" if r < n_antigens else "serum" for r in result.rows),
+            )
         layout = result.layout
         results.append(result)
     return layout, results

@@ -21,6 +21,7 @@ from af.map.build import (
     check_moves_to,
     mover_designations,
     orientation_for,
+    point_designations,
     relaxer_for,
 )
 from af.map.config import Defaults, MapConfig, MapsConfig, MoveConfig, MoveToConfig
@@ -188,13 +189,13 @@ def test_every_distance_is_the_same_in_a_rotated_reflected_translated_copy(relax
     )
 
 
-def test_a_mover_matching_none_or_two_antigens_raises(relaxed) -> None:
+def test_a_mover_matching_none_or_two_points_raises(relaxed) -> None:
     chart, layout = relaxed
     targets = np.zeros((1, 2))
-    with pytest.raises(CurationError, match="matches 0 antigens"):
+    with pytest.raises(CurationError, match="matches 0 points"):
         _move(chart, layout, targets, movers=("A(H9N9)/EXAMPLENOWHERE/1/2020 MDCK1",))
     names = mover_designations(chart)
-    with pytest.raises(CurationError, match="matches 2 antigens"):
+    with pytest.raises(CurationError, match="matches 2 points"):
         apply_move_to(
             rule(movers=(names[0],)),
             layout,
@@ -346,8 +347,7 @@ def test_an_explicit_target_lands_there_in_the_drawn_frame(tmp_path, relaxed) ->
         (dict(target=(0.0, 0.0), frame_rotations=(), reference="2024-0101-other"),
          "decided against 2024-0101-other"),
         (dict(target=(0.0, 0.0), frame_rotations=("turned",)), "re-read them in the current frame"),
-        (dict(movers=("A(H9N9)/EXAMPLESERUM/0/2019",)), "is a serum"),
-        (dict(movers=("A(H9N9)/EXAMPLENOWHERE/1/2020 MDCK1",)), "matches 0 antigens"),
+        (dict(movers=("A(H9N9)/EXAMPLENOWHERE/1/2020 MDCK1",)), "matches 0 points"),
         (dict(max_from_target=1e-6, relax=True), "relative to the rest"),
         (dict(reference_round=Path("/nonexistent/round")), "is not a directory"),
     ],
@@ -390,3 +390,64 @@ def test_a_point_in_both_moves_and_moves_to_is_refused(tmp_path, relaxed) -> Non
     cfg, config = _configs(tmp_path, layout, moves=(also,))
     with pytest.raises(BuildError, match="also moved by a moves rule"):
         _build(chart, layout, cfg, config)
+
+
+# ---------------------------------------------------------------- sera as movers (Q477)
+
+
+def test_point_designations_cover_sera_after_the_antigens() -> None:
+    """Rows of the list are rows of the layout: antigens first, then sera."""
+    chart = _chart(TRUE)
+    names = point_designations(chart)
+    assert len(names) == chart.n_antigens + chart.n_sera
+    assert names[: chart.n_antigens] == mover_designations(chart)
+    assert names[chart.n_antigens] == "A(H9N9)/EXAMPLESERUM/0/2019"
+
+
+def test_sera_sharing_a_designation_are_told_apart_by_serum_id() -> None:
+    chart = _chart(TRUE)
+    one = chart.sera[0].name
+    chart = Chart(
+        info=chart.info,
+        antigens=list(chart.antigens),
+        sera=[Serum(one, serum_id=f"LAB F{j}/19") for j in range(chart.n_sera)],
+        titres=chart.titres,
+        projections=list(chart.projections),
+    )
+    names = point_designations(chart)[chart.n_antigens :]
+    assert len(set(names)) == len(names)
+    assert all(n.endswith(f"LAB F{j}/19") for j, n in enumerate(names))
+
+
+def test_a_serum_can_be_moved_to_a_given_position(tmp_path, relaxed) -> None:
+    """Sarah, Q477: a move_to may name a serum. It lands where it was sent, and the record says
+    which kind of point was moved."""
+    chart, layout = relaxed
+    serum = point_designations(chart)[chart.n_antigens]
+    cfg, config = _configs(
+        tmp_path, layout, movers=(serum,), target=(0.0, 0.0), frame_rotations=(),
+        reference=PREVIOUS, relax=False, max_stress_rise=1e9, max_from_target=0.5,
+    )  # fmt: skip
+    (report,), moved, ori = _build(chart, layout, cfg, config)
+    assert report["applied"] is True
+    assert report["movers_by_kind"] == {"serum": 1}
+    # it sits where it was sent, relative to the rest of the map (the final orientation turns the
+    # whole map, so the absolute distance is measured against the cap, not against zero)
+    assert report["per_mover"][0]["from_target_relative"] == pytest.approx(0.0, abs=1e-6)
+    assert report["per_mover"][0]["designation"] == serum
+    # the serum's own row moved, and no antigen did
+    assert not np.allclose(moved[chart.n_antigens], layout[chart.n_antigens])
+    assert np.allclose(moved[: chart.n_antigens], layout[: chart.n_antigens])
+
+
+def test_an_antigen_and_a_serum_move_together(tmp_path, relaxed) -> None:
+    chart, layout = relaxed
+    names = point_designations(chart)
+    cfg, config = _configs(
+        tmp_path, layout, movers=(names[0], names[chart.n_antigens]), target=(0.0, 0.0),
+        frame_rotations=(), reference=PREVIOUS, relax=False, max_stress_rise=1e9,
+        max_from_target=0.5,
+    )  # fmt: skip
+    (report,), _, _ = _build(chart, layout, cfg, config)
+    assert report["movers"] == 2
+    assert report["movers_by_kind"] == {"antigen": 1, "serum": 1}

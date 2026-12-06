@@ -408,12 +408,7 @@ def test_moves_to_asks_for_each_target_from_the_layout_the_rule_before_left() ->
     ("kwargs", "movers", "message"),
     [
         (dict(moved_by_moves={"STRAY A"}), ("STRAY A",), "'STRAY A' is also moved by a moves rule"),
-        (
-            dict(sera={"SERUM X"}),
-            ("SERUM X",),
-            "'SERUM X' is a serum; moves_to moves antigens only",
-        ),
-        ({}, ("GHOST",), "mover 'GHOST' matches 0 antigens"),
+        ({}, ("GHOST",), "mover 'GHOST' matches 0 points"),
         ({}, ("STRAY A", "STRAY A"), "a mover is listed twice"),
     ],
 )
@@ -428,9 +423,25 @@ def test_moves_to_checks_its_movers_before_asking_for_targets(kwargs, movers, me
         )  # fmt: skip
 
 
+def test_a_moves_rule_still_refuses_a_serum_by_name() -> None:
+    """moves_to may move sera (Q477); the rules that take antigens alone still say so."""
+    with pytest.raises(CurationError, match="'SERUM X' is a serum; moves moves antigens only"):
+        match_movers("move", "r", ("SERUM X",), NAMES, sera={"SERUM X"})
+
+
+def test_moves_to_records_each_movers_kind() -> None:
+    """With n_antigens given, every mover's row is reported as an antigen or a serum."""
+    results = apply_moves_to(
+        [_to(movers=("IN 1", "STRAY B"))], LAYOUT, NAMES,
+        targets_for=lambda k, rows, layout: np.zeros((len(rows), 2)),
+        stress=_stress, relax=no_relax, n_antigens=4,
+    )[1]  # fmt: skip
+    assert results[0].mover_kinds == ("antigen", "serum")
+
+
 def test_one_matcher_for_both_kinds_names_the_kind() -> None:
     assert match_movers("move", "r", ("STRAY B", "IN 1"), NAMES) == [4, 0]
-    with pytest.raises(CurationError, match="^move 'r': mover 'GHOST' matches 0 antigens$"):
+    with pytest.raises(CurationError, match="^move 'r': mover 'GHOST' matches 0 points$"):
         match_movers("move", "r", ("GHOST",), NAMES)
     with pytest.raises(CurationError, match="^move_to 'r': no movers$"):
         match_movers("move_to", "r", (), NAMES)
