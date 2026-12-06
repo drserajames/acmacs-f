@@ -132,9 +132,26 @@ def _key(a: Any) -> tuple:
     return (a.name, a.reassortant, a.annotations, a.passage)
 
 
-def stored_new(chart: Chart, value: int) -> set[int]:
-    """The antigens whose stored new flag (``T.new``, ae's) is ``value``."""
-    return {i for i, a in enumerate(chart.antigens) if (a.extra.get("T") or {}).get("new") == value}
+def stored_new(chart: Chart, value: int, flags: Chart | None = None) -> set[int]:
+    """The antigens of ``chart`` whose stored new flag (``T.new``, ae's) is ``value``, read from
+    ``flags`` (default: ``chart`` itself). ae writes the flag when it styles a chart, so a pinned
+    round's flags are on its styled chart while the map is drawn from the chart before it; they
+    are matched by designation, as the stand-in clade labels are. An antigen the flag chart lacks,
+    or a designation it flags two ways, is an error: no flag is guessed."""
+    if flags is None:
+        flags = chart
+    flag_of: dict[tuple, Any] = {}
+    for a in flags.antigens:
+        key, flag = _key(a), (a.extra.get("T") or {}).get("new")
+        if key in flag_of and flag_of[key] != flag:
+            raise ValueError(f"the flag chart marks one designation both {flag_of[key]} and {flag}")
+        flag_of[key] = flag
+    missing = [i for i, a in enumerate(chart.antigens) if _key(a) not in flag_of]
+    if missing:
+        raise ValueError(
+            f"{len(missing)} antigen(s) of the map are not in the chart that stores the new flags"
+        )
+    return {i for i, a in enumerate(chart.antigens) if flag_of[_key(a)] == value}
 
 
 def new_antigen_styles(
@@ -143,10 +160,11 @@ def new_antigen_styles(
     tiers: Sequence[NewAntigenTier],
     previous: Sequence[Chart | None],
     marks: frozenset[str] = frozenset(),
+    flags: Chart | None = None,
 ) -> tuple[dict[str, PointStyle], list[dict[str, Any]]]:
     """The outline of each new antigen point (by id), and per tier what it matched, for the
     figure's record. ``previous[k]`` is tier k's previous report map (its chart), None for a
-    tier read from the chart's stored flag. ``marks``:
+    tier read from the stored flag, which ``flags`` carries (default: ``chart``). ``marks``:
     point ids drawn as vaccine marks, which keep their outline. A style's ``raise_rank`` is its
     tier's index. These are the map's candidates: :func:`outlines_on_page` keeps, per page,
     those the page draws in colour."""
@@ -155,7 +173,7 @@ def new_antigen_styles(
     new_for = []
     for each, prev in zip(tiers, previous, strict=True):
         if each.stored_new is not None:
-            new_for.append(stored_new(chart, each.stored_new))
+            new_for.append(stored_new(chart, each.stored_new, flags))
             continue
         if prev is None:
             raise ValueError(f"new antigen outline {each.name!r}: no previous map")

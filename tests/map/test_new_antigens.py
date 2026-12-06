@@ -121,6 +121,11 @@ def test_a_pinned_tier_takes_the_flag_the_chart_stores() -> None:
     assert {k: s.outline_width for k, s in styles.items()} == {"ag1": 3.0, "ag2": 3.0, "ag3": 6.0}
     with pytest.raises(ValueError, match="no previous map"):
         new_antigen_styles(c, points(c), (VCM,), (None,))
+    # the flags on another chart (a pinned round's styled chart), matched by designation
+    styles, _ = new_antigen_styles(chart(), points(c), (thin, thick), (None, None), flags=c)
+    assert {k: s.outline_width for k, s in styles.items()} == {"ag1": 3.0, "ag2": 3.0, "ag3": 6.0}
+    with pytest.raises(ValueError, match="not in the chart that stores the new flags"):
+        stored_new(chart(), 1, previous(c, 2))
     with pytest.raises(ValueError, match="give one"):
         NewAntigenTier("x", VCM.since, 3.0, "r", {"lab-a-hi": "lab/a-hi/m@0123"}, stored_new=1)
     with pytest.raises(ValueError, match="1 or more"):

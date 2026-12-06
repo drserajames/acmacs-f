@@ -1509,8 +1509,9 @@ def new_antigen_outlines(
 ) -> tuple[dict[str, PointStyle], list[dict[str, Any]]]:
     """Each tier's previous report map, read from its pinned chain version and recorded as an
     input of the figure (design rule 5), then the outlines (af.map.new_antigens). A tier that
-    reads the chart's own stored flag (``stored_new``) reads no previous map: the flag is in the
-    chart, already an input."""
+    reads the stored flag (``stored_new``) reads no previous map: ae wrote the flag when it styled
+    the chart, so it is read from the map's styled stand-in chart (``scheme_stand_in``, already
+    an input) when it has one, else from the chart drawn."""
     compared = [t for t in config.new_antigen_outlines if t.stored_new is None]
     if compared and store is None:
         raise BuildError(f"{cfg.folder}: new-antigen outlines need --store (the previous maps)")
@@ -1534,7 +1535,15 @@ def new_antigen_outlines(
                 "sha256": content_hash(ace),
             }
         previous.append(loaded[dataset, version])
-    return new_antigen_styles(chart, points, config.new_antigen_outlines, previous, marks)
+    flags = None
+    if cfg.scheme_stand_in and len(compared) < len(config.new_antigen_outlines):
+        flags = read_chart(cfg.scheme_stand_in)
+    try:
+        return new_antigen_styles(
+            chart, points, config.new_antigen_outlines, previous, marks, flags
+        )
+    except ValueError as exc:
+        raise BuildError(f"{cfg.folder}: new-antigen outlines: {exc}") from exc
 
 
 def _map_page(
