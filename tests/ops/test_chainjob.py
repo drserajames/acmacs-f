@@ -69,6 +69,19 @@ def test_the_job_checks_runs_gates_and_publishes(tmp_path) -> None:
     chainjob.check(chainjob.load_chain_spec(spec_path))
 
 
+def test_a_job_that_published_nothing_fails(tmp_path, monkeypatch) -> None:
+    """The false pass the published gate exists for: publish hands back the old version."""
+    spec_path = make_chain(tmp_path)
+    first = chainjob.run(chainjob.load_chain_spec(spec_path), spec_path)
+    spec_path.write_text(spec_path.read_text().replace('target = "new"', f'previous = "{first}"'))
+    run = tmp_path / "run.toml"
+    run.write_text(run.read_text().replace('/work"', '/work2"'))
+    old = Store.open(tmp_path / "store").current("chains", CHAIN)
+    monkeypatch.setattr("af.chain.publish.publish_chain", lambda *a, **k: old)
+    with pytest.raises(job.JobError, match="its gate failed:\n  published version"):
+        chainjob.run(chainjob.load_chain_spec(spec_path), spec_path)
+
+
 def test_every_failed_check_is_reported_at_once(tmp_path) -> None:
     spec_path = make_chain(tmp_path)
     text = spec_path.read_text().replace("sources = 3", "sources = 4")
@@ -114,7 +127,7 @@ def test_the_gate_reads_the_artefacts(tmp_path) -> None:
     root = tmp_path / "work" / "chains" / CHAIN
     assert gates.finished(root, sources=3, digest=gates.selection_digest(IDS)).passed
     report = gates.finished(root, sources=2, digest="0" * 64)
-    assert report.verdict == "CHAIN GATE FAIL" and len(report.failed) == 2
+    assert report.verdict.startswith(gates.FAIL) and len(report.failed) == 2
     doc = json.loads((root / "chain.json").read_text())
     last = doc["steps"][-1]
     (root / last["directory"] / last["chosen_file"]).write_text("{}")

@@ -211,7 +211,7 @@ def _chart(path: Path, which: str, report: Report) -> Chart | None:
     try:
         return read_chart(path)
     except Exception as error:  # a corrupt or truncated chart is a gate failure, not a crash
-        _missing(report, f"{which} chosen map", f"does not read: {type(error).__name__}: {error}")
+        _missing(report, f"{which} chosen map", f"does not open: {type(error).__name__}: {error}")
         return None
 
 
