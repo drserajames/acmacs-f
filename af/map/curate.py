@@ -23,7 +23,7 @@ workstream 6) plugs in without this module knowing how stress is minimised.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -205,22 +205,7 @@ def apply_move(
     antigens, the target group is too small, or a guard fails, so a failed rule can never leave a
     half-curated layout behind.
     """
-    if not rule.movers:
-        raise CurationError(
-            f"move {rule.name!r}: no movers", guard="movers", measured=0, limit=1, bound="min"
-        )
-    rows = []
-    for want in rule.movers:
-        hits = [i for i, d in enumerate(designations) if d == want]
-        if len(hits) != 1:
-            raise CurationError(
-                f"move {rule.name!r}: mover {want!r} matches {len(hits)} antigens",
-                guard="mover_match",
-                measured=len(hits),
-                limit=1,
-                bound="exact",
-            )
-        rows.append(hits[0])
+    rows = match_movers("move", rule.name, rule.movers, designations)
     has_xy = rows_with_coordinates(layout)
     movers = set(rows)
     group = [
@@ -338,17 +323,42 @@ class MoveToResult:
     checks: tuple[GuardCheck, ...] = ()
 
 
-def _one_row_each(name: str, movers: Sequence[str], designations: Sequence[str]) -> list[int]:
+#: The config table each kind of hand move is written in, for the messages that name it.
+_RULE_TABLE = {"move": "moves", "move_to": "moves_to"}
+
+
+def match_movers(
+    kind: str,
+    name: str,
+    movers: Sequence[str],
+    designations: Sequence[str],
+    *,
+    sera: Collection[str] = (),
+) -> list[int]:
+    """The row of each mover, in rule order: every mover must name exactly one antigen, once.
+
+    ``kind`` and ``name`` say which rule, for the refusal. ``sera``: designations that name a
+    serum here; a mover among them is refused as such (a move takes antigens only), which says
+    more than "matches 0 antigens". The one matcher for every kind of hand move."""
     if not movers:
         raise CurationError(
-            f"move_to {name!r}: no movers", guard="movers", measured=0, limit=1, bound="min"
+            f"{kind} {name!r}: no movers", guard="movers", measured=0, limit=1, bound="min"
+        )
+    if named := [w for w in movers if w not in designations and w in sera]:
+        raise CurationError(
+            f"{kind} {name!r}: {named[0]!r} is a serum; {_RULE_TABLE.get(kind, kind)} moves "
+            "antigens only",
+            guard="mover_match",
+            measured=len(named),
+            limit=0,
+            bound="exact",
         )
     rows = []
     for want in movers:
         hits = [i for i, d in enumerate(designations) if d == want]
         if len(hits) != 1:
             raise CurationError(
-                f"move_to {name!r}: mover {want!r} matches {len(hits)} antigens",
+                f"{kind} {name!r}: mover {want!r} matches {len(hits)} antigens",
                 guard="mover_match",
                 measured=len(hits),
                 limit=1,
@@ -357,7 +367,7 @@ def _one_row_each(name: str, movers: Sequence[str], designations: Sequence[str])
         rows.append(hits[0])
     if len(set(rows)) != len(rows):
         raise CurationError(
-            f"move_to {name!r}: a mover is listed twice",
+            f"{kind} {name!r}: a mover is listed twice",
             guard="mover_match",
             measured=len(rows) - len(set(rows)),
             limit=0,
@@ -399,7 +409,7 @@ def apply_move_to(
     they were: moved_relative catches it.
     """
     targets = np.asarray(targets, dtype=float)
-    rows = _one_row_each(rule.name, rule.movers, designations)
+    rows = match_movers("move_to", rule.name, rule.movers, designations)
     if targets.shape != (len(rows), 2) or not np.isfinite(targets).all():
         raise ValueError(f"move_to {rule.name!r}: need one finite target per mover")
     has_xy = rows_with_coordinates(layout)
@@ -486,6 +496,117 @@ def apply_move_to(
         largest_other_move=largest_other,
         checks=checks,
     )
+
+
+#: A ``moves`` rule whose furthest mover travels less than this (raw units) is flagged as having
+#: changed nothing: a known failure mode of the scripts this replaces, one of which ran for weeks
+#: moving nothing. (A move_to has its own, relative, no-op guard: NO_OP_FLOOR.)
+MOVE_NO_OP = 0.01
+
+
+@dataclass(frozen=True)
+class MovesOutcome:
+    """A map's ``moves`` list, applied in order: the layout, the figure flags and one record per
+    rule, applied or refused."""
+
+    layout: Array
+    flags: list[str]
+    reports: list[dict[str, object]]
+
+
+def apply_moves(
+    rules: Sequence[MoveOverride],
+    layout: Array,
+    designations: Sequence[str],
+    painted: Sequence[str | None],
+    *,
+    stress_before: float,
+    relax: Relax,
+) -> MovesOutcome:
+    """Run a map's moves in order, each from the layout the one before left.
+
+    A refused move leaves the layout alone and is flagged on the figure rather than stopping the
+    build: the reader should see that it was refused. A move within NEAR_CAP of a cap is flagged
+    either way, and one that changes nothing (:data:`MOVE_NO_OP`) is flagged and marked
+    ``no_op``: either the map already had the arrangement, or the rule no longer does what it was
+    written to do."""
+    flags: list[str] = []
+    reports: list[dict[str, object]] = []
+    current = stress_before
+    for rule in rules:
+        try:
+            result = apply_move(
+                rule, layout, designations, painted, stress_before=current, relax=relax
+            )
+        except CurationError as exc:
+            flags.append(str(exc).split(";")[0])
+            flags.extend(near_cap_flags("move", rule.name, False, exc.checks))
+            reports.append(
+                {"override": rule.name, "applied": False, "why": str(exc).split(";")[0],
+                 **exc.fields()}
+            )  # fmt: skip
+            continue
+        layout, current = result.layout, result.stress_after
+        flags.extend(near_cap_flags("move", rule.name, True, result.checks))
+        report = {**result.report(rule), "applied": True}
+        if result.movers_moved < MOVE_NO_OP:
+            flags.append(
+                f"move {rule.name!r} changed nothing (furthest mover {result.movers_moved:.4f} u)"
+            )
+            report["no_op"] = True
+        reports.append(report)
+    return MovesOutcome(layout, flags, reports)
+
+
+#: Where a move_to's targets come from: given the rule's position in the list, its movers' rows
+#: and the layout as the rules before it left it, the raw target of each mover (rule order).
+TargetsFor = Callable[[int, Sequence[int], Array], Array]
+
+
+def apply_moves_to(
+    rules: Sequence[MoveToOverride],
+    layout: Array,
+    designations: Sequence[str],
+    *,
+    targets_for: TargetsFor,
+    stress: Callable[[Array], float],
+    relax: Relax,
+    sera: Collection[str] = (),
+    moved_by_moves: Collection[str] = (),
+) -> tuple[Array, list[MoveToResult]]:
+    """Run a map's moves_to in order, each from the layout the one before left.
+
+    Unlike moves, every refusal raises (:class:`CurationError`): this form exists to put a point
+    somewhere specific, so a refused or empty move means the figure is not the one that was
+    decided. Before a rule's targets are asked for, its movers are checked: none may also be
+    moved by a ``moves`` rule (``moved_by_moves``), name a serum (``sera``), or match other than
+    one antigen once. ``targets_for`` carries each target into the raw layout; it is the caller's,
+    because the frame a target was stated in (another round's drawn map, or this map's own drawn
+    orientation) is the caller's knowledge."""
+    results: list[MoveToResult] = []
+    for k, rule in enumerate(rules):
+        if both := sorted(set(moved_by_moves) & set(rule.movers)):
+            raise CurationError(
+                f"move_to {rule.name!r}: {both[0]!r} is also moved by a moves rule",
+                guard="mover_match",
+                measured=len(both),
+                limit=0,
+                bound="exact",
+            )
+        rows = match_movers("move_to", rule.name, rule.movers, designations, sera=sera)
+        targets = targets_for(k, rows, layout)
+        result = apply_move_to(
+            rule,
+            layout,
+            designations,
+            targets,
+            stress_before=stress(layout),
+            stress=stress,
+            relax=relax,
+        )
+        layout = result.layout
+        results.append(result)
+    return layout, results
 
 
 @dataclass(frozen=True)

@@ -68,10 +68,10 @@ from af.map.curate import (
     MoveToOverride,
     MoveToResult,
     apply_block_offset,
-    apply_move,
-    apply_move_to,
     near_cap_flags,
 )
+from af.map.curate import apply_moves as curate_moves
+from af.map.curate import apply_moves_to as curate_moves_to
 from af.map.editor import editor_path, save_name
 from af.map.figure import chart_points
 from af.map.finish import EditorRequest, finish_map, shared_frame
@@ -332,57 +332,24 @@ def apply_moves(
     relax: Any,
     stress: Any,
 ) -> tuple[np.ndarray, list[str], list[dict[str, Any]]]:
-    """Run the map's kept moves in order. A refused move leaves the layout alone and is flagged
-    on the figure rather than stopping the build: the reader should see that it was refused."""
-    designations = mover_designations(chart)
-    flags: list[str] = []
-    reports: list[dict[str, Any]] = []
-    current = stress(layout)
+    """The map's moves as curation rules, run by af.map.curate.apply_moves (which flags a refused
+    move on the figure and carries on). A rule that targets a legend row the scheme lacks is a
+    build error: it was written against another scheme."""
+    rules = []
     for m in cfg.moves:
         row = next((r for r in scheme.rows if r.legend == m.target_legend), None)
         if row is None:
             raise BuildError(
                 f"{cfg.folder}: move {m.name!r} targets unknown legend row {m.target_legend!r}"
             )
-        rule = MoveOverride(
-            m.name,
-            m.reason,
-            m.decided.isoformat(),
-            m.load_movers(),
-            scheme.name,
-            row.colour,
-            m.max_stress_rise,
-            m.max_from_target,
-            m.min_target_points,
-        )
-        try:
-            result = apply_move(
-                rule, layout, designations, painted, stress_before=current, relax=relax
-            )
-        except CurationError as exc:
-            flags.append(str(exc).split(";")[0])
-            flags.extend(near_cap_flags("move", m.name, False, exc.checks))
-            reports.append(
-                {
-                    "override": m.name,
-                    "applied": False,
-                    "why": str(exc).split(";")[0],
-                    **exc.fields(),
-                }
-            )
-            continue
-        layout, current = result.layout, result.stress_after
-        flags.extend(near_cap_flags("move", m.name, True, result.checks))
-        report = {**result.report(rule), "applied": True}
-        # A move that reports success and changes nothing is a known failure mode of the scripts
-        # this replaces (one ran for weeks moving nothing). Flag it: either the map already had
-        # the arrangement, or the rule is no longer doing what it was written to do.
-        if result.movers_moved < 0.01:
-            note = f"move {m.name!r} changed nothing (furthest mover {result.movers_moved:.4f} u)"
-            flags.append(note)
-            report["no_op"] = True
-        reports.append(report)
-    return layout, flags, reports
+        rules.append(
+            MoveOverride(m.name, m.reason, m.decided.isoformat(), m.load_movers(), scheme.name,
+                         row.colour, m.max_stress_rise, m.max_from_target, m.min_target_points)
+        )  # fmt: skip
+    out = curate_moves(
+        rules, layout, mover_designations(chart), painted, stress_before=stress(layout), relax=relax
+    )
+    return out.layout, out.flags, out.reports
 
 
 @dataclass(frozen=True)
@@ -402,13 +369,6 @@ class PendingMoveTo:
     reference_drawn: np.ndarray | None = None
     reference_pairs: NDArray[np.intp] | None = None
     reference_record: dict[str, str] | None = None
-
-
-def _serum_movers(chart: Chart, wanted: Sequence[str], designations: Sequence[str]) -> list[str]:
-    """Movers that name no antigen but do name a serum: moves_to moves antigens only (Q354 Q6),
-    and saying so beats "matches 0 antigens"."""
-    sera = {designation(s) for s in chart.sera} | {s.name for s in chart.sera}
-    return [w for w in wanted if w not in designations and w in sera]
 
 
 def _shipped_reference(
@@ -468,23 +428,13 @@ def apply_moves_to(
     if not cfg.moves_to:
         return layout, []
     where = cfg.folder
-    designations = mover_designations(chart)
-    moved_by_moves = {d for m in cfg.moves for d in m.load_movers()}
     need = config.defaults.min_common_points
-    pending: list[PendingMoveTo] = []
-    for m in cfg.moves_to:
+    placed: list[dict[str, Any]] = []
+
+    def targets_for(k: int, rows: Sequence[int], layout: np.ndarray) -> np.ndarray:
+        m = cfg.moves_to[k]
         at = f"{where}: move_to {m.name!r}"
         movers = m.load_movers()
-        if both := sorted(moved_by_moves & set(movers)):
-            raise BuildError(f"{at}: {both[0]!r} is also moved by a moves rule")
-        if sera := _serum_movers(chart, movers, designations):
-            raise BuildError(f"{at}: {sera[0]!r} is a serum; moves_to moves antigens only")
-        rows = []
-        for want in movers:
-            hits = [i for i, d in enumerate(designations) if d == want]
-            if len(hits) != 1:
-                raise BuildError(f"{at}: mover {want!r} matches {len(hits)} antigens")
-            rows.append(hits[0])
         extra: dict[str, Any] = {}
         if m.target == TARGET_SHIPPED:
             ref_drawn, ref_pairs, record = _shipped_reference(chart, m, where, cfg.clade_scheme, at)
@@ -528,32 +478,32 @@ def apply_moves_to(
             requested = np.tile(np.asarray(m.target, dtype=float), (len(rows), 1))
             matrix, translation = ori.matrix, ori.translation
             rmsd, common, frame = ori.fit.rmsd, ori.fit.n_common, "this map drawn"
-        targets = (requested - translation) @ matrix.T  # orthogonal: the inverse is the transpose
-        rule = MoveToOverride(
-            m.name,
-            m.reason,
-            m.decided.isoformat(),
-            tuple(movers),
-            m.max_stress_rise,
-            m.max_from_target,
-            m.relax,
+        placed.append(dict(requested=requested, placement_rmsd=rmsd, placement_common=common,
+                           frame=frame, **extra))  # fmt: skip
+        return (requested - translation) @ matrix.T  # orthogonal: the inverse is the transpose
+
+    rules = [
+        MoveToOverride(m.name, m.reason, m.decided.isoformat(), tuple(m.load_movers()),
+                       m.max_stress_rise, m.max_from_target, m.relax)
+        for m in cfg.moves_to
+    ]  # fmt: skip
+    try:
+        layout, results = curate_moves_to(
+            rules,
+            layout,
+            mover_designations(chart),
+            targets_for=targets_for,
+            stress=stress,
+            relax=relax,
+            sera={designation(s) for s in chart.sera} | {s.name for s in chart.sera},
+            moved_by_moves={d for m in cfg.moves for d in m.load_movers()},
         )
-        try:
-            result = apply_move_to(
-                rule,
-                layout,
-                designations,
-                targets,
-                stress_before=stress(layout),
-                stress=stress,
-                relax=relax,
-            )
-        except CurationError as exc:
-            raise BuildError(f"{where}: {str(exc).split('; layout left')[0]}") from exc
-        layout = result.layout
-        pending.append(
-            PendingMoveTo(m, result, tuple(movers), requested, rmsd, common, frame, **extra)
-        )
+    except CurationError as exc:
+        raise BuildError(f"{where}: {str(exc).split('; layout left')[0]}") from exc
+    pending = [
+        PendingMoveTo(m, r, rule.movers, **p)
+        for m, r, rule, p in zip(cfg.moves_to, results, rules, placed, strict=True)
+    ]
     return layout, pending
 
 
