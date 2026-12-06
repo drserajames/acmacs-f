@@ -40,7 +40,9 @@ class PixelDiff:
     """Two pages compared at :data:`DPI`. Sizes are (width, height) in pixels. ``box`` is the
     smallest rectangle holding every differing pixel, (x0, y0, x1, y1) inclusive from the top-left
     of the canvas, or None when no pixel differs: it says WHERE a page differs, which a count
-    cannot (a changed footer and a changed map can count the same)."""
+    cannot (a changed footer and a changed map can count the same). ``blobs`` is how many separate
+    places differ (8-connected groups of differing pixels): one moved caption is one blob, a map
+    redrawn in other colours is hundreds."""
 
     differing: int
     canvas: int
@@ -48,6 +50,7 @@ class PixelDiff:
     size_a: tuple[int, int]
     size_b: tuple[int, int]
     box: tuple[int, int, int, int] | None = None
+    blobs: int = 0
 
     @property
     def share(self) -> float:
@@ -121,6 +124,27 @@ def rasterise(pdf: Path, page: int, dpi: int = DPI) -> np.ndarray:
         return read_ppm(out).copy()
 
 
+def count_blobs(mask: np.ndarray) -> int:
+    """8-connected groups of True pixels in a 2-D mask."""
+    height, width = mask.shape
+    seen = np.zeros_like(mask, dtype=bool)
+    blobs = 0
+    for y0, x0 in zip(*np.nonzero(mask), strict=True):
+        if seen[y0, x0]:
+            continue
+        blobs += 1
+        seen[y0, x0] = True
+        stack = [(int(y0), int(x0))]
+        while stack:
+            y, x = stack.pop()
+            for ny in (y - 1, y, y + 1):
+                for nx in (x - 1, x, x + 1):
+                    if 0 <= ny < height and 0 <= nx < width and mask[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        stack.append((ny, nx))
+    return blobs
+
+
 def compare_arrays(a: np.ndarray, b: np.ndarray, threshold: int = THRESHOLD) -> PixelDiff:
     """Two rasters, aligned top-left on the union canvas with white padding."""
     height, width = max(a.shape[0], b.shape[0]), max(a.shape[1], b.shape[1])
@@ -141,6 +165,7 @@ def compare_arrays(a: np.ndarray, b: np.ndarray, threshold: int = THRESHOLD) -> 
         size_a=(a.shape[1], a.shape[0]),
         size_b=(b.shape[1], b.shape[0]),
         box=box,
+        blobs=count_blobs(differs),
     )
 
 
