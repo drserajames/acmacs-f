@@ -116,6 +116,43 @@ def test_sections_needs_a_reason(tmp_path, published):
     assert job.config.sections == "none"
 
 
+def test_hide_min_edge_needs_a_reason(tmp_path, published):
+    with pytest.raises(rc.RoundTreesError, match="hide_min_edge set without a hide_min_edge_rea"):
+        job_for(tmp_path, published, "hide_min_edge = 0.25\n")
+    job = job_for(tmp_path, published, 'hide_min_edge = 0.25\nhide_min_edge_reason = "test"\n')
+    assert job.config.hide.min_edge == 0.25
+
+
+def test_no_hide_min_edge_leaves_the_rule_off(tmp_path, published):
+    assert job_for(tmp_path, published, "").config.hide.min_edge is None
+
+
+def write_keep(tmp_path: Path, text: str) -> None:
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "keep.txt").write_text(text)
+
+
+def test_keep_leaves_reads_ids_relative_to_the_config(tmp_path, published):
+    write_keep(tmp_path, f"# kept\n{KEYS['a']}\n\n{KEYS['c']}  # second\n")
+    rows = 'keep_leaves = "keep.txt"\nkeep_leaves_reason = "test"\n'
+    assert job_for(tmp_path, published, rows).config.hide.keep_ids == {KEYS["a"], KEYS["c"]}
+
+
+def test_keep_leaves_needs_a_reason(tmp_path, published):
+    write_keep(tmp_path, f"{KEYS['a']}\n")
+    with pytest.raises(rc.RoundTreesError, match="keep_leaves set without a keep_leaves_reason"):
+        job_for(tmp_path, published, 'keep_leaves = "keep.txt"\n')
+
+
+@pytest.mark.parametrize(
+    ("text", "message"), [("# nothing\n", "lists no leaf"), ("x\nx\n", "1 id\\(s\\) twice")]
+)
+def test_an_empty_or_repeating_keep_list_is_refused(tmp_path, published, text, message):
+    write_keep(tmp_path, text)
+    with pytest.raises(rc.RoundTreesError, match=message):
+        job_for(tmp_path, published, 'keep_leaves = "keep.txt"\nkeep_leaves_reason = "test"\n')
+
+
 def test_a_subtype_leaf_book_needs_a_reason(tmp_path, published):
     with pytest.raises(rc.RoundTreesError, match="leaf_book set without a leaf_book_reason"):
         job_for(tmp_path, published, "leaf_book = true\n")

@@ -30,8 +30,13 @@ class HideRules:
     Year-only dates are not a hide rule: such a leaf is drawn, and only its month-matrix bar is
     left out (:mod:`.timeseries`), because a year-only date stored as 1 January would put it in
     the wrong month.
+    ``keep_ids``: when given, only these leaves (by leaf id) are drawn; every other leaf is hidden
+    and counted. For a page that must draw another tree's leaf set from a larger tree (a Track V
+    page drawing the shipped page's leaves). Checked first, so its count is every leaf outside the
+    set; an id that is no leaf of the tree is an error.
     ``min_edge``: a node whose branch is at least this long is hidden with its whole subtree
-    (long-branch outliers); ``None`` switches the rule off.
+    (long-branch outliers, as ae's ``"edge >="`` node rule); ``None`` switches the rule off. A
+    threshold that hides no leaf is an error.
     ``names``: hand overrides by leaf name, each must match a leaf.
     ``flag_reasons``: tree-store flags (e.g. ``clock_outlier``) whose leaves a round chooses not
     to draw. Off by default: flagged leaves are drawn and counted, and exclusion is a per-round
@@ -41,6 +46,7 @@ class HideRules:
     min_edge: float | None = None
     names: frozenset[str] = frozenset()
     flag_reasons: frozenset[str] = frozenset()
+    keep_ids: frozenset[str] | None = None
 
 
 @dataclass
@@ -72,20 +78,30 @@ def shown_leaves(
     """Per node, whether it is a drawn leaf; plus counts per rule (first matching rule wins)."""
     n = len(tree)
     leaf = np.array([tree.is_leaf(i) for i in range(n)])
-    counts = {"long branch": 0, "named override": 0}
+    counts = {"not in keep list": 0} if rules.keep_ids is not None else {}
+    counts.update({"long branch": 0, "named override": 0})
     counts.update({f"flag: {r}": 0 for r in sorted(rules.flag_reasons)})
     flags = flags or {}
     names = {tree.name[i] for i in range(n) if leaf[i]}
     missing = sorted(set(rules.names) - names)
     if missing:
         raise HideRuleError(f"{len(missing)} hide override(s) match no leaf: {missing[:5]}")
+    if rules.keep_ids is not None:
+        ids = {str(tree.leaf_id[i]) for i in range(n) if leaf[i]}
+        absent = sorted(rules.keep_ids - ids)
+        if absent:
+            raise HideRuleError(
+                f"{len(absent)} keep-list id(s) are no leaf of the tree: {absent[:5]}"
+            )
     under_long = np.zeros(n, bool)
     if rules.min_edge is not None:
         for i in range(1, n):
             under_long[i] = under_long[tree.parent[i]] or tree.edge[i] >= rules.min_edge
     shown = leaf.copy()
     for i in np.flatnonzero(leaf).tolist():
-        if under_long[i]:
+        if rules.keep_ids is not None and str(tree.leaf_id[i]) not in rules.keep_ids:
+            counts["not in keep list"] += 1
+        elif under_long[i]:
             counts["long branch"] += 1
         elif tree.name[i] in rules.names:
             counts["named override"] += 1
@@ -94,6 +110,8 @@ def shown_leaves(
         else:
             continue
         shown[i] = False
+    if rules.min_edge is not None and not under_long[leaf].any():
+        raise HideRuleError(f"long-branch rule (edge >= {rules.min_edge}) matches no leaf")
     all_reasons = {r for reasons in flags.values() for r in reasons}
     unmatched = sorted(rules.flag_reasons - all_reasons)
     if unmatched:

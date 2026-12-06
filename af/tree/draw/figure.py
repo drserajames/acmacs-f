@@ -478,6 +478,7 @@ def arrange(
         config.hide.min_edge,
         config.hide.names | config.overrides.hide_leaves,
         config.hide.flag_reasons,
+        config.hide.keep_ids,
     )
     layout = compute_layout(tree, hide, flags)
     ts = compute_timeseries(
