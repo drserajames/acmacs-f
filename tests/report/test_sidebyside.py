@@ -68,7 +68,7 @@ def test_arrows_fit_the_reference_onto_the_new_map_as_the_comparison_does() -> N
     a = arrows.measure(ref, new, "map/x/all")
     assert len(a.moves) == 35 and a.antigens == 30
     assert a.fit.rmsd == pytest.approx(maps.compare(ref, new, "identity")["procrustes"]["rmsd"])
-    # the arrows are drawn in the new map's coordinates: heads where the new map draws them
+    # the arrows are drawn in the new map's coordinates: tails where the new map draws them
     drawn = {f"{p['name']} cell": tuple(p["xy"]) for p in new["map"]["antigens"]}
     assert all(m.new_xy == drawn[m.label] for m in a.moves if m.kind == "antigen")
     far = [m for m in a.moves if m.distance > arrows.FAR]
@@ -348,3 +348,74 @@ def test_a_non_latin_point_name_does_not_stop_the_arrows_document(tmp_path: Path
     assert len(sidebyside.page_sizes(report / "r-procrustes-vs-older.pdf")) == 4
     data = json.loads((report / "r-procrustes-vs-older.json").read_text())
     assert any(town in m["label"] for m in data["maps"][0]["largest"])  # the JSON keeps the name
+
+
+def test_the_arrowhead_is_where_the_other_map_puts_the_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sarah, 6 Dec 2026: "the arrowhead is the position of the point on the other map". One
+    point moved 2 units in the reference: its arrow starts where this map draws it and ends
+    where the fitted reference puts it, 2 units away."""
+    pytest.importorskip("matplotlib")
+    import matplotlib.axes
+
+    from af.map.viewport import Frame
+
+    ref, new = _pair(moved=2.0)
+    a = arrows.measure(ref, new, "map/x/all")
+    ((move, tail, head),) = arrows.segments(a)
+    drawn = next(p["xy"] for p in new["map"]["antigens"] if p["name"] == NAME.format(3))
+    assert move.label == label(3) and tail == tuple(drawn)
+    index = a.moves.index(move)
+    assert head == pytest.approx(a.fit.fitted[index]) and head == move.ref_xy
+    assert math.dist(head, tail) == pytest.approx(move.distance) and move.distance > 1.5
+    calls: list[dict[str, Any]] = []
+
+    def record(self: Any, text: str, xy: Any, xytext: Any, **kw: Any) -> None:
+        calls.append({"xy": xy, "xytext": xytext})
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "annotate", record)
+    viewport = new["map"]["viewport"]
+    assert arrows.overlay(a, viewport, (400.0, 400.0), tmp_path / "o.pdf") == 1
+    frame = Frame(viewport[0], viewport[1], viewport[2], None)
+    (on_page,) = calls  # matplotlib's annotate: xy is the arrowhead, xytext the tail
+    assert on_page["xy"] == pytest.approx(tuple(frame.page(np.array([head]))[0]))
+    assert on_page["xytext"] == pytest.approx(tuple(frame.page(np.array([tail]))[0]))
+
+
+def test_rmedsd_is_the_root_of_the_median_squared_distance() -> None:
+    ref, new = _pair()
+    a = arrows.measure(ref, new, "map/x/all")
+    squares = sorted(m.distance**2 for m in a.moves)
+    assert len(squares) % 2 == 1
+    assert a.rmedsd == pytest.approx(math.sqrt(squares[len(squares) // 2]))
+    even = arrows.Arrows("s", a.moves[:4], a.fit, 0, 0, a.comparison, a.stress)
+    four = sorted(m.distance**2 for m in a.moves[:4])
+    assert even.rmedsd == pytest.approx(math.sqrt((four[1] + four[2]) / 2))  # not median(d)
+
+
+def test_the_numbers_page_prints_what_the_json_records() -> None:
+    """Stress of both maps with its source, RMSD, RMedSD, the largest move and the count over
+    1 unit: the page's numbers are the row's, as recorded."""
+    ref, new = _pair()
+    ref["provenance"] = {"producer": "af.report.compare.reference_ae", "projection": 0,
+                         "stress": 812.25}  # fmt: skip
+    new["provenance"] = {"producer": "af.map.render", "projection": 0, "stress": 798.5}
+    row = arrows.summary(arrows.measure(ref, new, "map/x/all"))
+    back = json.loads(json.dumps(row))
+    assert back["stress"]["ref"] == 812.25 and back["stress"]["new"] == 798.5
+    assert back["stress"]["ref_source"].startswith("stored in the ae chart")
+    assert back["stress"]["new_source"].startswith("recomputed by af")
+    page = sidebyside.numbers_page("map/x", [row], ("new build", "pinned build"))
+    for number in (f"{back['rmsd']:.3f}", f"{back['rmedsd']:.3f}", f"{back['max']:.3f}",
+                   "812.25", "798.50", f"{798.5 - 812.25:+.2f}"):  # fmt: skip
+        assert number in page, number
+    assert f"{back['moved_gt_1']['antigens']:,} antigens" in page
+    assert "RMedSD" in page and "recomputed by af" in page and "stored in the ae chart" in page
+
+
+def test_a_missing_stress_is_said_not_invented() -> None:
+    ref, new = _pair()
+    text = arrows.stress_text(arrows.summary(arrows.measure(ref, new, "map/x/all")))
+    assert text.startswith("stress: reference not recorded; new not recorded")
+    assert "Not comparable" in text

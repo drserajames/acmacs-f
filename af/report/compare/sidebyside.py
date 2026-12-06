@@ -244,7 +244,8 @@ def write_procrustes(
                     r["arrows_drawn"] = drawn
             rows += page_rows
         heads = [
-            rf"\textbf{{{tex_escape(r['slot'])}}}: RMSD {r['rmsd']:.3f} over {r['matched']:,} "
+            rf"\textbf{{{tex_escape(r['slot'])}}}: RMSD {r['rmsd']:.3f}, RMedSD {r['rmedsd']:.3f} "
+            rf"over {r['matched']:,} "
             rf"points; {sum(r[FAR_KEY].values()):,} moved over {arrows.FAR:g} unit"
             for r in rows
         ]
@@ -287,14 +288,15 @@ def arrows_page(
     """The new map as the report draws it, with the arrows laid over it, and the words."""
     words = [
         rf"{{\large\bfseries {tex_escape(label)}: Procrustes arrows}}",
-        rf"The map is {tex_escape(sides[0])}, as the report draws it. Each arrow runs "
-        rf"from where {tex_escape(sides[1])} puts a point, after it is fitted onto this "
-        r"map, to where this map draws it.",
+        rf"The map is {tex_escape(sides[0])}, as the report draws it. Each arrow starts at a "
+        rf"point as this map draws it; its head is where {tex_escape(sides[1])} puts that "
+        r"point, after it is fitted onto this map.",
         "The reference is fitted onto this map by rotation, reflection and "
         "translation, without scaling, over every point drawn in both, matched as the "
         "report comparison matches them.",
         rf"Orientation, as COMPARISON reports it: {tex_escape(arrows.orientation(a))}.",
         rf"\textbf{{{tex_escape(arrows.headline(a))}}}.",
+        rf"{tex_escape(arrows.stress_text(arrows.summary(a)))}.",
         rf"Arrows are drawn for moves over {arrows.THRESHOLD:g} units ({drawn:,}); "
         rf"{{\color[HTML]{{d62728}}red}} over {arrows.FAR:g} unit. Shorter moves draw no "
         "arrow, as in ae and AD.",
@@ -322,8 +324,9 @@ def numbers_page(slot: str, rows: list[dict[str, Any]], sides: tuple[str, str]) 
         rf"points matched: {row['matched']:,} ({row['antigens']:,} antigens, "
         rf"{row['sera']:,} sera); drawn in one map only: {row['only_new']:,} new, "
         rf"{row['only_ref']:,} reference",
-        rf"distance after the fit: RMSD {row['rmsd']:.3f}, median {row['median']:.3f}, "
-        rf"95th percentile {row['p95']:.3f}, largest {row['max']:.3f} units",
+        rf"distance after the fit: RMSD {row['rmsd']:.3f}, RMedSD {row['rmedsd']:.3f}, "
+        rf"largest {row['max']:.3f} units",
+        rf"{tex_escape(arrows.stress_text(row))}",
         rf"moved over {arrows.THRESHOLD:g} unit: {row[f'moved_gt_{arrows.THRESHOLD:g}']:,}; over "
         rf"{arrows.FAR:g}: {gt['antigens']:,} antigens, {gt['sera']:,} sera",
         rf"orientation, as COMPARISON reports it: {tex_escape(row['orientation'])}",
