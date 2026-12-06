@@ -564,6 +564,12 @@ class ColouringConfig:
     # as ae's legends show them, instead of leaving them out. A fidelity setting, opt-in per
     # round (Sarah: fidelity fixes are opt-in by config, never a default); store colouring only.
     keep_dead_rows: bool = False
+    # Paint each vaccine the stand-in chart's own vaccine layer fills explicitly (the
+    # ``-vaccines*`` style ae draws last) as the scheme row of that colour, instead of the row its
+    # clade labels select: ae draws the layer's fill, and the two can differ (an egg vaccine
+    # whose labels carry an extra substitution). A fidelity setting, opt-in per round; stand-in
+    # coloured maps only (:func:`af.map.build.vaccine_layer_fills`).
+    vaccine_layer_fills: bool = False
 
     def __post_init__(self) -> None:
         if self.source not in COLOUR_SOURCES:
@@ -577,6 +583,8 @@ class ColouringConfig:
             raise ValueError("colouring.chart_names_sha256: a sha256, 64 lower-case hex digits")
         if not isinstance(self.keep_dead_rows, bool):
             raise ValueError("colouring.keep_dead_rows: true or false")
+        if not isinstance(self.vaccine_layer_fills, bool):
+            raise ValueError("colouring.vaccine_layer_fills: true or false")
 
     def missing_for_store(self) -> list[str]:
         """The inputs store colouring needs that are not configured."""
