@@ -8,7 +8,14 @@ See :mod:`af.store.store`.
 
 from af.store.busy import ReadGuard, StoreBusy
 from af.store.manifest import Manifest
-from af.store.ref import KINDS, ExternalInput, StoreError, StoreRef
+from af.store.ref import (
+    KINDS,
+    DatasetRetired,
+    ExternalInput,
+    NoSuchDataset,
+    StoreError,
+    StoreRef,
+)
 from af.store.snapshot import (
     check_refs,
     read_manifest,
@@ -20,6 +27,8 @@ from af.store.store import Provenance, Store, VersionBuilder
 from af.store.work import DatasetWork, PathsConfig, Work
 
 __all__ = [
+    "DatasetRetired",
+    "NoSuchDataset",
     "DatasetWork",
     "PathsConfig",
     "ReadGuard",

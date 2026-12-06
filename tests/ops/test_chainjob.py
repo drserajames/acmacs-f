@@ -30,7 +30,8 @@ def make_chain(root: Path, *, extra: str = "", run_extra: str = "") -> Path:
     chain.parent.mkdir(parents=True)
     chain.write_text(
         f'name = "h9-hi-turkey-testlab"\nseed = 1\n[tables]\ndataset = "{TABLES}"\n'
-        '[options]\nminimum_column_basis = "none"\nscratch_starts = 3\nincremental_starts = 2\n'
+        '[options]\nminimum_column_basis = "none"\nscratch_starts = 3\nscratch_refine = 1\n'
+        "incremental_starts = 2\n"
         "grid_test = false\n" + select_block(root)
     )
     (root / "run.toml").write_text(
@@ -220,7 +221,7 @@ def make_dir_chain(root: Path) -> Path:
     chain.write_text(
         'name = "h9-hi-test-lab"\nseed = 1\n[tables]\ndirectory = "../../../tables"\n'
         'group = "h9-hi-test-lab"\n[options]\nminimum_column_basis = "none"\nscratch_starts = 3\n'
-        + select_block(root)
+        "scratch_refine = 1\n" + select_block(root)
     )
     (root / "run.toml").write_text(
         'optimiser = "core"\nnumerics = "original"\nthreads = 1\npublish = false\n'
@@ -293,6 +294,32 @@ def test_a_chain_spec_may_carry_its_own_time_limit(tmp_path) -> None:
         chainjob.load_chain_spec(spec_path)
 
 
+def test_a_spec_sets_its_own_cpus_and_its_threads_must_fit(tmp_path) -> None:
+    """00-v35/00-v36, 6 Dec: one chain needs 24 CPUs where the others take the site's 16, and a
+    run config asking for more threads than the job is given is refused, not oversubscribed."""
+    from .sites import make_site
+
+    spec_path = make_chain(tmp_path)
+    site, _ = make_site(tmp_path / "s")
+    site.write_text(
+        site.read_text() + "[jobs.chains]\ncpus = 16\nmemory_gb = 8\ntime_minutes = 120\n"
+    )
+    loaded = line.load_site(site)
+    spec_path.write_text("cpus = 24\ntime_minutes = 1080\n" + spec_path.read_text())
+    assert "-c 24 --mem=8G -t 1080 " in line.launch_line(spec_path, loaded)
+    run = spec_path.parent / chainjob.load_chain_spec(spec_path).run_config
+    run.write_text(run.read_text().replace("threads = 1\n", "threads = 24\n"))
+    assert "-c 24 " in line.launch_line(spec_path, loaded)  # 24 threads in 24 CPUs: fits
+    spec_path.write_text(spec_path.read_text().replace("cpus = 24\n", ""))
+    with pytest.raises(ValueError, match="asks for 24 threads; the job shape has 16 CPUs"):
+        line.launch_line(spec_path, loaded)  # the site's 16: refused
+    run.write_text(run.read_text().replace("threads = 24\n", "threads = 0\n"))
+    assert "-c 16 " in line.launch_line(spec_path, loaded)  # 0 = all cores: takes what it gets
+    spec_path.write_text("cpus = 0\n" + spec_path.read_text())
+    with pytest.raises(Exception, match="cpus must be at least 1"):
+        chainjob.load_chain_spec(spec_path)
+
+
 def test_peak_memory_is_recorded_and_printed(tmp_path, capsys) -> None:
     """07-v12, 6 Dec: o's sacct MaxRSS is blank, so each job records its own."""
     spec_path = make_chain(tmp_path)
@@ -318,3 +345,17 @@ def test_a_sent_table_directory_must_be_written_relative(tmp_path) -> None:
     site.write_text(site.read_text() + "[jobs.chains]\ncpus = 4\nmemory_gb = 2\ntime_minutes = 9\n")
     with pytest.raises(ValueError, match="write it relative to the chain file"):
         line.launch_line(spec_path, line.load_site(site))
+
+
+def test_a_new_chain_must_state_its_scratch_refine(tmp_path) -> None:
+    """Q458 (00-v36, 6 Dec 2026): the default 5 reproduces the chains made before the option; a
+    new chain that left the option out would silently take it, so its job stops."""
+    spec_path = make_chain(tmp_path)
+    chain = tmp_path / "chains" / f"{CHAIN}.toml"
+    chain.write_text(chain.read_text().replace("scratch_refine = 1\n", ""))
+    with pytest.raises(job.JobError, match="a new chain must state scratch_refine"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    old = "scratch_starts = 3\n"
+    stated = chain.read_text().replace(old, old + "scratch_refine = 5\n")
+    chain.write_text(stated)
+    chainjob.check(chainjob.load_chain_spec(spec_path))  # stated, even as the old value, passes

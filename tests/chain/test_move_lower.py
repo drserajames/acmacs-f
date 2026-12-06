@@ -184,7 +184,12 @@ def test_the_rule_is_a_search_setting_in_continuity():
         {"seed": 3, "options": {"move_lower": True, "move_lower_rule": AD}}
     )
     assert rest == {"seed": 3}
-    assert search == {"resolve_best": 1, "move_lower": True, "move_lower_rule": AD}
+    assert search == {
+        "resolve_best": 1,
+        "scratch_refine": 5,  # absent: the value every chain had before it was an option
+        "move_lower": True,
+        "move_lower_rule": AD,
+    }
     _, old = _search_apart({"options": {}})
     assert old["move_lower_rule"] == backend.DEFAULT_MOVE_LOWER_RULE
 

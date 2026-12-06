@@ -19,14 +19,23 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from af.store.ref import ExternalInput, Input, StoreError, StoreRef
+from af.store.ref import (
+    DatasetRetired,
+    ExternalInput,
+    Input,
+    NoSuchDataset,
+    StoreRef,
+)
 from af.store.store import Provenance, Store, VersionBuilder
 from af.util.artefacts import sha256_path
+
+log = logging.getLogger(__name__)
 
 KIND = "chains"
 
@@ -38,8 +47,11 @@ class PublishError(RuntimeError):
 def _current_version_dir(store: Store, dataset: str) -> Path | None:
     try:
         return store.version_dir(store.current(KIND, dataset))
-    except StoreError:
+    except NoSuchDataset:
         return None  # the first version of this chain
+    except DatasetRetired as retired:  # a re-run of a retired chain (af.store.retire)
+        log.info("chains/%s is retired; publishing it again ends that: %s", dataset, retired)
+        return None  # nothing is linked from the retired version
 
 
 def _add_step(build: VersionBuilder, source: Path, relative: str, previous: Path | None) -> None:
