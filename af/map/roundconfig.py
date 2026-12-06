@@ -276,6 +276,13 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
 _COLOURING_PATHS = ("nomenclature", "sequence_pin", "chart_names")
 
 
+def _versions(v: Any) -> tuple[tuple[str, str], ...]:
+    """``[colouring] versions``: a table of ``"kind/dataset" = "version"``, kept sorted."""
+    if not isinstance(v, dict) or not all(isinstance(x, str) for x in v.values()):
+        raise ConfigError('colouring.versions: a table of "kind/dataset" = "version" strings')
+    return tuple(sorted(v.items()))
+
+
 def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
     """``[colouring]``. Absent means the bring-up stand-in, which each figure's provenance names;
     present, ``source`` must be said outright."""
@@ -296,6 +303,7 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
             "keep_dead_rows",
             "vaccine_layer_fills",
             "paint_clade",
+            "versions",
             *_COLOURING_PATHS,
         },
         "colouring",
@@ -315,6 +323,7 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
             keep_dead_rows=c.get("keep_dead_rows", False),
             vaccine_layer_fills=c.get("vaccine_layer_fills", False),
             paint_clade=c.get("paint_clade", "evidence"),
+            versions=_versions(c.get("versions", {})),
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc

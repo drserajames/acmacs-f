@@ -209,6 +209,26 @@ def test_store_colouring_keeps_dead_rows_only_when_asked(tmp_path: Path) -> None
         load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + 'keep_dead_rows = "yes"\n'))
 
 
+def test_colouring_versions_pin_sequences_and_clades_only(tmp_path: Path) -> None:
+    """[colouring] versions: a past round pins the sequences and clades its colours were read
+    from (so its nomenclature commit too); kept sorted; serology and non-versions refused."""
+    plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert plain.colouring.versions == ()
+    text = (
+        GOOD + STORE_COLOURING + "[colouring.versions]\n"
+        '"clades/h3" = "0123456789abcdef"\n"clades/h1" = "fedcba9876543210"\n'
+    )
+    pinned, _ = load_maps_config(write(tmp_path, text))
+    assert pinned.colouring.versions == (
+        ("clades/h1", "fedcba9876543210"), ("clades/h3", "0123456789abcdef")
+    )  # fmt: skip
+    for bad in ('"serology/all" = "0123456789abcdef"', '"clades/h1" = "HEAD"'):
+        with pytest.raises(ConfigError, match="versions"):
+            load_maps_config(
+                write(tmp_path, GOOD + STORE_COLOURING + f"[colouring.versions]\n{bad}\n")
+            )
+
+
 def test_paint_clade_defaults_to_evidence_and_takes_placement(tmp_path: Path) -> None:
     """Q455: [colouring] paint_clade is opt-in per round; anything but the two values is refused."""
     plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
