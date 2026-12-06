@@ -628,7 +628,7 @@ def _append_order(
 
     from af.chain.__main__ import dataset_from_path
     from af.chain.append import Published, append_order, table_changes
-    from af.store.ref import StoreError, StoreRef
+    from af.store.ref import DatasetRetired, NoSuchDataset, StoreRef
     from af.store.store import Store
     from af.tables.model import Table
 
@@ -636,8 +636,10 @@ def _append_order(
     store = Store.open(store_root)
     try:
         current = store.current("chains", dataset)
-    except StoreError:
+    except NoSuchDataset:
         current = None  # the first version
+    except DatasetRetired:
+        current = None  # a re-run of a retired chain starts its order afresh (af.store.retire)
     today_dir = store.resolve(ref)
     today_doc = json.loads((today_dir / "index.json").read_text())
     today_sha = {x.table_id: sha256_path(x.path) for x in tables}  # what keys each step

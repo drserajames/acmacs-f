@@ -27,6 +27,7 @@ from __future__ import annotations
 import datetime
 import fcntl
 import json
+import logging
 import os
 import shutil
 import socket
@@ -49,7 +50,9 @@ from af.store.manifest import (
     verify_files,
 )
 from af.store.ref import (
+    DatasetRetired,
     Input,
+    NoSuchDataset,
     StoreError,
     StoreRef,
     check_dataset,
@@ -60,10 +63,16 @@ from af.util.atomic import write_atomic
 from af.util.critical import critical
 from af.util.running import running_af
 
+log = logging.getLogger(__name__)
+
 LAYOUT_VERSION = 1
 STORE_FILE = "STORE.toml"
 CURRENT = "CURRENT"
 HISTORY = "HISTORY.jsonl"
+RETIRED = "retired"
+UNRETIRED = "unretired"
+ENDS_RETIREMENT = frozenset({"published", "restored", "reconfirmed", UNRETIRED})
+"""HISTORY events that make a version current again, and so end a retirement."""
 VERSIONS = "versions"
 CACHE = "cache"
 TMP_PREFIX = ".tmp-"
@@ -152,7 +161,15 @@ class Store:
         """
         path = self.dataset_dir(kind, dataset) / CURRENT
         if not path.is_file():
-            raise StoreError(f"no such dataset (no {CURRENT}): {kind}/{dataset}")
+            raise NoSuchDataset(f"no such dataset (no {CURRENT}): {kind}/{dataset}")
+        retired = self.retirement(kind, dataset)
+        if retired is not None:
+            raise DatasetRetired(
+                f"{kind}/{dataset} is retired ({retired.get('created')}, was"
+                f" {retired.get('version')}): {retired.get('decided')}. Its versions still"
+                " resolve by id; publishing it again ends the retirement.",
+                retired,
+            )
         version = path.read_text().strip()
         busy.record_current(self.root, kind, dataset, version)
         manifest_path = self.dataset_dir(kind, dataset) / VERSIONS / version / MANIFEST
@@ -161,6 +178,48 @@ class Store:
         return StoreRef(
             kind, dataset, version, Manifest.from_bytes(manifest_path.read_bytes()).sha256()
         )
+
+    def retirement(self, kind: str, dataset: str) -> dict[str, Any] | None:
+        """The ``retired`` event in force, or None.
+
+        HISTORY is the only record of a retirement, so a store merge (and af.ops.fetch, which
+        merges) carries it, and its end, with the rest of the history. A dataset is retired
+        from a ``retired`` event until a later event makes a version current again.
+        """
+        state: dict[str, Any] | None = None
+        for line in self.history(kind, dataset):
+            event = line.get("event")
+            if event == RETIRED:
+                state = line
+            elif event in ENDS_RETIREMENT:
+                state = None
+        return state
+
+    def retire(self, kind: str, dataset: str, decided: str) -> dict[str, Any]:
+        """Retire a dataset: :meth:`current` refuses it until it is published again (Sarah,
+        Q464: "Retire (can be re-run later)"). Nothing is deleted or moved: every version, the
+        CURRENT file and the history stay, and versions still resolve by id. One ``retired``
+        line is added to HISTORY.jsonl; it is returned."""
+        if not decided.strip():
+            raise StoreError("a retirement needs --decided: who decided it, when and why")
+        dataset_dir = self.dataset_dir(kind, dataset)
+        if not (dataset_dir / CURRENT).is_file():
+            raise NoSuchDataset(f"no such dataset (no {CURRENT}): {kind}/{dataset}")
+        busy.check_write(self.root, kind, dataset)
+        with _locked(dataset_dir):
+            if self.retirement(kind, dataset) is not None:
+                raise StoreError(f"{kind}/{dataset} is already retired")
+            record: dict[str, Any] = {
+                "event": RETIRED,
+                "version": self._current_id(kind, dataset),
+                "created": _utc(datetime.datetime.now(datetime.UTC)),
+                "decided": decided,
+                "af_version": af.__version__,
+                "af": running_af(),
+            }
+            with critical():
+                _append_history(dataset_dir, record)
+        return record
 
     def _current_id(self, kind: str, dataset: str) -> str | None:
         """CURRENT's version id, unrecorded (for the read guard's own check)."""
@@ -210,11 +269,28 @@ class Store:
         )
 
     def list_datasets(self, kind: str) -> list[StoreRef]:
-        """Every dataset of ``kind`` with its CURRENT ref, sorted by dataset key."""
+        """Every dataset of ``kind`` with its CURRENT ref, sorted by dataset key.
+
+        Retired datasets have no current version: they are left out, and each is logged by
+        name with the count, so a sweep never drops one silently (:meth:`retired_datasets`).
+        """
         base = self.root / check_kind(kind)
         if not base.is_dir():
             return []
-        return [self.current(kind, dataset) for dataset in _dataset_keys(base)]
+        keys = _dataset_keys(base)
+        retired = self.retired_datasets(kind)
+        for key in retired:
+            log.warning("skipping retired dataset %s/%s", kind, key)
+        if retired:
+            log.warning("%d retired %s dataset(s) skipped", len(retired), kind)
+        return [self.current(kind, key) for key in keys if key not in retired]
+
+    def retired_datasets(self, kind: str) -> list[str]:
+        """The retired datasets of ``kind``, by key, sorted."""
+        base = self.root / check_kind(kind)
+        if not base.is_dir():
+            return []
+        return [key for key in _dataset_keys(base) if self.retirement(kind, key) is not None]
 
     def resolve(self, ref: StoreRef, *, verify: bool = False) -> Path:
         """The directory of ``ref``'s version, after checking its manifest hash.
@@ -427,6 +503,17 @@ class VersionBuilder:
         else:
             self.path.rename(target)
             event = "published"
+        ended = self.store.retirement(self.kind, self.dataset)
+        if ended is not None:  # publishing again ends a retirement: HISTORY says which
+            _append_history(
+                dataset_dir,
+                {
+                    "event": UNRETIRED,
+                    "version": ref.version,
+                    "created": _utc(datetime.datetime.now(datetime.UTC)),
+                    "retirement": ended,
+                },
+            )
         _append_history(
             dataset_dir,
             {
