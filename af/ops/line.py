@@ -109,11 +109,19 @@ def _table_directory(chain: Path, base: Path) -> list[Path]:
     """Every file of the chain's ``[tables] directory`` when it lies under the spec's directory
     (sent and re-hashed on the site); none when it is elsewhere (on the site already: the job's
     tables_dir_digest check reads it there)."""
+    import tomllib
+
     from af.chain.config import ChainSettings
 
     directory = load_config(chain, ChainSettings).tables.directory
     if directory is None or not directory.resolve().is_relative_to(base):
         return []
+    written = tomllib.loads(chain.read_text())["tables"]["directory"]
+    if Path(written).is_absolute():  # a path on this machine: the site's copy is elsewhere
+        raise ValueError(
+            f"{chain}: [tables] directory {written} is sent with the spec, so write it relative "
+            "to the chain file; an absolute path names this machine's copy, not the site's"
+        )
     return sorted(p.resolve() for p in directory.rglob("*") if p.is_file())
 
 
