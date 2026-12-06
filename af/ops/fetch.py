@@ -13,7 +13,9 @@ Two steps, because only a person connects to a site:
    (a work area's build.json, say) into it. Nothing here connects.
 2. ``place`` runs locally, on the staging directory, and writes only after every check:
 
-   - every copied file's sha256 is the site's, and the site listed no file that is missing;
+   - every copied file's sha256 is the site's, and the site listed no file that is missing
+     (the only check on PROVENANCE.json, which the manifest does not cover; the input
+     check below reads it);
    - the manifest hashes to the version id, and every file matches the manifest (deep);
    - the site's HISTORY has exactly one ``published`` line for the version;
    - with ``--job``: the job's output says ``PUBLISHED <kind>/<dataset>@<version>`` and
