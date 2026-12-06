@@ -27,8 +27,9 @@ from af.util.atomic import atomic_path
 _ARRAYS = ("titre_value", "titre_type", "column_bases", "disconnected")
 _OPTIONAL = ("weights", "avidity_adjust", "unmovable")
 # how a map from scratch is relaxed (MapOptions.scratch_precision), carried to every chunk
-_SETTINGS = ("scratch_precision",)
-_SETTING_ORIGINAL = {"scratch_precision": "fine"}  # what a problem without the key means
+_SETTINGS = ("scratch_precision", "scratch_refine")
+# what a problem without the key means (as text: the problem file stores settings as text)
+_SETTING_ORIGINAL = {"scratch_precision": "fine", "scratch_refine": "5"}
 
 
 def write_problem(
@@ -109,7 +110,7 @@ def _problem_data(
         {
             k: np.str_(arrays[k])
             for k in _SETTINGS
-            if arrays.get(k) is not None and arrays[k] != _SETTING_ORIGINAL[k]
+            if arrays.get(k) is not None and str(arrays[k]) != _SETTING_ORIGINAL[k]
         }
     )
     data["seed"] = np.uint64(seed & (2**64 - 1))
