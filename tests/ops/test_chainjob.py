@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -271,3 +272,36 @@ def test_the_line_sends_table_files_under_the_spec(tmp_path) -> None:
     sent = line.launch_line(spec_path, line.load_site(site)).splitlines()[1]
     names = sorted(p.name for p in (tmp_path / "tables").glob("*.ace"))
     assert all(f"tables/{name} (" in sent for name in names), sent
+
+
+def test_a_chain_spec_may_carry_its_own_time_limit(tmp_path) -> None:
+    """00-v35, 6 Dec: chains run 2 h to 17 h; the spec's limit wins over the site's."""
+    from .sites import make_site
+
+    spec_path = make_chain(tmp_path)
+    site, _ = make_site(tmp_path / "s")
+    site.write_text(
+        site.read_text() + "[jobs.chains]\ncpus = 16\nmemory_gb = 8\ntime_minutes = 120\n"
+    )
+    loaded = line.load_site(site)
+    assert "-c 16 --mem=8G -t 120 " in line.launch_line(spec_path, loaded)
+    spec_path.write_text("time_minutes = 1080\n" + spec_path.read_text())
+    text = line.launch_line(spec_path, loaded)
+    assert "-c 16 --mem=8G -t 1080 " in text and "limit 1080 min" in text
+    spec_path.write_text(spec_path.read_text().replace("time_minutes = 1080", "time_minutes = 0"))
+    with pytest.raises(Exception, match="time_minutes must be at least 1"):
+        chainjob.load_chain_spec(spec_path)
+
+
+def test_peak_memory_is_recorded_and_printed(tmp_path, capsys) -> None:
+    """07-v12, 6 Dec: o's sacct MaxRSS is blank, so each job records its own."""
+    spec_path = make_chain(tmp_path)
+    assert job.main([str(spec_path)]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"^PEAK MEMORY self=\d+ children=\d+ (KiB|bytes)$", out, re.M), out
+    store = Store.open(tmp_path / "store")
+    ref = store.current("chains", CHAIN)
+    launch = json.loads((store.version_dir(ref) / "PROVENANCE.json").read_text())["launch"]
+    assert launch["peak_memory"]["self"] > 0 and launch["peak_memory"]["unit"] in ("KiB", "bytes")
+    assert job.main([str(spec_path), "--check"]) == 1  # a refusal prints it too
+    assert "PEAK MEMORY" in capsys.readouterr().out

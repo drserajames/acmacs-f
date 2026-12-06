@@ -41,7 +41,7 @@ from pathlib import Path
 
 from af.chain import gates
 from af.chain.__main__ import RunSettings
-from af.ops.job import NEW, JobError, Pin
+from af.ops.job import NEW, JobError, Pin, peak_memory
 from af.store import Store, StoreError, busy
 from af.store.work import Work
 from af.util.artefacts import sha256_path
@@ -84,8 +84,13 @@ class ChainJobSpec:
     """For a chain of table files (``[tables] directory``, e.g. AD/ae inputs): the sha256 over
     the selected files' names and hashes (:func:`tables_dir_digest`). The selection digest
     covers only the ids; this covers the bytes, in one line instead of a pin per file."""
+    time_minutes: int | None = None
+    """This chain's SLURM time limit, over the site's [jobs.chains] one: chains run from two
+    hours to seventeen (07-v12, 6 Dec 2026), so no one limit fits them all."""
 
     def __post_init__(self) -> None:
+        if self.time_minutes is not None and self.time_minutes < 1:
+            raise ValueError("time_minutes must be at least 1")
         if self.kind != KIND:
             raise ValueError(f"kind must be {KIND!r}, not {self.kind!r}")
         if (self.previous is None) == (self.target is None):
@@ -237,6 +242,7 @@ def run(spec: ChainJobSpec, spec_path: Path) -> str:
     if not report.passed:
         raise JobError("not published:\n  " + "\n  ".join(report.failed))
     launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
+    launch["peak_memory"] = peak_memory()  # through the chain and its gate
     ref = publish_chain(settings.paths.store, spec.dataset, root, launch=launch)
     after = gates.published(
         Store.open(settings.paths.store), ref, sources=spec.sources, previous=spec.previous
