@@ -1,22 +1,30 @@
 """Print the one command that sends a job spec to a site and runs it there. Never run it.
 
-    python -m af.ops.line SPEC --site SITE [--check] [--node NAME]
+    python -m af.ops.line SPEC --site SITE [--check] [--node NAME] [--status]
 
 The command is for a person to read and run: it is printed, with a comment saying what it
 does, and nothing here opens a connection. It is made from the files, not by editing a
 previous wave's text, so every line has the same guards:
 
-- the spec and its run config are refused unless their sha256 is what was printed (an edit
-  after review stops the line before anything is copied);
+- the spec, its run config and every pinned file under the spec's directory (the export a
+  job reads, pinned by a relative path) are sent; each is refused unless its sha256 is what
+  was printed (an edit after review stops the line before anything is copied);
 - the remote directory for this spec must not exist (a line runs once);
 - no job of ours with the same name may be queued or running (read from every user's
   queue, filtered on ours: on some login nodes ``squeue -u`` prints nothing);
+- the site's filesystem has the site's free-space floor; nodes already running a job of
+  ours are excluded (and a node pinned with ``--node`` that runs one is refused);
 - the copies are re-hashed on the site before the job is submitted;
-- the job runs ``python -m af.ops.job`` with the site's release, and the line ends by
-  printing the job's output and exiting with the job's own status.
+- the job runs ``python -m af.ops.job`` with the site's release, and ends its output with
+  ``JOB EXIT=<its status>``.
+
+The job is submitted **detached** (no ``sbatch --wait``): its life never depends on the
+connection, which a sleeping laptop drops. The line then waits for it over that connection
+and prints its output; if the connection drops, the job runs on, and ``--status`` prints a
+read-only command that says whether it is still queued or running and shows its result.
 
 The site file (:class:`Site`) holds the host, its directories, release, partition, node
-excludes and job shapes. It is kept outside the public repository.
+excludes, free-space floor and job shapes. It is kept outside the public repository.
 """
 
 from __future__ import annotations
@@ -27,9 +35,12 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from af.ops.job import load_spec
+from af.ops.job import TreeJobSpec, load_spec
 from af.util.artefacts import sha256_path
 from af.util.config import load_config
+
+JOB_FILE = "JOB"
+"""The submitted job's id, in the remote directory: what ``--status`` reads."""
 
 
 @dataclass(frozen=True)
@@ -51,6 +62,10 @@ class Site:
     jobs: dict[str, JobShape]
     refuse_nodes: list[str] = field(default_factory=list)
     """Nodes a job may never be pinned to (kept free for logins)."""
+    min_free_gb: int = 0
+    """Free space ``root``'s filesystem must have before a job is submitted."""
+    poll_seconds: int = 60
+    """How often the line asks whether the job has left the queue."""
 
 
 def load_site(path: Path) -> Site:
@@ -62,34 +77,75 @@ def load_site(path: Path) -> Site:
     return site
 
 
+def _files(spec_path: Path, spec: TreeJobSpec) -> dict[str, str]:
+    """What is sent, by path relative to the spec's directory, with its sha256."""
+    base = spec_path.parent
+    run_config = spec.run_config.resolve()
+    if run_config.parent != base:
+        raise ValueError(f"the run config must sit beside the spec: {run_config}")
+    files = {spec_path.name: sha256_path(spec_path), run_config.name: sha256_path(run_config)}
+    for pin in spec.pins:
+        path = pin.path.resolve()
+        if not path.is_relative_to(base):
+            continue  # on the site already; the job checks its hash there
+        if not path.is_file():
+            raise ValueError(f"pinned file {path} is missing")
+        actual = sha256_path(path)
+        if actual != pin.sha256:
+            raise ValueError(f"{path}: sha256 {actual}, pinned {pin.sha256}")
+        files[str(path.relative_to(base))] = actual
+    return files
+
+
+def _shape_fits(spec: TreeJobSpec, cpus: int) -> None:
+    """The local runner gives each stage the threads its config asks for and ignores memory and
+    time: the allocation itself must hold the largest thread count."""
+    from af.tree.config import JOB_STAGES
+    from af.tree.stages import load_run_config
+
+    settings = load_run_config(spec.run_config).trees
+    threads = max(settings.resources_for(spec.subtype, stage).threads for stage in JOB_STAGES)
+    if threads > cpus:
+        raise ValueError(f"a stage asks for {threads} threads; the job shape has {cpus} CPUs")
+
+
+def _remote(site: Site, spec_path: Path, check_only: bool) -> tuple[str, str]:
+    suffix = "-check" if check_only else ""
+    return f"{site.root}/ops/{spec_path.stem}{suffix}", f"af-ops-{spec_path.stem}{suffix}"
+
+
 def launch_line(
     spec_path: Path, site: Site, *, check_only: bool = False, node: str | None = None
 ) -> str:
     """The comment block and the command, as text to print."""
     spec_path = Path(spec_path).resolve()
     spec = load_spec(spec_path)
-    run_config = spec.run_config.resolve()
-    if run_config.parent != spec_path.parent:
-        raise ValueError(f"the run config must sit beside the spec: {run_config}")
     if node is not None and node in site.refuse_nodes:
         raise ValueError(f"node {node} is kept free on {site.host}")
     shape = site.jobs["trees"]
-    name = f"af-ops-{spec_path.stem}" + ("-check" if check_only else "")
-    remote = f"{site.root}/ops/{spec_path.stem}" + ("-check" if check_only else "")
-    files = {spec_path.name: sha256_path(spec_path), run_config.name: sha256_path(run_config)}
+    _shape_fits(spec, shape.cpus)
+    files = _files(spec_path, spec)
+    remote, name = _remote(site, spec_path, check_only)
     python = f"{site.root}/releases/{site.release}/bin/python"
     job = f"{python} -m af.ops.job {shlex.quote(spec_path.name)}" + (
         " --check" if check_only else ""
     )
+    wrap = f'{job}; echo "JOB EXIT=$?"'
     sbatch = [
-        "sbatch", "--wait", "--parsable", "-p", site.partition,
+        "sbatch", "--parsable", "-p", site.partition,
         "-c", str(shape.cpus), f"--mem={shape.memory_gb}G", "-t", str(shape.time_minutes),
-        f"--exclude={','.join(site.exclude)}", "-J", name, "-o", "job-%j.out",
+        "-J", name, "-o", "job-%j.out",
     ]  # fmt: skip
     if node is not None:
         sbatch.append(f"--nodelist={node}")
-    sbatch += ["--wrap", job]
     hashes = "".join(f"{sha}  {file}\\n" for file, sha in files.items())
+    exclude = ",".join(site.exclude)
+    pinned = (
+        f'case ",$ours," in *,{node},*) echo "STOP: {node} already runs a job of ours"; '
+        "exit 6;; esac; "
+        if node is not None
+        else ""
+    )
     on_site = (
         f"cd {shlex.quote(remote)} || exit 2; "
         f"printf {shlex.quote(hashes)} | sha256sum -c --quiet "
@@ -97,22 +153,41 @@ def launch_line(
         "q=$(squeue -h -o '%u %j' | awk -v u=\"$USER\" '$1 == u {print $2}' "
         f"| grep -x {shlex.quote(name)}); "
         f'if [ -n "$q" ]; then echo "STOP: {name} is already queued or running"; exit 4; fi; '
-        f'j=$({shlex.join(sbatch)}); rc=$?; echo "SBATCH EXIT=$rc job=$j"; '
-        'test -n "$j" && cat "job-$j.out"; exit $rc'
+        f"free=$(df -Pk {shlex.quote(site.root)} | awk 'NR == 2 {{print int($4 / 1048576)}}'); "
+        f'if [ "${{free:-0}}" -lt {site.min_free_gb} ]; then '
+        f'echo "STOP: $free GB free under {site.root}, below {site.min_free_gb}"; exit 5; fi; '
+        "ours=$(squeue -h -o '%u %N' | awk -v u=\"$USER\" '$1 == u && $2 != \"\" {print $2}' "
+        "| sort -u | paste -sd, -); "
+        f"{pinned}"
+        f"j=$({shlex.join(sbatch)} --exclude={exclude}${{ours:+,$ours}} "
+        f"{shlex.join(['--wrap', wrap])}); rc=$?; "
+        f'echo "SBATCH EXIT=$rc job=$j"; test "$rc" = 0 && test -n "$j" || exit 7; '
+        f'echo "$j" > {JOB_FILE}; '
+        'echo "SUBMITTED job $j (detached: if this connection drops, it runs on)"; '
+        f'while squeue -h -j "$j" -o %i 2>/dev/null | grep -q .; do sleep {site.poll_seconds}; '
+        'done; cat "job-$j.out"'
     )
+    directories = sorted({str(Path(f).parent) for f in files} - {"."})
+    made = " ".join(shlex.quote(f"{remote}/{d}") for d in [".", *directories])
     fresh = (
         f"if test -e {shlex.quote(remote)}; then echo 'STOP: {remote} exists; nothing copied'; "
-        f"exit 3; fi; mkdir -p {shlex.quote(remote)}"
+        f"exit 3; fi; mkdir -p {made}"
     )
     local = " && ".join(
         f"shasum -a 256 {shlex.quote(file)} | grep -q '^{sha}'" for file, sha in files.items()
+    )
+    copies = " && ".join(
+        f"scp -o ServerAliveInterval=30 "
+        f"{' '.join(shlex.quote(f) for f in files if str(Path(f).parent) == d)} "
+        f"{site.host}:{shlex.quote(f'{remote}/{d}')}/"
+        for d in [".", *directories]
     )
     log = f"{spec_path.stem}{'-check' if check_only else ''}.log"
     ssh = "ssh -o ServerAliveInterval=30"
     quoted_log = shlex.quote(log)
     # Every refusal says STOP; nothing after a refusal runs, and the summary is read only from
     # the log this run wrote (a refused re-run must not print the last run's result). The
-    # status is the job's own (SBATCH EXIT=0), read from the log: no bash-only $PIPESTATUS,
+    # status is the job's own (JOB EXIT=0), read from the log: no bash-only $PIPESTATUS,
     # since the line runs in the user's shell.
     command = (
         f"cd {shlex.quote(str(spec_path.parent))} "
@@ -121,23 +196,47 @@ def launch_line(
         f"&& {{ test ! -e {quoted_log} || {{ echo 'STOP: {log} exists: this line already ran'; "
         "false; }; } "
         f"&& {ssh} {site.host} {shlex.quote(fresh)} </dev/null "
-        f"&& scp -o ServerAliveInterval=30 {' '.join(shlex.quote(f) for f in files)} "
-        f"{site.host}:{shlex.quote(remote)}/ "
+        f"&& {copies} "
         f"&& {{ {ssh} {site.host} {shlex.quote(on_site)} </dev/null 2>&1 | tee {quoted_log}; "
-        f"grep -E '^(PUBLISHED|CHECK ONLY|CHECKS PASS|STOP|SBATCH EXIT)' {quoted_log}; "
-        f"grep -q '^SBATCH EXIT=0 ' {quoted_log}; }}"
+        f"grep -E '^(NOTE|PUBLISHED|CHECK ONLY|CHECKS PASS|STOP|SBATCH EXIT|JOB EXIT)' "
+        f"{quoted_log}; grep -q '^JOB EXIT=0$' {quoted_log}; }}"
     )
     what = "checks only, nothing built" if check_only else "build, gate and publish"
+    sent = ", ".join(f"{f} ({s[:16]})" for f, s in files.items())
     comment = [
         f"# af.ops line for {spec_path.name} on {site.host}: {what}.",
-        f"# Sends {', '.join(f'{f} ({s[:16]})' for f, s in files.items())} to {remote}/,",
-        f"# then ONE SLURM job {name}: {shape.cpus} CPU, {shape.memory_gb}G, "
+        f"# Sends {sent} to {remote}/,",
+        f"# then ONE SLURM job {name}, detached: {shape.cpus} CPU, {shape.memory_gb}G, "
         f"limit {shape.time_minutes} min, partition {site.partition}, "
-        f"excluding {','.join(site.exclude)}{', on ' + node if node else ''}.",
+        f"excluding {exclude} and nodes running a job of ours{', on ' + node if node else ''}.",
         f"# Runs release {site.release}: python -m af.ops.job. Refuses if {remote} exists, "
-        f"a job {name} is queued, or a file changed since this was printed.",
+        f"a job {name} is queued, under {site.min_free_gb} GB free, or a file changed since "
+        "this was printed.",
+        "# If the connection drops, the job runs on: read it with af.ops.line ... --status.",
     ]
     return "\n".join([*comment, command]) + "\n"
+
+
+def status_line(spec_path: Path, site: Site, *, check_only: bool = False) -> str:
+    """A read-only command: the job's state in the queue, and its result once it has one."""
+    spec_path = Path(spec_path).resolve()
+    remote, name = _remote(site, spec_path, check_only)
+    on_site = (
+        f"cd {shlex.quote(remote)} || {{ echo 'STOP: no {remote}: the line never ran'; exit 2; }}; "
+        f"j=$(cat {JOB_FILE} 2>/dev/null); "
+        'test -n "$j" || { echo "STOP: no job was submitted"; exit 3; }; '
+        's=$(squeue -h -j "$j" -o %T 2>/dev/null); '
+        f'echo "job $j ({name}): ${{s:-not in the queue}}"; '
+        'tail -n 20 "job-$j.out" 2>/dev/null; '
+        "grep -E '^(PUBLISHED|CHECK ONLY|STOP|JOB EXIT)' \"job-$j.out\" 2>/dev/null; "
+        'test -z "$s" && grep -q "^JOB EXIT=0$" "job-$j.out"'
+    )
+    comment = (
+        f"# af.ops status of {spec_path.name} on {site.host}: read-only. Exits 0 only when the "
+        "job has left the queue with JOB EXIT=0."
+    )
+    command = f"ssh -o ServerAliveInterval=30 {site.host} {shlex.quote(on_site)} </dev/null"
+    return f"{comment}\n{command}\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -146,9 +245,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--site", type=Path, required=True)
     parser.add_argument("--check", action="store_true", help="a job that runs the checks only")
     parser.add_argument("--node", help="pin the job to this node")
+    parser.add_argument("--status", action="store_true", help="the read-only status command")
     args = parser.parse_args(argv)
     try:
-        text = launch_line(args.spec, load_site(args.site), check_only=args.check, node=args.node)
+        site = load_site(args.site)
+        if args.status:
+            text = status_line(args.spec, site, check_only=args.check)
+        else:
+            text = launch_line(args.spec, site, check_only=args.check, node=args.node)
     except ValueError as error:
         print(f"REFUSE: {error}", file=sys.stderr)
         return 1

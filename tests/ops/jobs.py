@@ -28,6 +28,7 @@ def write_spec(weekly: dict, *, pins: dict[str, str] | None = None, trunk: str =
         f'run_config = "{weekly["config"].name}"',
         'subtype = "h3"',
         f'previous = "{weekly["previous"]}"',
+        "cmaple_in_release = false",
         "trunk_previous = []",
         "trunk_new = []",
     ]

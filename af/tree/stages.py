@@ -63,8 +63,9 @@ from af.pipeline.config import RunnerSettings, make_runner
 from af.run import Job, LocalRunner, Runner
 from af.run.job import run_main
 from af.store import Store, StoreRef
+from af.store.manifest import MANIFEST, Manifest
 from af.store.ref import ExternalInput
-from af.store.store import Provenance
+from af.store.store import VERSIONS, Provenance
 from af.store.work import PathsConfig, Work
 from af.tree.asr import get_backend
 from af.tree.asr.base import AncestralStates
@@ -852,6 +853,27 @@ def previous_used_for(meta: Mapping[str, Any]) -> list[str]:
     return used
 
 
+def store_version_of(store: Store, tree: Path | None) -> StoreRef | None:
+    """The store version a previous tree is the ``tree.nwk`` of, or None if it is not one.
+
+    A build seeded from a published tree records that version as a store input, so its parent
+    is in PROVENANCE even when it is another dataset's (HISTORY's parent is the built dataset's
+    own previous version, None for a first version)."""
+    if tree is None:
+        return None
+    try:
+        parts = tree.resolve().relative_to((store.root / KIND).resolve()).parts
+    except ValueError:
+        return None
+    if len(parts) < 4 or parts[-3] != VERSIONS or parts[-1] != "tree.nwk":
+        return None
+    manifest = tree.resolve().parent / MANIFEST
+    if not manifest.is_file():
+        return None
+    sha = Manifest.from_bytes(manifest.read_bytes()).sha256()
+    return StoreRef(KIND, "/".join(parts[:-3]), parts[-2], sha)
+
+
 def previous_input(
     meta: Mapping[str, Any], previous: Path | None
 ) -> tuple[ExternalInput | None, list[str]]:
@@ -1006,6 +1028,9 @@ def _publish_step(
         if previous is not None:
             provenance_inputs.append(previous)
             parameters["previous_used_for"] = used
+            seed = store_version_of(store, inputs.previous)
+            if seed is not None:  # the chain, readable from the store alone (05, 6 Dec 2026)
+                provenance_inputs.append(seed)
         with store.build(KIND, f"{subtype}/{inputs.purpose}") as builder:
             builder.copy(layout.i6, ".")  # from the work area: copy, never link (store.link)
             meta = i6.read_metadata(layout.i6)

@@ -10,10 +10,17 @@ export, clade pin, limits) is read from the run config, so the two cannot disagr
 Order, each step stopping the job on failure:
 
 1. **checks** (all of them run, then all failures are reported together):
-   the run config parses and names the subtype; the work area is new; the store's CURRENT
-   is ``previous`` and that version passes a deep Store.verify; the config's ``previous`` is
-   that version's tree.nwk; every pinned file has its sha256; the nomenclature clone is at
-   the clade pin with no local changes; the trunk pairs pass on the previous tree.
+   the run config parses and names the subtype; the work area is new; the store holds the
+   spec's marker file, if it names one, and no batch holds BUSY; CMAPLE is the running
+   release's own (``cmaple_in_release``); the tree it starts from passes a deep Store.verify
+   and is the config's ``previous``; every pinned file has its sha256; the nomenclature clone
+   is at the clade pin with no local changes; the trunk pairs pass on the previous tree.
+
+   The tree it starts from is either ``previous``, the built dataset's own CURRENT (the
+   weekly case), or a ``seed``: a named version of ANOTHER dataset, which need not be that
+   dataset's CURRENT (a shipped-leaf-set tree seeded from its round's fidelity tree). With a
+   seed, ``target`` says what the built dataset must hold: ``"new"`` (nothing at all, not
+   even a directory left by a failed publish) or the version id of its CURRENT.
 2. ``af.tree.stages --until populate``;
 3. the populate gate and the trunk pairs on the new tree (:mod:`af.tree.gates`);
 4. ``af.tree.stages --until publish``, which records this spec in PROVENANCE.
@@ -25,13 +32,15 @@ from __future__ import annotations
 
 import argparse
 import logging
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.store import Store
+from af.store import Store, StoreError, busy
+from af.store.ref import StoreRef
 from af.store.work import Work
 from af.tree import gates
 from af.util.artefacts import sha256_path
@@ -42,6 +51,8 @@ log = logging.getLogger(__name__)
 
 LAUNCHER = "af.ops.job"
 PREVIOUS_TREE = "tree.nwk"
+NEW = "new"
+"""``target`` for a dataset that does not exist yet."""
 DONE = ("ran", "skipped")  # a failed step raises in the pipeline; these are the only outcomes
 
 
@@ -66,17 +77,43 @@ class Pin:
 
 
 @dataclass(frozen=True)
+class Seed:
+    """A version of another dataset to start from, named in full: the id is only a prefix."""
+
+    dataset: str
+    version: str
+    manifest_sha256: str
+
+
+@dataclass(frozen=True)
 class TreeJobSpec:
     run_config: Path
     subtype: str
-    previous: str
-    """The version that must be CURRENT when the build starts: the tree it supersedes."""
     pins: list[Pin]
     trunk_previous: list[TrunkPair]
-    """Checked on ``previous`` before anything runs (at the pin it was labelled at)."""
+    """Checked on the tree the build starts from, before anything runs (at its own pin)."""
     trunk_new: list[TrunkPair]
     """Checked on the populated tree before publish (at this run's pin)."""
     notes: list[str] = field(default_factory=list)
+    previous: str | None = None
+    """The built dataset's version that must be CURRENT when the build starts (weekly)."""
+    seed: Seed | None = None
+    """Or: another dataset's version to start from (see the module docstring)."""
+    target: str | None = None
+    """With ``seed``: ``"new"``, or the built dataset's CURRENT version id."""
+    store_marker: str | None = None
+    """A file the store must hold (``FIDELITY-STORE``): a fidelity job cannot write elsewhere."""
+    cmaple_in_release: bool = True
+    """CMAPLE must be ``bin/cmaple`` of the release running the job, so a tree is never built
+    by a CMAPLE the release did not pin. Off only for tests with a stand-in."""
+
+    def __post_init__(self) -> None:
+        if (self.previous is None) == (self.seed is None):
+            raise ValueError("name exactly one of previous (weekly) and seed")
+        if (self.seed is None) != (self.target is None):
+            raise ValueError("target goes with seed: 'new' or the built dataset's CURRENT")
+        if self.seed is not None and "/" not in self.seed.dataset:
+            raise ValueError(f"seed dataset {self.seed.dataset!r}: '<subtype>/<purpose>'")
 
 
 def load_spec(path: Path) -> TreeJobSpec:
@@ -97,23 +134,34 @@ def check(spec: TreeJobSpec) -> None:
     """Step 1. Raises :class:`JobError` listing every failure."""
     from af.tree.stages import _inputs, clade_source, load_run_config
 
+    for note in spec.notes:
+        log.info("NOTE: %s", note)
     failed: list[str] = []
     config = load_run_config(spec.run_config)
     inputs = _inputs(config, spec.subtype)
     if config.paths.work.exists():
         failed.append(f"the work area {config.paths.work} exists: a run starts afresh")
     store = Store.open(config.paths.store)
+    if spec.store_marker is not None and not (store.root / spec.store_marker).is_file():
+        failed.append(f"{store.root} has no {spec.store_marker}: not the store this job is for")
+    held = [marker.name for marker in busy.live_markers(store.root)]
+    if held:
+        failed.append(f"{store.root} is held by batch(es) {', '.join(held)} (BUSY)")
+    if spec.cmaple_in_release:
+        _cmaple_in_release(config.trees.cmaple_for(spec.subtype).executable, failed)
     dataset = f"{spec.subtype}/{inputs.purpose}"
-    current = store.current("trees", dataset)
-    if current.version != spec.previous:
-        failed.append(f"trees/{dataset} CURRENT is {current.version}, not {spec.previous}")
-    else:
-        store.verify(current)
-        log.info("trees/%s@%s is CURRENT and verifies", dataset, current.version)
-        expected = store.version_dir(current) / PREVIOUS_TREE
+    start = _start(store, dataset, spec, failed)
+    if start is not None:
+        try:
+            store.verify(start)
+        except StoreError as error:
+            failed.append(str(error))
+            return _report(failed, spec)
+        log.info("start from trees/%s@%s: it verifies", start.dataset, start.version)
+        expected = store.version_dir(start) / PREVIOUS_TREE
         if inputs.previous is None or inputs.previous.resolve() != expected.resolve():
             failed.append(f"the config's previous is {inputs.previous}, not {expected}")
-        _trunk(store.version_dir(current), spec.trunk_previous, failed)
+        _trunk(store.version_dir(start), spec.trunk_previous, failed)
     for pin in spec.pins:
         actual = sha256_path(pin.path) if pin.path.is_file() else "missing"
         if actual != pin.sha256:
@@ -125,9 +173,54 @@ def check(spec: TreeJobSpec) -> None:
             failed.append(f"{clades.clone} is at {head}, not the clade pin {clades.commit}")
         if _git(clades.clone, "status", "--porcelain"):
             failed.append(f"{clades.clone} has local changes")
+    _report(failed, spec)
+
+
+def _report(failed: list[str], spec: TreeJobSpec) -> None:
     if failed:
         raise JobError(f"{len(failed)} check(s) failed:\n  " + "\n  ".join(failed))
     log.info("CHECKS PASS: %s", spec.run_config)
+
+
+def _start(store: Store, dataset: str, spec: TreeJobSpec, failed: list[str]) -> StoreRef | None:
+    """The version the build starts from, after the checks on what the built dataset holds."""
+    here = store.dataset_dir("trees", dataset)
+    current = _current(store, dataset)
+    if spec.seed is None:
+        if current is None or current.version != spec.previous:
+            now = "none" if current is None else current.version
+            failed.append(f"trees/{dataset} CURRENT is {now}, not {spec.previous}")
+            return None
+        return current
+    if spec.target == NEW and here.exists():
+        now = "none" if current is None else current.version
+        failed.append(f"target is new, but {here} exists (CURRENT {now})")
+    elif spec.target != NEW and (current is None or current.version != spec.target):
+        now = "none" if current is None else current.version
+        failed.append(f"trees/{dataset} CURRENT is {now}, not the target {spec.target}")
+    seed = spec.seed
+    try:
+        ref = StoreRef("trees", seed.dataset, seed.version, seed.manifest_sha256)
+        store.resolve(ref)
+    except StoreError as error:
+        failed.append(f"seed trees/{seed.dataset}@{seed.version}: {error}")
+        return None
+    return ref
+
+
+def _current(store: Store, dataset: str) -> StoreRef | None:
+    if not (store.dataset_dir("trees", dataset) / "CURRENT").is_file():
+        return None
+    return store.current("trees", dataset)
+
+
+def _cmaple_in_release(executable: str, failed: list[str]) -> None:
+    from af.tree.stages import tool_path
+
+    own = Path(sys.prefix) / "bin" / "cmaple"
+    found = shutil.which(executable, path=tool_path())
+    if found is None or Path(found).resolve() != own.resolve():
+        failed.append(f"CMAPLE {executable} is {found}, not this release's {own}")
 
 
 def _git(clone: Path, *args: str) -> str:
@@ -171,7 +264,7 @@ def run(spec: TreeJobSpec, spec_path: Path) -> str:
     _stages(spec, "publish", launch=launch)
     store = Store.open(config.paths.store)
     version = store.current("trees", f"{spec.subtype}/{inputs.purpose}").version
-    if version == spec.previous:
+    if version in (spec.previous, spec.target):
         raise JobError(f"publish ran but CURRENT is still {version}")
     log.info("PUBLISHED trees/%s/%s@%s", spec.subtype, inputs.purpose, version)
     return version
