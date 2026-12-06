@@ -206,3 +206,68 @@ def test_the_tables_pin_must_be_the_chains_own(tmp_path) -> None:
     spec_path.write_text(text.split("[tables]")[0])
     with pytest.raises(job.JobError, match=f"the chain reads tables {TABLES}; the spec pins None"):
         chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def make_dir_chain(root: Path) -> Path:
+    """A chain of table files (AD/ae inputs): no tables dataset, a directory under the spec."""
+    from ..chain.synthetic import make_tables
+
+    make_tables(root / "tables", "h9-hi-test-lab", n_tables=3)
+    Store.create(root / "store")
+    chain = root / "chains" / "testlab" / "h9" / "main.toml"
+    chain.parent.mkdir(parents=True)
+    chain.write_text(
+        f'name = "h9-hi-test-lab"\nseed = 1\n[tables]\ndirectory = "{root / "tables"}"\n'
+        'group = "h9-hi-test-lab"\n[options]\nminimum_column_basis = "none"\nscratch_starts = 3\n'
+        + select_block(root)
+    )
+    (root / "run.toml").write_text(
+        'optimiser = "core"\nnumerics = "original"\nthreads = 1\npublish = false\n'
+        f'[paths]\nstore = "{root / "store"}"\nwork = "{root / "work"}"\n[runner]\nkind = "local"\n'
+    )
+    found = chainjob.values(chain, root / "run.toml")
+    spec = root / "dir-job.toml"
+    spec.write_text(
+        f'kind = "chain"\nchain = "chains/testlab/h9/main.toml"\nrun_config = "run.toml"\n'
+        f'dataset = "testlab/h9/main"\nsources = {found["sources"]}\n'
+        f'selection_digest = "{found["selection_digest"]}"\n'
+        f'tables_dir_digest = "{found["tables_dir_digest"]}"\ntarget = "new"\npins = []\n'
+    )
+    return spec
+
+
+def test_a_chain_of_table_files_pins_their_bytes(tmp_path) -> None:
+    """00-v35, 6 Dec: one digest over the files, not a pin per file."""
+    spec_path = make_dir_chain(tmp_path)
+    found = chainjob.values(
+        tmp_path / "chains" / "testlab" / "h9" / "main.toml", tmp_path / "run.toml"
+    )
+    assert found["sources"] == 3 and "tables" not in found
+    chainjob.check(chainjob.load_chain_spec(spec_path))
+    table = sorted((tmp_path / "tables").glob("*.ace"))[1]
+    table.write_bytes(table.read_bytes() + b" ")  # same table id, different bytes
+    with pytest.raises(job.JobError, match="the table files' digest is"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def test_the_dir_digest_goes_with_a_chain_of_table_files_only(tmp_path) -> None:
+    spec_path = make_dir_chain(tmp_path / "d")
+    text = spec_path.read_text()
+    spec_path.write_text("\n".join(x for x in text.splitlines() if "tables_dir_digest" not in x))
+    with pytest.raises(job.JobError, match="must pin tables_dir_digest"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    store_spec = make_chain(tmp_path / "s")
+    store_spec.write_text('tables_dir_digest = "' + "0" * 64 + '"\n' + store_spec.read_text())
+    with pytest.raises(job.JobError, match="for a chain of table files; this one reads a store"):
+        chainjob.check(chainjob.load_chain_spec(store_spec))
+
+
+def test_the_line_sends_table_files_under_the_spec(tmp_path) -> None:
+    from .sites import make_site
+
+    spec_path = make_dir_chain(tmp_path)
+    site, _ = make_site(tmp_path / "s")
+    site.write_text(site.read_text() + "[jobs.chains]\ncpus = 4\nmemory_gb = 2\ntime_minutes = 9\n")
+    sent = line.launch_line(spec_path, line.load_site(site)).splitlines()[1]
+    names = sorted(p.name for p in (tmp_path / "tables").glob("*.ace"))
+    assert all(f"tables/{name} (" in sent for name in names), sent

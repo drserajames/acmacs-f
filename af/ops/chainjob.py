@@ -34,6 +34,7 @@ Order, each step stopping the job on failure:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,6 +80,10 @@ class ChainJobSpec:
     """The dataset's CURRENT when the job starts; or ``target = "new"``."""
     target: str | None = None
     store_marker: str | None = None
+    tables_dir_digest: str | None = None
+    """For a chain of table files (``[tables] directory``, e.g. AD/ae inputs): the sha256 over
+    the selected files' names and hashes (:func:`tables_dir_digest`). The selection digest
+    covers only the ids; this covers the bytes, in one line instead of a pin per file."""
 
     def __post_init__(self) -> None:
         if self.kind != KIND:
@@ -116,6 +121,7 @@ def check(spec: ChainJobSpec) -> None:
         failed.append(str(error))
     settings = load_config(spec.chain, ChainSettings)
     _chain_inputs(spec, settings.tables.dataset, settings.first_map, failed)
+    _table_files(spec, settings.tables.directory is not None, failed)
     run = _run_settings(spec)
     if run.runner.kind != "local" or run.split is not None:
         failed.append("the run config must run locally, without split: the job is the allocation")
@@ -158,6 +164,33 @@ def _chain_inputs(
         pin.path.resolve() == first_map.resolve() for pin in spec.pins
     ):
         failed.append(f"seed chart not pinned: {first_map} (the chain's first_map)")
+
+
+def tables_dir_digest(paths: list[Path]) -> str:
+    """sha256 over ``<name>  <sha256>`` lines of the files, sorted: a changed, added or dropped
+    table file changes it (00-v35, 6 Dec 2026)."""
+    lines = sorted(f"{Path(p).name}  {sha256_path(Path(p))}" for p in paths)
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def table_files(chain: Path) -> list[Path]:
+    """The files a chain of table files selects (the loader writes nothing for these)."""
+    from af.chain.config import load_chain_config
+
+    return [t.path for t in load_chain_config(chain).tables]
+
+
+def _table_files(spec: ChainJobSpec, from_directory: bool, failed: list[str]) -> None:
+    if not from_directory:
+        if spec.tables_dir_digest is not None:
+            failed.append("tables_dir_digest is for a chain of table files; this one reads a store")
+        return
+    if spec.tables_dir_digest is None:
+        failed.append("a chain of table files must pin tables_dir_digest")
+        return
+    actual = tables_dir_digest(table_files(spec.chain))
+    if actual != spec.tables_dir_digest:
+        failed.append(f"the table files' digest is {actual}, not {spec.tables_dir_digest}")
 
 
 def _current(store: Store, spec: ChainJobSpec, failed: list[str]) -> None:
@@ -217,3 +250,44 @@ def run(spec: ChainJobSpec, spec_path: Path) -> str:
         )
     log.info("PUBLISHED chains/%s@%s", spec.dataset, ref.version)
     return ref.version
+
+
+def values(chain: Path, run_config: Path) -> dict[str, object]:
+    """What a spec for this chain pins, read as the job's checks will read it: to write a spec
+    from, never to copy without reading."""
+    from af.chain.config import ChainSettings, selected_table_ids
+
+    settings = load_config(chain, ChainSettings)
+    run = load_config(run_config, RunSettings)
+    ids = selected_table_ids(chain, run.paths.store)
+    found: dict[str, object] = {
+        "sources": len(ids),
+        "selection_digest": gates.selection_digest(ids),
+    }
+    if settings.tables.directory is not None:
+        found["tables_dir_digest"] = tables_dir_digest(table_files(chain))
+    if settings.tables.dataset is not None:
+        ref = Store.open(run.paths.store).current("tables", settings.tables.dataset)
+        found["tables"] = {"dataset": settings.tables.dataset, "version": ref.version}
+    if settings.first_map is not None:
+        found["seed"] = {"path": str(settings.first_map), "sha256": sha256_path(settings.first_map)}
+    return found
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import json
+    import sys
+
+    parser = argparse.ArgumentParser(description="print what a chain job spec pins")
+    parser.add_argument("chain", type=Path)
+    parser.add_argument("run_config", type=Path)
+    args = parser.parse_args(argv)
+    sys.stdout.write(json.dumps(values(args.chain, args.run_config), indent=1) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main())
