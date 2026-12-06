@@ -73,7 +73,10 @@ def test_an_explicit_fill_repaints_the_vaccine_as_that_row_and_is_recorded() -> 
 
 
 def test_entries_without_a_fill_and_selectors_other_than_one_antigen_change_nothing() -> None:
-    entries = [{"T": {"!i": 0}, "l": {"t": "label only"}}, {"T": {"V": True}, "F": BLUE}]
+    entries: list[dict[str, Any]] = [
+        {"T": {"!i": 0}, "l": {"t": "label only"}},
+        {"T": {"V": True}, "F": BLUE},
+    ]
     painted, record = _run(_chart(entries))
     assert painted == ["X.1 77Q", "X.1", "X"]
     assert record["fills"] == 0 and record["count"] == 0
