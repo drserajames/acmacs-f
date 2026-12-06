@@ -44,7 +44,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from af.report.compare import pdfpair, pixels
+from af.report.compare import pagedraw, pdfpair, pixels
 
 PDFTOTEXT = pdfpair.PDFTOTEXT
 QPDF = "qpdf"
@@ -257,6 +257,7 @@ def compare_pdfs(new_pdf: Path, ref_pdf: Path, drawn: set[str]) -> list[dict[str
     new_lines = [pdfpair.page_lines(new_pdf, n + 1) for n in range(new_n)]
     ref_lines = [pdfpair.page_lines(ref_pdf, n + 1) for n in range(ref_n)]
     heads = ([t[0] if t else "" for t in new_lines], [t[0] if t else "" for t in ref_lines])
+    new_draw, ref_draw = pagedraw.read_drawings(new_pdf), pagedraw.read_drawings(ref_pdf)
     rows: list[dict[str, Any]] = []
     for pair in pdfpair.pair_pages(*heads):
         row: dict[str, Any] = {
@@ -269,6 +270,9 @@ def compare_pdfs(new_pdf: Path, ref_pdf: Path, drawn: set[str]) -> list[dict[str
             continue
         diff = pixels.pixel_diff(new_pdf, pair.new, ref_pdf, pair.ref)
         row["pixels"] = {"blobs": diff.blobs, "box_px": diff.box, "dpi": pixels.DPI}
+        draw, row["drawing"] = pagedraw.compare_drawings(
+            new_draw[pair.new - 1], ref_draw[pair.ref - 1]
+        )
         new_text, ref_text = read_page(new_pdf, pair.new), read_page(ref_pdf, pair.ref)
         why = [w for w in (unreadable_why(new_pdf, pair.new, new_text),
                            unreadable_why(ref_pdf, pair.ref, ref_text)) if w]  # fmt: skip
@@ -276,13 +280,13 @@ def compare_pdfs(new_pdf: Path, ref_pdf: Path, drawn: set[str]) -> list[dict[str
             stop = {**_check(READABLE, 0.0, None), "ok": False, "limit": 1, "stop": "; ".join(why)}
             row["page_checks"] = [stop, *(_not_tested(n, "page text unreadable")
                                           for n in PAGE_CHECKS[2:-1]),
-                                  _check(PIXELS, float(diff.blobs), None)]  # fmt: skip
+                                  *draw, _check(PIXELS, float(diff.blobs), None)]  # fmt: skip
             rows.append(row)
             continue
         assert new_text is not None and ref_text is not None
         checks, row["detail"] = compare_texts(new_text, ref_text, drawn)
         readable = {**_check(READABLE, 1.0, None), "ok": True, "limit": 1}
-        row["page_checks"] = [readable, *checks, _check(PIXELS, float(diff.blobs), None)]
+        row["page_checks"] = [readable, *checks, *draw, _check(PIXELS, float(diff.blobs), None)]
         rows.append(row)
     return rows
 
