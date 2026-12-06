@@ -1,5 +1,6 @@
 """af.map.new_antigens: interim reports' outlines for antigens new since the previous reports."""
 
+import dataclasses
 import datetime as dt
 from typing import Any
 
@@ -8,8 +9,16 @@ import pytest
 
 from af.chart.model import Antigen, Chart, Serum, Titres
 from af.chart.titre import Titre
-from af.map import new_antigens
-from af.map.new_antigens import NewAntigenTier, first_titrated, new_antigen_styles, outlines_on_page
+from af.map.new_antigens import (
+    SUPPRESS_GREYS,
+    NewAntigenTier,
+    OutlineGreys,
+    first_titrated,
+    new_antigen_styles,
+    outlines_on_page,
+    stored_flags,
+    stored_new,
+)
 
 D = dt.date
 VCM = NewAntigenTier("since the VCM", D(2026, 9, 21), 3.0, "Sarah, M2: thin, since the VCM")
@@ -85,6 +94,63 @@ def test_an_antigen_is_new_when_the_previous_reports_map_lacks_it() -> None:
         new_antigen_styles(c, points(c), (VCM, INTERIM), (vcm_map,))
 
 
+def flagged(c: Chart, flags: dict[int, int]) -> Chart:
+    """``c`` as ae stores it after comparing with the previous reports: ``T.new`` per antigen."""
+    import dataclasses
+
+    antigens = [
+        dataclasses.replace(a, extra={**a.extra, "T": {"new": flags[i]}}) if i in flags else a
+        for i, a in enumerate(c.antigens)
+    ]
+    return Chart(c.info, antigens, c.sera, c.titres)
+
+
+def test_a_pinned_tier_takes_the_flag_the_chart_stores() -> None:
+    """Q456 (00-v36, 6 Dec 2026): a pinned round's chart carries ae's own new flag (1: not in the
+    previous report's chart; 2: not in the one before), which is what the shipped page outlined.
+    No previous map is read for such a tier, and the latest cut-off's tier still wins."""
+    c = flagged(chart(), {1: 2, 2: 2, 3: 1})
+    thin = NewAntigenTier("since the VCM", VCM.since, 3.0, "ae -new-2", stored_new=2)
+    thick = NewAntigenTier("since the last report", INTERIM.since, 6.0, "ae -new-1", stored_new=1)
+    assert stored_new(c, 1) == {3} and stored_new(c, 2) == {1, 2}
+    assert stored_new(chart(), 1) == set()
+    styles, record = new_antigen_styles(c, points(c), (thin, thick), (None, None))
+    assert {k: s.outline_width for k, s in styles.items()} == {"ag1": 3.0, "ag2": 3.0, "ag3": 6.0}
+    assert [r["stored_new"] for r in record] == [2, 1]
+    assert [r["new_since_previous_map"] for r in record] == [2, 1]
+    # a stored tier and a compared one in the same round
+    styles, _ = new_antigen_styles(c, points(c), (VCM, thick), (previous(c, 1), None))
+    assert {k: s.outline_width for k, s in styles.items()} == {"ag1": 3.0, "ag2": 3.0, "ag3": 6.0}
+    with pytest.raises(ValueError, match="no previous map"):
+        new_antigen_styles(c, points(c), (VCM,), (None,))
+    # the flags on another chart (a pinned round's styled chart), matched by designation
+    styles, _ = new_antigen_styles(chart(), points(c), (thin, thick), (None, None), flags=c)
+    assert {k: s.outline_width for k, s in styles.items()} == {"ag1": 3.0, "ag2": 3.0, "ag3": 6.0}
+    with pytest.raises(ValueError, match="not in the chart that stores the new flags"):
+        stored_new(chart(), 1, previous(c, 2))
+    # ae rewrote one passage between the drawn chart and the styled one: paired by name,
+    # reassortant and date, one-to-one, and counted
+    drawn = chart()
+    drawn.antigens[3] = dataclasses.replace(drawn.antigens[3], passage="XYXY", date="2025-04-01")
+    styled = flagged(chart(), {3: 1})
+    when = "2025-04-01"
+    styled.antigens[3] = dataclasses.replace(styled.antigens[3], passage="XYXYXY", date=when)
+    assert stored_flags(drawn, styled) == ([None, None, None, 1], 1)
+    # two preparations told apart only by the rewritten run: the group pairs when its flags agree
+    drawn.antigens[2] = dataclasses.replace(drawn.antigens[3], passage="XYXYZ")
+    styled.antigens[2] = dataclasses.replace(styled.antigens[3], passage="XYXYXYZ")
+    assert stored_flags(drawn, styled) == ([None, None, 1, 1], 2)
+    styled.antigens[2] = flagged(
+        Chart(styled.info, [styled.antigens[2]], [], styled.titres), {0: 2}
+    ).antigens[0]
+    with pytest.raises(ValueError, match="as a group alike by name, reassortant and date"):
+        stored_flags(drawn, styled)  # flagged two ways: which is which would matter
+    with pytest.raises(ValueError, match="give one"):
+        NewAntigenTier("x", VCM.since, 3.0, "r", {"lab-a-hi": "lab/a-hi/m@0123"}, stored_new=1)
+    with pytest.raises(ValueError, match="1 or more"):
+        NewAntigenTier("x", VCM.since, 3.0, "r", stored_new=0)
+
+
 def test_a_tier_names_each_maps_previous_report_by_chain_version() -> None:
     t = NewAntigenTier(
         "since the VCM", VCM.since, 3.0, "r", {"lab-a-hi": "lab/a-hi/merged@0123456789abcdef"}
@@ -133,7 +199,7 @@ def page_points() -> list[Any]:
             p(3, None, a), p(4, D(2026, 1, 1), frozenset()), p(5, D(2026, 10, 3), a)]  # fmt: skip
 
 
-def test_a_page_outlines_only_the_new_antigens_it_draws_in_colour(monkeypatch: Any) -> None:
+def test_a_page_outlines_only_the_new_antigens_it_draws_in_colour() -> None:
     """Sarah, 26 Oct 2026: "Only show the bold outline if the antigen would be colored." Grey
     from the window and grey for want of a clade colour are counted apart, and either can be
     switched back on alone."""
@@ -150,8 +216,10 @@ def test_a_page_outlines_only_the_new_antigens_it_draws_in_colour(monkeypatch: A
                                                           "drawn_new": 5}]  # fmt: skip
     since_sep = Window("since-sep", D(2026, 9, 22))
 
-    def page(window: Window) -> tuple[set[str], list[tuple[int, int, int]]]:
-        kept, rec = outlines_on_page(page_points(), SCHEME, window, {}, styles, record)
+    def page(
+        window: Window, greys: OutlineGreys = SUPPRESS_GREYS
+    ) -> tuple[set[str], list[tuple[int, int, int]]]:
+        kept, rec = outlines_on_page(page_points(), SCHEME, window, {}, styles, record, greys)
         counts = [(r["outlined"], r["suppressed_window_grey"], r["suppressed_unpainted"])
                   for r in rec]  # fmt: skip
         return set(kept), counts
@@ -164,8 +232,13 @@ def test_a_page_outlines_only_the_new_antigens_it_draws_in_colour(monkeypatch: A
         and rec[1]["drawn_new"] == 5
         and record[1].keys() == {"name", "drawn_new"}
     )
-    monkeypatch.setattr(new_antigens, "SUPPRESS_UNPAINTED", False)  # the window alone
-    assert page(since_sep) == ({"ag0", "ag2", "ag5"}, [(1, 0, 0), (2, 3, 0)])
-    monkeypatch.setattr(new_antigens, "SUPPRESS_UNPAINTED", True)
-    monkeypatch.setattr(new_antigens, "SUPPRESS_WINDOW_GREY", False)  # no clade colour alone
-    assert page(since_sep) == ({"ag0", "ag1", "ag3", "ag5"}, [(1, 0, 0), (3, 0, 2)])
+    window_only = OutlineGreys(unpainted=False)  # the window alone
+    assert page(since_sep, window_only) == ({"ag0", "ag2", "ag5"}, [(1, 0, 0), (2, 3, 0)])
+    colour_only = OutlineGreys(window_grey=False)  # no clade colour alone
+    assert page(since_sep, colour_only) == ({"ag0", "ag1", "ag3", "ag5"}, [(1, 0, 0), (3, 0, 2)])
+    # ae's TC reports: every new antigen the page draws, grey or not (Q456a)
+    everything = OutlineGreys(window_grey=False, unpainted=False)
+    assert page(since_sep, everything) == (set(styles), [(1, 0, 0), (5, 0, 0)])
+    assert rec[0]["greys"] == {"window_grey": "suppress", "unpainted": "suppress"}
+    _, rec_all = outlines_on_page(page_points(), SCHEME, since_sep, {}, styles, record, everything)
+    assert rec_all[0]["greys"] == {"window_grey": "outline", "unpainted": "outline"}
