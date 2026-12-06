@@ -576,6 +576,11 @@ class ColouringConfig:
     # whose labels carry an extra substitution). A fidelity setting, opt-in per round; stand-in
     # coloured maps only (:func:`af.map.build.vaccine_layer_fills`).
     vaccine_layer_fills: bool = False
+    # What decides a tree-labelled virus's colour (Q455): "evidence" (the default, Sarah 8 Oct
+    # 2026: an unobserved clade is drawn unsequenced, a contradicted one as its deepest supported
+    # ancestor) or "placement" (the tree's clade, as the tree pages draw it; the evidence is
+    # recorded and counted only). Opt-in per round; store colouring only.
+    paint_clade: str = "evidence"
 
     def __post_init__(self) -> None:
         if self.source not in COLOUR_SOURCES:
@@ -591,6 +596,10 @@ class ColouringConfig:
             raise ValueError("colouring.keep_dead_rows: true or false")
         if not isinstance(self.vaccine_layer_fills, bool):
             raise ValueError("colouring.vaccine_layer_fills: true or false")
+        if self.paint_clade not in ("evidence", "placement"):
+            raise ValueError(
+                f"colouring.paint_clade {self.paint_clade!r}: expected evidence or placement"
+            )
 
     def missing_for_store(self) -> list[str]:
         """The inputs store colouring needs that are not configured."""

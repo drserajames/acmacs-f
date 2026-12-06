@@ -34,6 +34,15 @@ def test_takes_the_maps_keep_dead_rows(tmp_path: Path) -> None:
     assert maps_colour_source(kept, SCHEMES, af_data).keep_dead_rows is True
 
 
+def test_takes_the_maps_paint_clade(tmp_path: Path) -> None:
+    """Q455: geo paints a virus as the round's maps do, from the one [colouring] setting."""
+    af_data = tmp_path / "shared/acmacs-f-data"
+    plain = write(tmp_path, STORE + STORE_COLOURING)
+    assert maps_colour_source(plain, SCHEMES, af_data).paint_clade == "evidence"
+    placed = write(tmp_path, STORE + STORE_COLOURING + 'paint_clade = "placement"\n')
+    assert maps_colour_source(placed, SCHEMES, af_data).paint_clade == "placement"
+
+
 def test_the_same_clones_may_be_given_again(tmp_path: Path) -> None:
     path = write(tmp_path, STORE + STORE_COLOURING)
     af_data = tmp_path / "shared/acmacs-f-data"

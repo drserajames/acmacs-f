@@ -209,6 +209,18 @@ def test_store_colouring_keeps_dead_rows_only_when_asked(tmp_path: Path) -> None
         load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + 'keep_dead_rows = "yes"\n'))
 
 
+def test_paint_clade_defaults_to_evidence_and_takes_placement(tmp_path: Path) -> None:
+    """Q455: [colouring] paint_clade is opt-in per round; anything but the two values is refused."""
+    plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert plain.colouring.paint_clade == "evidence"
+    placed, _ = load_maps_config(
+        write(tmp_path, GOOD + STORE_COLOURING + 'paint_clade = "placement"\n')
+    )
+    assert placed.colouring.paint_clade == "placement"
+    with pytest.raises(ConfigError, match="paint_clade"):
+        load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + 'paint_clade = "tree"\n'))
+
+
 def test_colouring_source_must_be_said(tmp_path: Path) -> None:
     text = GOOD + STORE_COLOURING.replace('source = "store"\n', "")
     with pytest.raises(ConfigError, match="source is required"):

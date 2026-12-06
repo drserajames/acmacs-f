@@ -295,6 +295,7 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
             "clade_tables",
             "keep_dead_rows",
             "vaccine_layer_fills",
+            "paint_clade",
             *_COLOURING_PATHS,
         },
         "colouring",
@@ -313,6 +314,7 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
             chart_names_sha256=c.get("chart_names_sha256"),
             keep_dead_rows=c.get("keep_dead_rows", False),
             vaccine_layer_fills=c.get("vaccine_layer_fills", False),
+            paint_clade=c.get("paint_clade", "evidence"),
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
