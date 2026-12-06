@@ -109,6 +109,7 @@ def test_every_failed_check_is_reported_at_once(tmp_path) -> None:
     run = tmp_path / "run.toml"
     run.write_text(run.read_text().replace("publish = false", "publish = true"))
     (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "stray").write_text("not a work area")
     spec = chainjob.load_chain_spec(spec_path)
     spec = chainjob.ChainJobSpec(
         **{**spec.__dict__, "tables": chainjob.TablesPin(TABLES, "0" * 16)}
@@ -117,7 +118,7 @@ def test_every_failed_check_is_reported_at_once(tmp_path) -> None:
         chainjob.check(spec)
     message = str(refusal.value)
     assert message.startswith("5 check(s) failed")
-    assert "publish = false" in message and "work area" in message
+    assert "publish = false" in message and "is not an af work area" in message
     assert "a pull has moved it; re-pin deliberately" in message
     assert "selects 3 tables, not the spec's 4" in message and "digest is" in message
 

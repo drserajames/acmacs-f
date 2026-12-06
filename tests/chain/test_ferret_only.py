@@ -63,14 +63,18 @@ def test_keep_needs_a_reason_and_keeps(tables, tmp_path):  # noqa: F811
     assert any(s.species == "MOUSE" for s in final.sera)
 
 
-def test_the_policy_is_a_parameter_only_when_it_removes(tables, tmp_path):  # noqa: F811
+def test_the_policy_is_a_parameter_only_of_a_step_whose_table_it_changes(tables, tmp_path):  # noqa: F811
+    """Per step, not per chain: a non-ferret serum in one table must not remake the steps of the
+    others, or appending such a table would remake the whole chain (07, resume)."""
     from af.chain.engine import Mapper, chain_steps
 
     from .stub_optimiser import StubOptimiser
 
-    def params(cfg: ChainConfig) -> dict:
-        return dict(chain_steps(cfg, tmp_path / "x", Mapper(StubOptimiser(), None))[0].parameters)
+    def keyed(cfg: ChainConfig) -> list[bool]:
+        steps = chain_steps(cfg, tmp_path / "x", Mapper(StubOptimiser(), None))
+        return ["non_ferret_sera" in s.parameters for s in steps]
 
-    assert "non_ferret_sera" not in params(config(tables))
-    with_mouse_serum(tables)
-    assert "non_ferret_sera" in params(config(tables))
+    assert not any(keyed(config(tables)))
+    with_mouse_serum(tables)  # the second table: step 1
+    flags = keyed(config(tables))
+    assert flags[1] and not flags[0] and not any(flags[2:])
