@@ -80,6 +80,15 @@ NAME_YEAR_TWO_DIGIT = "date.name-year-two-digit"
 #: submitter's sample id, ``<id>/A/<location>/<isolate>/<year>``), and that part was dropped.
 #: A flag, not a name.* problem: the name that is kept parses cleanly (OWED 62 a).
 NAME_PREFIX_DROPPED = "curation.name-prefix-dropped"
+#: Flags for what reading a deposited sequence changed (Q434, Sarah 5 Dec 2026; see
+#: :func:`clean_nucleotides`). Flags, not problems: the sequence that is kept is a sequence.
+LABEL_DROPPED = "sequence.label-dropped"
+X_READ_AS_N = "sequence.x-read-as-n"
+STRAY_READ_AS_N = "sequence.stray-letter-read-as-n"
+#: IUPAC nucleotide codes (a base, a stated ambiguity, N for not known) and a gap.
+NUCLEOTIDE_CODES = frozenset("ACGTRYKMSWBDHVN-")
+#: Where a sequence proper starts: the first run of this many unambiguous bases.
+_SEQUENCE_START = re.compile(r"[ACGT]{20}")
 
 _XL_DATE = 3  # xlrd.XL_CELL_DATE
 _FIELD = re.compile(r"_\|_|\|")
@@ -158,6 +167,10 @@ class PullCounts:
     #: Nextclade's QC treats the two differently and so must any threshold of ours.
     unknown_bases: int = 0
     ambiguous_bases: int = 0
+    #: records changed by clean_nucleotides' rules (Q434), each also flagged on the record
+    label_dropped: int = 0
+    x_read_as_n: int = 0
+    stray_read_as_n: int = 0
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -180,6 +193,15 @@ class PullCounts:
                 if self.name_prefix_dropped
                 else {}
             ),
+            **{
+                key: value
+                for key, value in (
+                    ("label_dropped", self.label_dropped),
+                    ("x_read_as_n", self.x_read_as_n),
+                    ("stray_read_as_n", self.stray_read_as_n),
+                )
+                if value
+            },
         }
 
 
@@ -313,12 +335,21 @@ def join(
             continue
 
         counts.sequences += 1
-        nucleotides, converted = _normalise_nucleotides(sequence)
-        counts.uracil_converted += converted
+        cleaned = clean_nucleotides(sequence)
+        nucleotides = cleaned.nucleotides
+        counts.uracil_converted += cleaned.uracil_converted
         counts.unknown_bases += len(_UNKNOWN.findall(nucleotides))
         counts.ambiguous_bases += len(_AMBIGUOUS.findall(nucleotides))
 
         problems: list[str] = []
+        for changed, flag, counter in (
+            (cleaned.label, LABEL_DROPPED, "label_dropped"),
+            (cleaned.x_as_n, X_READ_AS_N, "x_read_as_n"),
+            (cleaned.stray_as_n, STRAY_READ_AS_N, "stray_read_as_n"),
+        ):
+            if changed:
+                problems.append(flag)
+                setattr(counts, counter, getattr(counts, counter) + 1)
         collection_date = None
         stated = row.get("Collection_Date", "").strip()
         try:
@@ -451,13 +482,55 @@ def _name(gisaid_name: str, subtype: str | None, collected: int | None) -> tuple
     return rest, True
 
 
-def _normalise_nucleotides(sequence: str) -> tuple[str, int]:
-    """Upper-case, and write U as T.
+@dataclass(frozen=True)
+class Cleaned:
+    """A deposited sequence as af reads it, and what reading it changed."""
 
-    Nextclade refuses a sequence containing U and — worse — leaves it out of every
+    nucleotides: str
+    uracil_converted: bool = False
+    #: the text dropped from the front ("" when none), kept for the record's report
+    label: str = ""
+    x_as_n: int = 0
+    stray_as_n: int = 0
+
+
+def clean_nucleotides(sequence: str) -> Cleaned:
+    """Upper-case, write U as T, and read what is not a nucleotide (Q434, Sarah 5 Dec 2026).
+
+    U as T: Nextclade refuses a sequence containing U and — worse — leaves it out of every
     output file while exiting 0, so an unconverted record would vanish silently.
+
+    GISAID holds some sequences with text that is not a nucleotide, in its own copy
+    (re-fetched 5 Dec 2026: every one still has it). Nextclade refuses them whole, so without
+    these rules the record has no alignment. Each rule depends only on the characters, so a
+    count can grow with new deposits but a rule never turns the other way:
+
+    - Label: a deposit can begin with a label (a place name with its punctuation dropped)
+      before the sequence. The lead is what comes before the first run of 20 unambiguous
+      bases; if it holds a character that is not a nucleotide code (X aside, which is the next
+      rule), the lead up to and including the last such character is dropped. Never past the
+      lead, and not at all where there is no such run (that is not a sequence to rescue).
+    - X: an X is an unknown base written the protein way, and is read as N.
+    - Stray letters: any other character that is not a nucleotide code is read as N. A
+      record with many is still caught by R3's unknown-aa limit, so there is no cap here.
+    Each changed record is flagged (:data:`LABEL_DROPPED`, :data:`X_READ_AS_N`,
+    :data:`STRAY_READ_AS_N`) and counted in the pull's report.
     """
     upper = sequence.upper().replace(" ", "")
-    if "U" not in upper:
-        return upper, 0
-    return upper.replace("U", "T"), 1
+    converted = "U" in upper
+    if converted:
+        upper = upper.replace("U", "T")
+    label = ""
+    if start := _SEQUENCE_START.search(upper):
+        lead = upper[: start.start()]
+        not_codes = [i for i, c in enumerate(lead) if c not in NUCLEOTIDE_CODES and c != "X"]
+        if not_codes:
+            cut = not_codes[-1] + 1
+            label, upper = upper[:cut], upper[cut:]
+    x_as_n = upper.count("X")
+    if x_as_n:
+        upper = upper.replace("X", "N")
+    stray = sum(1 for c in upper if c not in NUCLEOTIDE_CODES)
+    if stray:
+        upper = "".join(c if c in NUCLEOTIDE_CODES else "N" for c in upper)
+    return Cleaned(upper, converted, label, x_as_n, stray)

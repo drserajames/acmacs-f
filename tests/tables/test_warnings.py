@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from af.tables import warnings
+from af.tables.model import Serum
 
 from .test_cdc import read, row
 
@@ -92,3 +93,48 @@ def test_a_harvest_before_its_collection_is_listed_for_review(tmp_path):
     (line,) = warnings.date_contradictions([table])
     assert "harvested 2028-04-07, collected 2030-01-19" in line
     assert any("harvest date before the collection date (1)" in x for x in warnings.report([table]))
+
+
+def _sera_table(tmp_path, table_id, sera):
+    """A table whose sera are given, for the identity checks. One titre row per antigen."""
+    (table,) = read(tmp_path, [row()]).tables
+    table.table_id = table_id
+    table.sera = sera
+    table.titres = [[["40"] for _ in sera] for _ in table.antigens]
+    return table
+
+
+def test_serum_passage_splits_separates_one_table_from_across_tables(tmp_path):
+    """Q449: one serum id with two passages inside ONE table is a collision (reported with its
+    columns); the same id spelt differently in DIFFERENT tables is not, and is reported apart."""
+    one = _sera_table(
+        tmp_path,
+        "g-20210101",
+        [
+            Serum("TEST-SR-1", "TEST-SR-1", serum_id="LOT1", passage="MDCK1"),
+            Serum("TEST-SR-1", "TEST-SR-1", serum_id="LOT1", passage="E3"),
+        ],
+    )
+    two = _sera_table(
+        tmp_path, "g-20210202", [Serum("TEST-SR-2", "TEST-SR-2", serum_id="LOT2", passage="MDCK1")]
+    )
+    three = _sera_table(
+        tmp_path, "g-20210303", [Serum("TEST-SR-2", "TEST-SR-2", serum_id="LOT2", passage="SIAT1")]
+    )
+    lines = warnings.serum_passage_splits([one, two, three])
+    assert len(lines) == 2
+    in_one = next(line for line in lines if line.startswith("in one table"))
+    across = next(line for line in lines if line.startswith("across"))
+    assert "g-20210101" in in_one and "LOT1" in in_one and "column 1" in in_one
+    assert "LOT2" in across and "'MDCK1' in 1 table" in across
+    assert "LOT1" not in across  # not reported a second time as an across-tables case
+
+
+def test_serum_passage_splits_is_quiet_when_each_id_has_one_passage(tmp_path):
+    one = _sera_table(
+        tmp_path, "g-20210101", [Serum("TEST-SR-1", "TEST-SR-1", serum_id="LOT1", passage="MDCK1")]
+    )
+    two = _sera_table(
+        tmp_path, "g-20210202", [Serum("TEST-SR-1", "TEST-SR-1", serum_id="LOT1", passage="MDCK1")]
+    )
+    assert warnings.serum_passage_splits([one, two]) == []
