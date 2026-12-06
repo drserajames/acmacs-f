@@ -871,6 +871,8 @@ def store_version_of(store: Store, tree: Path | None) -> StoreRef | None:
     if not manifest.is_file():
         return None
     sha = Manifest.from_bytes(manifest.read_bytes()).sha256()
+    if parts[-2] != sha[:16]:  # a copied or renamed directory: its name is not its id
+        return None
     return StoreRef(KIND, "/".join(parts[:-3]), parts[-2], sha)
 
 

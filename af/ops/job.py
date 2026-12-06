@@ -53,7 +53,10 @@ LAUNCHER = "af.ops.job"
 PREVIOUS_TREE = "tree.nwk"
 NEW = "new"
 """``target`` for a dataset that does not exist yet."""
-DONE = ("ran", "skipped")  # a failed step raises in the pipeline; these are the only outcomes
+RAN = "ran"
+SKIPPED = "skipped"
+"""A failed step raises in the pipeline; these are the only other outcomes. In a job's fresh
+work area every stage must run: a skipped one means a stale record (05, 6 Dec 2026)."""
 
 
 class JobError(RuntimeError):
@@ -152,16 +155,7 @@ def check(spec: TreeJobSpec) -> None:
     dataset = f"{spec.subtype}/{inputs.purpose}"
     start = _start(store, dataset, spec, failed)
     if start is not None:
-        try:
-            store.verify(start)
-        except StoreError as error:
-            failed.append(str(error))
-            return _report(failed, spec)
-        log.info("start from trees/%s@%s: it verifies", start.dataset, start.version)
-        expected = store.version_dir(start) / PREVIOUS_TREE
-        if inputs.previous is None or inputs.previous.resolve() != expected.resolve():
-            failed.append(f"the config's previous is {inputs.previous}, not {expected}")
-        _trunk(store.version_dir(start), spec.trunk_previous, failed)
+        _check_start(store, start, inputs.previous, spec, failed)
     for pin in spec.pins:
         actual = sha256_path(pin.path) if pin.path.is_file() else "missing"
         if actual != pin.sha256:
@@ -173,13 +167,26 @@ def check(spec: TreeJobSpec) -> None:
             failed.append(f"{clades.clone} is at {head}, not the clade pin {clades.commit}")
         if _git(clades.clone, "status", "--porcelain"):
             failed.append(f"{clades.clone} has local changes")
-    _report(failed, spec)
-
-
-def _report(failed: list[str], spec: TreeJobSpec) -> None:
     if failed:
         raise JobError(f"{len(failed)} check(s) failed:\n  " + "\n  ".join(failed))
     log.info("CHECKS PASS: %s", spec.run_config)
+
+
+def _check_start(
+    store: Store, start: StoreRef, previous: Path | None, spec: TreeJobSpec, failed: list[str]
+) -> None:
+    """The tree the build starts from verifies, is the config's previous, and passes the
+    trunk pairs. A failure here is reported with the other checks, which still run."""
+    try:
+        store.verify(start)
+    except StoreError as error:
+        failed.append(str(error))
+        return
+    log.info("start from trees/%s@%s: it verifies", start.dataset, start.version)
+    expected = store.version_dir(start) / PREVIOUS_TREE
+    if previous is None or previous.resolve() != expected.resolve():
+        failed.append(f"the config's previous is {previous}, not {expected}")
+    _trunk(store.version_dir(start), spec.trunk_previous, failed)
 
 
 def _start(store: Store, dataset: str, spec: TreeJobSpec, failed: list[str]) -> StoreRef | None:
@@ -199,6 +206,9 @@ def _start(store: Store, dataset: str, spec: TreeJobSpec, failed: list[str]) -> 
         now = "none" if current is None else current.version
         failed.append(f"trees/{dataset} CURRENT is {now}, not the target {spec.target}")
     seed = spec.seed
+    if seed.dataset.split("/")[0] != spec.subtype:
+        failed.append(f"seed trees/{seed.dataset} is not a {spec.subtype} tree")
+        return None
     try:
         ref = StoreRef("trees", seed.dataset, seed.version, seed.manifest_sha256)
         store.resolve(ref)
@@ -246,7 +256,7 @@ def run(spec: TreeJobSpec, spec_path: Path) -> str:
         raise JobError("the run config needs placement_limits for the populate gate")
     placement = limit_for(load_placement_limits(inputs.placement_limits), spec.subtype)
     Work.create(config.paths.work)
-    _stages(spec, "populate")
+    _stages(spec, "populate", ran=None)
     layout = stages.layout_for(config.paths, spec.subtype, inputs.purpose)
     report = gates.gate_populate(
         layout.i6,
@@ -261,7 +271,7 @@ def run(spec: TreeJobSpec, spec_path: Path) -> str:
     if failed:
         raise JobError("not published:\n  " + "\n  ".join(failed))
     launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
-    _stages(spec, "publish", launch=launch)
+    _stages(spec, "publish", ran={"publish"}, launch=launch)
     store = Store.open(config.paths.store)
     version = store.current("trees", f"{spec.subtype}/{inputs.purpose}").version
     if version in (spec.previous, spec.target):
@@ -270,13 +280,22 @@ def run(spec: TreeJobSpec, spec_path: Path) -> str:
     return version
 
 
-def _stages(spec: TreeJobSpec, until: str, launch: dict[str, Any] | None = None) -> None:
+def _stages(
+    spec: TreeJobSpec, until: str, *, ran: set[str] | None, launch: dict[str, Any] | None = None
+) -> None:
     """The pipeline stops at the first failure and raises; a step that did not finish is a
-    failure here too, so a gate never reads a half-made populate directory."""
+    failure here too, so a gate never reads a half-made populate directory.
+
+    ``ran``: the stages that must have run now; the others may only have been skipped as done
+    by the earlier call. None: every stage must have run (the first call, on a fresh area)."""
     from af.tree import stages
 
     outcomes = stages.run(spec.run_config, [spec.subtype], until=until, launch=launch)
-    bad = [o for o in outcomes[spec.subtype] if o.status not in DONE]
+    bad = [
+        o
+        for o in outcomes[spec.subtype]
+        if o.status != RAN and (ran is None or o.name in ran or o.status != SKIPPED)
+    ]
     if bad:
         raise JobError(f"stages --until {until}: " + ", ".join(f"{o.name} {o.status}" for o in bad))
 

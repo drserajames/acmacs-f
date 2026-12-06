@@ -26,7 +26,9 @@ Two steps, because only a person connects to a site:
 
    Then the version is copied in with :func:`af.store.merge.merge_dataset` (re-hashed
    after the copy), its published line joins the dataset's HISTORY, and CURRENT moves to it.
-   The store inputs it names (a seed tree, say) are listed, each held or not held here.
+   Before any write, every store input of the version's own kind (a seed tree: the chain
+   it grew from, 05) must be held here with the same manifest, unless
+   ``--allow-missing-inputs``; inputs of other kinds are listed, held or not.
 """
 
 from __future__ import annotations
@@ -205,7 +207,14 @@ def _target_state(store: Store, kind: str, dataset: str, version: str, parent: s
     return f"supersedes {current}"
 
 
-def place(staging: Path, into: Path, *, marker: str | None, live: bool = False) -> StoreRef:
+def place(
+    staging: Path,
+    into: Path,
+    *,
+    marker: str | None,
+    live: bool = False,
+    allow_missing_inputs: bool = False,
+) -> StoreRef:
     if (marker is None) == (not live):
         raise FetchError("name the target's --marker, or say --live for a store without one")
     staging = Path(staging).resolve()
@@ -218,6 +227,14 @@ def place(staging: Path, into: Path, *, marker: str | None, live: bool = False) 
     if held:
         raise FetchError(f"{store.root} is held by batch(es) {', '.join(held)} (BUSY)")
     state = _target_state(store, kind, dataset, version, published.get("parent"))
+    directory = staging / COPY / kind / dataset / VERSIONS / version
+    inputs = _inputs_held(store, directory)
+    missing = [line for line, here in inputs if not here and line.startswith(f"{kind}/")]
+    if missing and not allow_missing_inputs:
+        raise FetchError(
+            f"{kind} input(s) not held in {store.root} with the same manifest: "
+            f"{', '.join(missing)} (--allow-missing-inputs to place it anyway)"
+        )
     source = staging / COPY
     (source / STORE_FILE).write_text(f'layout = {LAYOUT_VERSION}\ncreated_by = "af.ops.fetch"\n')
     copy_dir = source / kind / dataset
@@ -231,24 +248,28 @@ def place(staging: Path, into: Path, *, marker: str | None, live: bool = False) 
         raise FetchError(f"placed, but CURRENT is {ref.version}, not {version}")
     store.verify(ref)
     print(f"PLACED {kind}/{dataset}@{version} in {store.root} ({state}); verifies")
-    _report_inputs(store, ref)
+    for line, here in inputs:
+        print(f"  input {line}: {'held here' if here else 'NOT HELD here'}")
     return ref
 
 
-def _report_inputs(store: Store, ref: StoreRef) -> None:
-    path = store.version_dir(ref) / "PROVENANCE.json"
+def _inputs_held(store: Store, version_dir: Path) -> list[tuple[str, bool]]:
+    """Each store input in the version's PROVENANCE, and whether this store holds it."""
+    path = version_dir / "PROVENANCE.json"
     if not path.is_file():
-        return
+        return []
+    found = []
     for item in json.loads(path.read_text()).get("inputs", []):
         if "store" not in item:
             continue
         other = StoreRef.from_json(item["store"])
         try:
-            store.resolve(other)
-            held = "held here"
+            store.resolve(other)  # present, and the manifest hash is the one recorded
+            held = True
         except StoreError:
-            held = "NOT HELD here"
-        print(f"  input {other.kind}/{other.dataset}@{other.version}: {held}")
+            held = False
+        found.append((f"{other.kind}/{other.dataset}@{other.version}", held))
+    return found
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -269,6 +290,9 @@ def main(argv: list[str] | None = None) -> int:
     target = put.add_mutually_exclusive_group(required=True)
     target.add_argument("--marker", help="a file the target store must hold")
     target.add_argument("--live", action="store_true", help="a store with no marker, on purpose")
+    put.add_argument(
+        "--allow-missing-inputs", action="store_true", help="place it without its seed held here"
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "line":
@@ -278,7 +302,10 @@ def main(argv: list[str] | None = None) -> int:
             )  # fmt: skip
             sys.stdout.write(text)
         else:
-            place(args.staging, args.into, marker=args.marker, live=args.live)
+            place(
+                args.staging, args.into, marker=args.marker, live=args.live,
+                allow_missing_inputs=args.allow_missing_inputs,
+            )  # fmt: skip
     except (ValueError, FetchError, StoreError) as error:
         print(f"STOP: {error}")
         return 1

@@ -51,3 +51,20 @@ def make_weekly(tmp_path: Path) -> dict:
     text = config.read_text().replace('work = "work"\n', 'work = "work-next"\n', 1)
     nxt.write_text(text + f'previous = "store/trees/h3/weekly/versions/{previous}/tree.nwk"\n')
     return {"root": root, "config": nxt, "previous": previous, "pin": pin}
+
+
+def write_seeded(weekly: dict, target: str = "new", seed: dict | None = None) -> Path:
+    """A build of another dataset (purpose "seeded") from the weekly dataset's tree."""
+    config = weekly["config"]
+    seeded = 'purpose = "seeded"\nincremental = true'  # the seed is used: CMAPLE starts from it
+    config.write_text(config.read_text().replace('purpose = "weekly"', seeded))
+    store = Store.open(weekly["root"] / "store")
+    ref = store.current("trees", "h3/weekly")
+    named = {"dataset": "h3/weekly", "version": ref.version, "manifest_sha256": ref.manifest_sha256}
+    named.update(seed or {})
+    path = write_spec(weekly)
+    text = path.read_text().replace(f'previous = "{weekly["previous"]}"\n', "")
+    head = f'target = "{target}"\n'
+    table = "[seed]\n" + "".join(f'{k} = "{v}"\n' for k, v in named.items())
+    path.write_text(head + text + table)
+    return path

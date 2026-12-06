@@ -12,7 +12,7 @@ from af.ops import fetch, job
 from af.store import Store, busy
 from af.tree import gates
 
-from .jobs import write_spec
+from .jobs import write_seeded, write_spec
 from .sites import make_site, run
 
 pytestmark = pytest.mark.skipif(shutil.which("rsync") is None, reason="no rsync here")
@@ -31,11 +31,18 @@ def _second_version(weekly: dict, monkeypatch) -> str:
     return job.run(job.load_spec(path), path)
 
 
-def _fetch(weekly: dict, tmp_path: Path, version: str, name: str, **kwargs: object) -> Path:
+def _fetch(
+    weekly: dict,
+    tmp_path: Path,
+    version: str,
+    name: str,
+    dataset: str = "h3/weekly",
+    **kwargs: object,
+) -> Path:
     site, env = make_site(tmp_path) if not (tmp_path / "site.toml").exists() else _again(tmp_path)
     staging = tmp_path / name
     text = fetch.fetch_line(
-        site, str(weekly["root"] / "store"), "trees", "h3/weekly", version, staging, **kwargs
+        site, str(weekly["root"] / "store"), "trees", dataset, version, staging, **kwargs
     )
     done = run(text.rsplit("\n", 2)[-2], env)
     assert done.returncode == 0 and "FETCHED" in done.stdout, done.stdout + done.stderr
@@ -142,3 +149,23 @@ def test_the_line_refuses_an_existing_staging_directory(weekly, tmp_path) -> Non
     )  # fmt: skip
     done = run(text.rsplit("\n", 2)[-2], env)
     assert done.returncode != 0 and "STOP: " in done.stdout and "FETCHED" not in done.stdout
+
+
+def test_a_seeded_version_needs_its_seed_here(weekly, tmp_path, monkeypatch) -> None:
+    """05, 6 Dec: a tree's seed (a trees input) must be held with the same manifest."""
+    monkeypatch.setattr(
+        job.gates, "gate_populate", lambda *a, **k: gates.Report(verdict="GATE PASS")
+    )
+    path = write_seeded(weekly)
+    seeded = job.run(job.load_spec(path), path)
+    laptop = _laptop(tmp_path)
+    staged = _fetch(weekly, tmp_path, seeded, "s1", dataset="h3/seeded")
+    seed = weekly["previous"]
+    with pytest.raises(fetch.FetchError, match=f"trees input.* trees/h3/weekly@{seed}"):
+        fetch.place(staged, laptop, marker="FIDELITY-STORE")
+    assert not (laptop / "trees").exists()
+    fetch.place(_fetch(weekly, tmp_path, seed, "s2"), laptop, marker="FIDELITY-STORE")
+    fetch.place(staged, laptop, marker="FIDELITY-STORE")
+    other = _laptop(tmp_path, name="other")
+    staged = _fetch(weekly, tmp_path, seeded, "s3", dataset="h3/seeded")
+    fetch.place(staged, other, marker="FIDELITY-STORE", allow_missing_inputs=True)
