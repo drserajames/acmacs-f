@@ -91,6 +91,7 @@ def classify(warning: str) -> tuple[str, str]:
 
 def report(tables: Iterable[Table]) -> list[str]:
     """Report lines: counts for applied and expected, every tolerated and review warning."""
+    tables = list(tables)  # read three times below; a generator would make two sections empty
     counts: Counter[tuple[str, str]] = Counter()
     listed: dict[str, list[str]] = {"tolerated": [], "review": []}
     for table in tables:
@@ -115,6 +116,9 @@ def report(tables: Iterable[Table]) -> list[str]:
         f"  review, harvest date before the collection date ({len(contradictions)}), each:"
     )
     lines.extend(f"    {line}" for line in contradictions)
+    splits = serum_passage_splits(tables)
+    lines.append(f"  review, one serum id with several passages ({len(splits)}), each:")
+    lines.extend(f"    {line}" for line in splits)
     return lines
 
 
@@ -132,6 +136,65 @@ def date_contradictions(tables: Iterable[Table]) -> list[str]:
                     f"{table.table_id or table.source_key}: {antigen.name} {antigen.passage} "
                     f"harvested {harvest}, collected {collected}"
                 )
+    return sorted(out)
+
+
+def serum_passage_splits(tables: Iterable[Table]) -> list[str]:
+    """Sera that agree in every identity field except the passage (Q449/Q450).
+
+    The passage is NOT part of a serum's identity (``af.chart.identity.serum_identity``): Sarah
+    ruled on 6 Dec 2026 that it is, then on the measurements chose to leave the identity alone
+    and report these instead (Q450 c), because putting it in the key splits 34 sera that are one
+    animal whose passage a few workbooks spell differently, where only 2 cases are a real
+    collision -- and the shipped Feb 2026 charts hold every one of them as a single serum point
+    (notes/tables/q449). Two shapes:
+
+    - **in one table**: two serum columns of the SAME table share an id and differ in passage, a
+      lab writing one placeholder id over two preparations. They are not pooled:
+      ``af.chain.tables.table_chart_and_repeats`` marks the second DISTINCT, so it keeps its
+      titres and becomes its own point, at the cost of a cross-table identity.
+    - **across tables**: one id carries different passages in different tables of a group. No
+      map pools those either, since a serum is matched on the fields that do agree.
+
+    Listed, not fixed, as ``date_contradictions`` is: which passage the lab meant is the lab's to
+    say, and a guess here would silently move map points.
+    """
+    out = []
+    by_group: dict[tuple[str, str], dict[tuple, dict[str, set[str]]]] = {}
+    for table in tables:
+        where_table = table.table_id or table.source_key
+        local: dict[tuple, dict[str, list[int]]] = {}
+        for column, serum in enumerate(table.sera):
+            if "DISTINCT" in serum.annotations or not serum.serum_id:
+                continue
+            key = (serum.name, serum.reassortant, tuple(serum.annotations), serum.serum_id)
+            local.setdefault(key, {}).setdefault(serum.passage, []).append(column)
+            group = by_group.setdefault((table.lab, table.group), {})
+            group.setdefault(key, {}).setdefault(serum.passage, set()).add(where_table)
+        for key, passages in local.items():
+            if len(passages) > 1:
+                where = ", ".join(
+                    f"{p!r} in column{'s' if len(c) > 1 else ''} {','.join(map(str, c))}"
+                    for p, c in sorted(passages.items())
+                )
+                out.append(
+                    f"in one table {where_table}: serum {key[0]} "
+                    f"id {key[3]!r} has {len(passages)} passages: {where}"
+                )
+    for (lab, group_name), group_keys in sorted(by_group.items()):
+        for group_key, in_tables in sorted(group_keys.items()):
+            # a table that carries every one of the passages is the in-one-table case above:
+            # reported there, with its columns, and not again here
+            if len(in_tables) < 2 or set.intersection(*in_tables.values()):
+                continue
+            spread = ", ".join(
+                f"{p!r} in {len(t)} table{'s' if len(t) > 1 else ''}"
+                for p, t in sorted(in_tables.items(), key=lambda x: (-len(x[1]), x[0]))
+            )
+            out.append(
+                f"across {lab} {group_name}: serum {group_key[0]} id {group_key[3]!r} has "
+                f"{len(in_tables)} passages: {spread}"
+            )
     return sorted(out)
 
 
