@@ -218,7 +218,7 @@ def make_dir_chain(root: Path) -> Path:
     chain = root / "chains" / "testlab" / "h9" / "main.toml"
     chain.parent.mkdir(parents=True)
     chain.write_text(
-        f'name = "h9-hi-test-lab"\nseed = 1\n[tables]\ndirectory = "{root / "tables"}"\n'
+        'name = "h9-hi-test-lab"\nseed = 1\n[tables]\ndirectory = "../../../tables"\n'
         'group = "h9-hi-test-lab"\n[options]\nminimum_column_basis = "none"\nscratch_starts = 3\n'
         + select_block(root)
     )
@@ -305,3 +305,16 @@ def test_peak_memory_is_recorded_and_printed(tmp_path, capsys) -> None:
     assert launch["peak_memory"]["self"] > 0 and launch["peak_memory"]["unit"] in ("KiB", "bytes")
     assert job.main([str(spec_path), "--check"]) == 1  # a refusal prints it too
     assert "PEAK MEMORY" in capsys.readouterr().out
+
+
+def test_a_sent_table_directory_must_be_written_relative(tmp_path) -> None:
+    """An absolute path under the spec's directory names this machine's copy, not the site's."""
+    from .sites import make_site
+
+    spec_path = make_dir_chain(tmp_path)
+    chain = tmp_path / "chains" / "testlab" / "h9" / "main.toml"
+    chain.write_text(chain.read_text().replace("../../../tables", str(tmp_path / "tables")))
+    site, _ = make_site(tmp_path / "s")
+    site.write_text(site.read_text() + "[jobs.chains]\ncpus = 4\nmemory_gb = 2\ntime_minutes = 9\n")
+    with pytest.raises(ValueError, match="write it relative to the chain file"):
+        line.launch_line(spec_path, line.load_site(site))
