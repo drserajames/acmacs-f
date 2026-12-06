@@ -22,6 +22,10 @@ from af.map.style import Scene, ScenePoint
 from af.map.viewport import Frame
 from af.util.artefacts import sha256_path
 
+#: The outline width a point is drawn with when its style sets none (af.map.render.draw_points;
+#: ae's default, 1, as on the shipped report maps).
+DEFAULT_OUTLINE_WIDTH = 1.0
+
 #: sequence_why of a point no join looked up (a stand-in chart's colours, a scene built by hand)
 NOT_JOINED = "not joined"
 
@@ -102,6 +106,12 @@ def i7_document(
             d["unsequenced_why"] = p.unsequenced_why
         if p.hidden_reason:
             d["hidden_reason"] = p.hidden_reason
+        if p.kind == "antigen":
+            # The outline width drawn (points on the report page; 1 unless the point's own style
+            # sets one): what the comparison reads to see the new-antigen outlines (Q456)
+            own = styles.get(p.id) if styles else None
+            width = own.outline_width if own is not None else None
+            d["outline_width"] = width if width is not None else DEFAULT_OUTLINE_WIDTH
         if p.kind == "serum":
             d["serum_id"] = p.serum_id
             # The base this map was optimised with (af.map.style.ScenePoint.column_base): the

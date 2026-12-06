@@ -14,11 +14,18 @@ cut-off's (the thick one). How many were first titrated after the cut-off is rec
 table dated before the cut-off can arrive after it. A tier that matches nothing is reported, not
 an error: a quiet month is possible. Vaccine marks keep their own outline, as in ae.
 
-Each page then outlines only the new antigens it draws in a clade colour (Sarah, 26 Oct 2026:
-"Only show the bold outline if the antigen would be colored."): a black ring round a grey dot
+A tier may instead take its antigens from the flag the chart itself stores (``stored_new``): ae
+writes ``T.new`` = 1 on each antigen absent from the previous report's chart, 2 on one present
+there but absent from the report before (ae.semantic.new_compared_to, by designation). A pinned
+round styles ae's own charts, so the stored flag is exactly what the shipped page outlined
+(00-v36, Q456, 6 Dec 2026: the pinned route takes the stored flag; af's own maps compare with the
+previous report's map).
+
+By default each page outlines only the new antigens it draws in a clade colour (Sarah, 26 Oct
+2026: "Only show the bold outline if the antigen would be colored."): a black ring round a grey dot
 reads as a marked point and says nothing. A point is drawn grey for two reasons, kept apart
-(:data:`SUPPRESS_WINDOW_GREY`, :data:`SUPPRESS_UNPAINTED`) so either can be dropped alone, and each
-page's record counts what each suppressed.
+(:class:`OutlineGreys`) so either can be switched alone, and each page's record counts what each
+suppressed. ae outlined new antigens whatever their colour; whether af should is Q456a.
 """
 
 from __future__ import annotations
@@ -32,10 +39,26 @@ from af.chart.model import Chart
 from af.map.render import PointStyle
 from af.map.style import ColourScheme, PointIn, Scene, Window, style_points
 
-#: No outline where the page's window greys the antigen: dated before the window, or undated.
-SUPPRESS_WINDOW_GREY = True
-#: No outline where the antigen has no clade colour at all (the scheme paints no row for it).
-SUPPRESS_UNPAINTED = True
+
+@dataclass(frozen=True)
+class OutlineGreys:
+    """Which grey points a page leaves without their new-antigen outline. ``window_grey``: those
+    the page's window greys (dated before the window, or undated); ``unpainted``: those with no
+    clade colour at all (the scheme paints no row for them). Both True is Sarah's rule of 26 Oct
+    2026; both False draws every new antigen's outline, as ae's TC reports did (Q456a)."""
+
+    window_grey: bool = True
+    unpainted: bool = True
+
+    def record(self) -> dict[str, str]:
+        return {
+            "window_grey": "suppress" if self.window_grey else "outline",
+            "unpainted": "suppress" if self.unpainted else "outline",
+        }
+
+
+#: Sarah's rule of 26 Oct 2026: outline only what is drawn in a clade colour.
+SUPPRESS_GREYS = OutlineGreys()
 
 
 @dataclass(frozen=True)
@@ -50,10 +73,21 @@ class NewAntigenTier:
     # per map folder: the previous report's map, the store chain version it was drawn from
     previous_maps: Mapping[str, str] = field(default_factory=dict)
     colour: str = "black"
+    # instead of previous_maps: the antigens whose stored flag (the chart's T.new, written by
+    # ae against the previous report's charts) has this value; a pinned round's tier
+    stored_new: int | None = None
 
     def __post_init__(self) -> None:
         if not self.outline_width > 0:
             raise ValueError(f"new antigen outline {self.name!r}: width must be positive")
+        if self.stored_new is not None:
+            if self.stored_new < 1:
+                raise ValueError(f"new antigen outline {self.name!r}: stored_new must be 1 or more")
+            if self.previous_maps:
+                raise ValueError(
+                    f"new antigen outline {self.name!r}: stored_new and previous_maps both say"
+                    " what is new; give one"
+                )
         for folder, ref in self.previous_maps.items():
             dataset, sep, version = ref.partition("@")
             if not sep or not dataset or not version:
@@ -98,22 +132,33 @@ def _key(a: Any) -> tuple:
     return (a.name, a.reassortant, a.annotations, a.passage)
 
 
+def stored_new(chart: Chart, value: int) -> set[int]:
+    """The antigens whose stored new flag (``T.new``, ae's) is ``value``."""
+    return {i for i, a in enumerate(chart.antigens) if (a.extra.get("T") or {}).get("new") == value}
+
+
 def new_antigen_styles(
     chart: Chart,
     points: Sequence[PointIn],
     tiers: Sequence[NewAntigenTier],
-    previous: Sequence[Chart],
+    previous: Sequence[Chart | None],
     marks: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, PointStyle], list[dict[str, Any]]]:
     """The outline of each new antigen point (by id), and per tier what it matched, for the
-    figure's record. ``previous[k]`` is tier k's previous report map (its chart). ``marks``:
+    figure's record. ``previous[k]`` is tier k's previous report map (its chart), None for a
+    tier read from the chart's stored flag. ``marks``:
     point ids drawn as vaccine marks, which keep their outline. A style's ``raise_rank`` is its
     tier's index. These are the map's candidates: :func:`outlines_on_page` keeps, per page,
     those the page draws in colour."""
     if len(previous) != len(tiers):
         raise ValueError(f"{len(previous)} previous maps for {len(tiers)} tiers")
     new_for = []
-    for prev in previous:
+    for each, prev in zip(tiers, previous, strict=True):
+        if each.stored_new is not None:
+            new_for.append(stored_new(chart, each.stored_new))
+            continue
+        if prev is None:
+            raise ValueError(f"new antigen outline {each.name!r}: no previous map")
         theirs = {_key(a) for a in prev.antigens}
         new_for.append({i for i, a in enumerate(chart.antigens) if _key(a) not in theirs})
     order = sorted(range(len(tiers)), key=lambda k: (tiers[k].since, k))  # the latest wins
@@ -143,6 +188,7 @@ def new_antigen_styles(
                 "since": t.since.isoformat(),
                 "outline_width": t.outline_width,
                 "reason": t.reason,
+                **({"stored_new": t.stored_new} if t.stored_new is not None else {}),
                 "new_since_previous_map": len(new_for[k]),
                 "drawn_new": drawn[k],
                 "first_titrated_after": sum(1 for w in first if w is not None and w > t.since),
@@ -158,22 +204,26 @@ def outlines_on_page(
     vaccines: Mapping[str, str],
     styles: Mapping[str, PointStyle],
     record: Sequence[dict[str, Any]],
+    greys: OutlineGreys = SUPPRESS_GREYS,
 ) -> tuple[dict[str, PointStyle], list[dict[str, Any]]]:
     """The outlines one page draws, and its record: per tier, the map's record plus how many
     new antigens the page outlines and how many each grey suppressed. The page's points are
     styled as finish_map styles them (:func:`af.map.style.style_points`), so the outline follows
     what is drawn. A point both window-grey and unpainted is counted under the window."""
     scene: Scene = style_points(points, scheme, window, title="", vaccines=dict(vaccines))
-    page = [dict(r, outlined=0, suppressed_window_grey=0, suppressed_unpainted=0) for r in record]
+    page = [
+        dict(r, outlined=0, suppressed_window_grey=0, suppressed_unpainted=0, greys=greys.record())
+        for r in record
+    ]
     kept: dict[str, PointStyle] = {}
     for p in scene.points:
         style = styles.get(p.id)
         if style is None or style.raise_rank is None or not p.shown:
             continue
         tier = page[style.raise_rank]
-        if SUPPRESS_WINDOW_GREY and p.greyed:
+        if greys.window_grey and p.greyed:
             tier["suppressed_window_grey"] += 1
-        elif SUPPRESS_UNPAINTED and p.colour is None:
+        elif greys.unpainted and p.colour is None:
             tier["suppressed_unpainted"] += 1
         else:
             kept[p.id] = style

@@ -298,6 +298,15 @@ def test_a_figure_in_another_style_records_it_in_its_i7(tmp_path: Path) -> None:
     assert by_id["ag0"]["style"] == {"alpha": 0.2}
     assert by_id["sr0"]["style"] == {"outline": "#ff0000"}
     assert "style" not in by_id["ag1"]
+    # every antigen records the outline width drawn, 1 unless its style sets one (Q456)
+    assert {p["outline_width"] for p in report["map"]["antigens"]} == {1.0}
+    assert all("outline_width" not in p for p in report["map"]["sera"])
+    outlined = finish(
+        tmp_path / "outlined" / "figure.pdf",
+        styles={"ag0": PointStyle(outline="black", outline_width=6.0, raise_rank=0)},
+    )
+    widths = {p["id"]: p["outline_width"] for p in outlined["map"]["antigens"]}
+    assert widths["ag0"] == 6.0 and widths["ag1"] == 1.0
 
 
 def test_a_maps_windows_share_one_frame(tmp_path: Path) -> None:

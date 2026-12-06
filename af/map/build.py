@@ -1376,8 +1376,9 @@ def build_map(
         page_styles, page_provenance = outlines, provenance
         if outlines is not None:
             page_styles, page_record = outlines_on_page(
-                points, scheme, window, vlabels, outlines, outline_record
-            )
+                points, scheme, window, vlabels, outlines, outline_record,
+                config.new_antigen_outline_greys,
+            )  # fmt: skip
             page_decisions = {
                 **provenance.get("decisions", {}),
                 "new_antigen_outlines": page_record,
@@ -1507,12 +1508,19 @@ def new_antigen_outlines(
     store_refs: list[dict[str, str]],
 ) -> tuple[dict[str, PointStyle], list[dict[str, Any]]]:
     """Each tier's previous report map, read from its pinned chain version and recorded as an
-    input of the figure (design rule 5), then the outlines (af.map.new_antigens)."""
-    if store is None:
+    input of the figure (design rule 5), then the outlines (af.map.new_antigens). A tier that
+    reads the chart's own stored flag (``stored_new``) reads no previous map: the flag is in the
+    chart, already an input."""
+    compared = [t for t in config.new_antigen_outlines if t.stored_new is None]
+    if compared and store is None:
         raise BuildError(f"{cfg.folder}: new-antigen outlines need --store (the previous maps)")
     loaded: dict[tuple[str, str], Chart] = {}
-    previous = []
+    previous: list[Chart | None] = []
     for tier in config.new_antigen_outlines:
+        if tier.stored_new is not None:
+            previous.append(None)
+            continue
+        assert store is not None  # refused above when any tier compares
         try:
             dataset, version = tier.previous_map(cfg.folder)
         except ValueError as exc:
