@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -208,3 +209,24 @@ def _runner():
     from af.run.local import LocalRunner
 
     return LocalRunner()
+
+
+def test_a_copy_of_a_directory_chains_tables_maps_the_same_version(tmp_path):
+    """A chain of directory tables publishes the absolute directory it read (every Track V chain:
+    /syn/.../ops/<job>/tables). Its maps must be made from a copy anywhere: each table is proven
+    by its sha256, and only how tables are chosen is compared (07-v15, 6 Dec 2026)."""
+    make_tables(tmp_path / "tables", GROUP, n_tables=3)
+
+    def chosen_from(d: Path, **changes):
+        selection = {"directory": str(d), "group": GROUP, **changes}
+        return dataclasses.replace(config(d), selection=selection)
+
+    run(chosen_from(tmp_path / "tables"), tmp_path / "s")
+    version = tmp_path / "s" / GROUP
+    shutil.copytree(tmp_path / "tables", tmp_path / "elsewhere")
+    moved = chosen_from(tmp_path / "elsewhere")
+    individual.check_config(moved, version)
+    doc = individual.make_version(moved, version, tmp_path / "out", mapper())
+    assert doc["counts"]["individual"] == {"made": 2}
+    with pytest.raises(individual.IndividualError, match=r"\['selection'\]"):
+        individual.check_config(chosen_from(tmp_path / "elsewhere", date_to="2021-01-31"), version)
