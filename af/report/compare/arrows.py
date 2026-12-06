@@ -8,9 +8,14 @@ secondary map's position after a Procrustes fit, leaving out arrows shorter than
 1. the two figures side by side, at their own sizes, with the pixel measure
    (af.report.compare.pixels);
 2. the new figure as the report draws it, with an arrow for every point drawn in both that moved
-   more than :data:`THRESHOLD`: from where the reference puts it, after the reference is fitted
-   onto the new map, to where the new map draws it; red above :data:`FAR`;
-3. the numbers.
+   more than :data:`THRESHOLD`: from the point as this figure draws it, its head at where the
+   other map (the reference, fitted onto this one) puts it, as ae and AD draw them (Sarah,
+   6 Dec 2026: "the arrowhead is the position of the point on the other map"); red above
+   :data:`FAR`;
+3. the numbers: both maps' stress (each as its producer recorded it for the layout drawn),
+   and the distances after the fit as RMSD and RMedSD (root of the median squared distance:
+   Sarah, 6 Dec 2026, "like the RMSD but using median instead of mean"), the largest, and how
+   many moved more than :data:`FAR`.
 
 Points are matched and fitted exactly as the report comparison does it (af.report.compare.maps:
 identity matching; rotation, reflection and translation, no scaling). The fit here moves the
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -72,6 +78,7 @@ class Arrows:
     comparison: dict[
         str, Any
     ]  # COMPARISON's procrustes block for this pair (af.report.compare.maps)
+    stress: dict[str, Any]  # both maps' recorded stress (af.report.compare.maps.stress_change)
 
     @property
     def antigens(self) -> int:
@@ -79,6 +86,12 @@ class Arrows:
 
     def count(self, above: float, kind: str | None = None) -> int:
         return sum(1 for m in self.moves if m.distance > above and kind in (None, m.kind))
+
+    @property
+    def rmedsd(self) -> float:
+        """Root median squared distance: the RMSD with the median in place of the mean, taken
+        over the squared distances as defined (for an even count it is not median(d))."""
+        return math.sqrt(statistics.median(m.distance**2 for m in self.moves))
 
     def quantile(self, q: float) -> float:
         d = sorted(m.distance for m in self.moves)
@@ -114,11 +127,53 @@ def measure(ref: dict[str, Any], new: dict[str, Any], slot: str, how: str = "ide
     only_ref = antigens["only_ref"] + sera["only_ref"]
     only_new = antigens["only_new"] + sera["only_new"]
     comparison = maps.compare(ref, new, how)["procrustes"]
+    stress = maps.stress_change(ref, new, antigens, sera)
+    stress["ref_source"], stress["new_source"] = stress_source(ref), stress_source(new)
     if not math.isclose(comparison["rmsd"], fit.rmsd, rel_tol=1e-9, abs_tol=1e-12):
         raise ArrowsError(
             f"{slot}: RMSD {fit.rmsd!r} here but {comparison['rmsd']!r} in the comparison"
         )
-    return Arrows(slot, moves, fit, only_ref, only_new, comparison)
+    return Arrows(slot, moves, fit, only_ref, only_new, comparison, stress)
+
+
+STRESS_SOURCES = {
+    "af.map.render": "recomputed by af for the layout drawn, after curation",
+    "af.report.compare.reference_ae": "stored in the ae chart for the projection drawn",
+}
+
+
+def stress_source(doc: dict[str, Any]) -> str:
+    """Where a figure's stress came from, from the producer that recorded it: af recomputes it
+    for the layout it draws; ae's charts store it. Nothing here recomputes a stress."""
+    provenance = doc.get("provenance", {})
+    producer = str(provenance.get("producer", "an unnamed producer"))
+    where = STRESS_SOURCES.get(producer, f"as {producer} recorded it")
+    projection = provenance.get("projection")
+    return where if projection is None else f"{where} (projection {projection})"
+
+
+def stress_text(row: dict[str, Any]) -> str:
+    """Both maps' stress, where each came from, and the difference, for the page."""
+    s = row["stress"]
+
+    def one(side: str) -> str:
+        value = s[side]
+        return "not recorded" if value is None else f"{value:.2f} ({s[f'{side}_source']})"
+
+    text = f"stress: reference {one('ref')}; new {one('new')}"
+    if s["ref"] is not None and s["new"] is not None:
+        text += f"; difference {s['diff']:+.2f}"
+        if not math.isnan(s["rel_diff"]):
+            text += f" ({100 * s['rel_diff']:+.2f}%)"
+    if not s["tested"]:
+        text += f". Not comparable as a test: {s['why']}"
+    return text
+
+
+def segments(arrows: Arrows) -> list[tuple[Move, tuple[float, float], tuple[float, float]]]:
+    """The arrows drawn, as (move, tail, head) in the new map's coordinates: the tail at the
+    point as this figure draws it, the head at the other map's fitted position."""
+    return [(m, m.new_xy, m.ref_xy) for m in arrows.moves if m.distance > THRESHOLD]
 
 
 def overlay(arrows: Arrows, viewport: list[float], size: tuple[float, float], out_pdf: Path) -> int:
@@ -135,7 +190,7 @@ def overlay(arrows: Arrows, viewport: list[float], size: tuple[float, float], ou
 
     x, y, w, h = viewport
     frame = Frame(x, y, w, None if math.isclose(w, h) else h)
-    shown = [m for m in arrows.moves if m.distance > THRESHOLD]
+    shown = segments(arrows)
     fig = plt.figure(figsize=(size[0] / 72, size[1] / 72), dpi=72)
     fig.patch.set_alpha(0.0)
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
@@ -143,9 +198,9 @@ def overlay(arrows: Arrows, viewport: list[float], size: tuple[float, float], ou
     ax.set_ylim(1.0, 0.0)  # the page grows downward
     ax.axis("off")
     if shown:
-        heads = frame.page(np.array([m.new_xy for m in shown]))
-        tails = frame.page(np.array([m.ref_xy for m in shown]))
-        for m, head, tail in zip(shown, heads, tails, strict=True):
+        tails = frame.page(np.array([tail for _, tail, _ in shown]))
+        heads = frame.page(np.array([head for _, _, head in shown]))
+        for (m, _, _), head, tail in zip(shown, heads, tails, strict=True):
             colour = "#d62728" if m.distance > FAR else "black"
             ax.annotate(
                 "", xy=tuple(head), xytext=tuple(tail), annotation_clip=False,
@@ -162,8 +217,9 @@ def headline(a: Arrows) -> str:
     """The comparison in one sentence, for the numbers page and the document's first page."""
     return (
         f"{len(a.moves):,} points drawn in both maps ({a.antigens:,} antigens, "
-        f"{len(a.moves) - a.antigens:,} sera) sit {a.fit.rmsd:.3f} units apart (RMSD) after the "
-        f"fit; {a.count(FAR):,} moved more than {FAR:g} unit and {a.count(THRESHOLD):,} more than "
+        f"{len(a.moves) - a.antigens:,} sera) sit {a.fit.rmsd:.3f} units apart (RMSD; RMedSD "
+        f"{a.rmedsd:.3f}) after the fit; {a.count(FAR):,} moved more than {FAR:g} unit and "
+        f"{a.count(THRESHOLD):,} more than "
         f"{THRESHOLD:g}"
     )
 
@@ -186,7 +242,8 @@ def summary(a: Arrows) -> dict[str, Any]:
         "slot": a.slot,
         "matched": len(a.moves), "antigens": a.antigens, "sera": len(a.moves) - a.antigens,
         "only_ref": a.only_ref, "only_new": a.only_new,
-        "rmsd": a.fit.rmsd, "median": a.quantile(0.5), "p95": a.quantile(0.95),
+        "rmsd": a.fit.rmsd, "rmedsd": a.rmedsd, "median": a.quantile(0.5),
+        "p95": a.quantile(0.95), "stress": a.stress,
         "max": max(m.distance for m in a.moves),
         "orientation": orientation(a),
         "rotation_deg": a.comparison["rotation_deg"], "reflected": a.comparison["reflected"],
