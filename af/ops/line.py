@@ -90,6 +90,8 @@ def _files(spec_path: Path, spec: TreeJobSpec | ChainJobSpec) -> dict[str, str]:
         if not chain.is_relative_to(base):
             raise ValueError(f"the chain file must sit under the spec's directory: {chain}")
         files[str(chain.relative_to(base))] = sha256_path(chain)
+        for path in _table_directory(chain, base):  # a chain of table files under the spec
+            files[str(path.relative_to(base))] = sha256_path(path)
     for pin in spec.pins:
         path = pin.path.resolve()
         if not path.is_relative_to(base):
@@ -101,6 +103,18 @@ def _files(spec_path: Path, spec: TreeJobSpec | ChainJobSpec) -> dict[str, str]:
             raise ValueError(f"{path}: sha256 {actual}, pinned {pin.sha256}")
         files[str(path.relative_to(base))] = actual
     return files
+
+
+def _table_directory(chain: Path, base: Path) -> list[Path]:
+    """Every file of the chain's ``[tables] directory`` when it lies under the spec's directory
+    (sent and re-hashed on the site); none when it is elsewhere (on the site already: the job's
+    tables_dir_digest check reads it there)."""
+    from af.chain.config import ChainSettings
+
+    directory = load_config(chain, ChainSettings).tables.directory
+    if directory is None or not directory.resolve().is_relative_to(base):
+        return []
+    return sorted(p.resolve() for p in directory.rglob("*") if p.is_file())
 
 
 def _shape(site: Site, kind: str) -> JobShape:
@@ -135,6 +149,8 @@ def launch_line(
     if spec_kind(spec_path) == "chain":
         spec = load_chain_spec(spec_path)
         shape = _shape(site, "chains")
+        if spec.time_minutes is not None:  # the spec's own limit, over the site's
+            shape = JobShape(shape.cpus, shape.memory_gb, spec.time_minutes)
     else:
         spec = load_spec(spec_path)
         shape = _shape(site, "trees")

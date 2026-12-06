@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -206,3 +207,101 @@ def test_the_tables_pin_must_be_the_chains_own(tmp_path) -> None:
     spec_path.write_text(text.split("[tables]")[0])
     with pytest.raises(job.JobError, match=f"the chain reads tables {TABLES}; the spec pins None"):
         chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def make_dir_chain(root: Path) -> Path:
+    """A chain of table files (AD/ae inputs): no tables dataset, a directory under the spec."""
+    from ..chain.synthetic import make_tables
+
+    make_tables(root / "tables", "h9-hi-test-lab", n_tables=3)
+    Store.create(root / "store")
+    chain = root / "chains" / "testlab" / "h9" / "main.toml"
+    chain.parent.mkdir(parents=True)
+    chain.write_text(
+        f'name = "h9-hi-test-lab"\nseed = 1\n[tables]\ndirectory = "{root / "tables"}"\n'
+        'group = "h9-hi-test-lab"\n[options]\nminimum_column_basis = "none"\nscratch_starts = 3\n'
+        + select_block(root)
+    )
+    (root / "run.toml").write_text(
+        'optimiser = "core"\nnumerics = "original"\nthreads = 1\npublish = false\n'
+        f'[paths]\nstore = "{root / "store"}"\nwork = "{root / "work"}"\n[runner]\nkind = "local"\n'
+    )
+    found = chainjob.values(chain, root / "run.toml")
+    spec = root / "dir-job.toml"
+    spec.write_text(
+        f'kind = "chain"\nchain = "chains/testlab/h9/main.toml"\nrun_config = "run.toml"\n'
+        f'dataset = "testlab/h9/main"\nsources = {found["sources"]}\n'
+        f'selection_digest = "{found["selection_digest"]}"\n'
+        f'tables_dir_digest = "{found["tables_dir_digest"]}"\ntarget = "new"\npins = []\n'
+    )
+    return spec
+
+
+def test_a_chain_of_table_files_pins_their_bytes(tmp_path) -> None:
+    """00-v35, 6 Dec: one digest over the files, not a pin per file."""
+    spec_path = make_dir_chain(tmp_path)
+    found = chainjob.values(
+        tmp_path / "chains" / "testlab" / "h9" / "main.toml", tmp_path / "run.toml"
+    )
+    assert found["sources"] == 3 and "tables" not in found
+    chainjob.check(chainjob.load_chain_spec(spec_path))
+    table = sorted((tmp_path / "tables").glob("*.ace"))[1]
+    table.write_bytes(table.read_bytes() + b" ")  # same table id, different bytes
+    with pytest.raises(job.JobError, match="the table files' digest is"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def test_the_dir_digest_goes_with_a_chain_of_table_files_only(tmp_path) -> None:
+    spec_path = make_dir_chain(tmp_path / "d")
+    text = spec_path.read_text()
+    spec_path.write_text("\n".join(x for x in text.splitlines() if "tables_dir_digest" not in x))
+    with pytest.raises(job.JobError, match="must pin tables_dir_digest"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    store_spec = make_chain(tmp_path / "s")
+    store_spec.write_text('tables_dir_digest = "' + "0" * 64 + '"\n' + store_spec.read_text())
+    with pytest.raises(job.JobError, match="for a chain of table files; this one reads a store"):
+        chainjob.check(chainjob.load_chain_spec(store_spec))
+
+
+def test_the_line_sends_table_files_under_the_spec(tmp_path) -> None:
+    from .sites import make_site
+
+    spec_path = make_dir_chain(tmp_path)
+    site, _ = make_site(tmp_path / "s")
+    site.write_text(site.read_text() + "[jobs.chains]\ncpus = 4\nmemory_gb = 2\ntime_minutes = 9\n")
+    sent = line.launch_line(spec_path, line.load_site(site)).splitlines()[1]
+    names = sorted(p.name for p in (tmp_path / "tables").glob("*.ace"))
+    assert all(f"tables/{name} (" in sent for name in names), sent
+
+
+def test_a_chain_spec_may_carry_its_own_time_limit(tmp_path) -> None:
+    """00-v35, 6 Dec: chains run 2 h to 17 h; the spec's limit wins over the site's."""
+    from .sites import make_site
+
+    spec_path = make_chain(tmp_path)
+    site, _ = make_site(tmp_path / "s")
+    site.write_text(
+        site.read_text() + "[jobs.chains]\ncpus = 16\nmemory_gb = 8\ntime_minutes = 120\n"
+    )
+    loaded = line.load_site(site)
+    assert "-c 16 --mem=8G -t 120 " in line.launch_line(spec_path, loaded)
+    spec_path.write_text("time_minutes = 1080\n" + spec_path.read_text())
+    text = line.launch_line(spec_path, loaded)
+    assert "-c 16 --mem=8G -t 1080 " in text and "limit 1080 min" in text
+    spec_path.write_text(spec_path.read_text().replace("time_minutes = 1080", "time_minutes = 0"))
+    with pytest.raises(Exception, match="time_minutes must be at least 1"):
+        chainjob.load_chain_spec(spec_path)
+
+
+def test_peak_memory_is_recorded_and_printed(tmp_path, capsys) -> None:
+    """07-v12, 6 Dec: o's sacct MaxRSS is blank, so each job records its own."""
+    spec_path = make_chain(tmp_path)
+    assert job.main([str(spec_path)]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"^PEAK MEMORY self=\d+ children=\d+ (KiB|bytes)$", out, re.M), out
+    store = Store.open(tmp_path / "store")
+    ref = store.current("chains", CHAIN)
+    launch = json.loads((store.version_dir(ref) / "PROVENANCE.json").read_text())["launch"]
+    assert launch["peak_memory"]["self"] > 0 and launch["peak_memory"]["unit"] in ("KiB", "bytes")
+    assert job.main([str(spec_path), "--check"]) == 1  # a refusal prints it too
+    assert "PEAK MEMORY" in capsys.readouterr().out
