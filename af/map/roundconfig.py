@@ -244,7 +244,14 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
         raise ConfigError(f"colouring.acmacs_data: {REPLACED}")
     _known(
         c,
-        {"source", "chart_names_sha256", "clade_tables", "keep_dead_rows", *_COLOURING_PATHS},
+        {
+            "source",
+            "chart_names_sha256",
+            "clade_tables",
+            "keep_dead_rows",
+            "vaccine_layer_fills",
+            *_COLOURING_PATHS,
+        },
         "colouring",
     )
     if "source" not in c:
@@ -260,6 +267,7 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
             **paths,
             chart_names_sha256=c.get("chart_names_sha256"),
             keep_dead_rows=c.get("keep_dead_rows", False),
+            vaccine_layer_fills=c.get("vaccine_layer_fills", False),
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
