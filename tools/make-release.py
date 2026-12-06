@@ -19,13 +19,21 @@ It makes ``<releases>/<sha12>/`` containing:
   are locked per platform:** if an earlier complete release in ``<releases>`` was built for
   this platform from a byte-identical environment.yml, the newest such release's
   ``conda-explicit.txt`` and pip-only pins are replayed exactly, with no solve, and the new
-  release's locks are checked to be identical to it. Otherwise (the first release on this
-  platform, a changed environment.yml, or ``--resolve``) environment.yml is solved afresh.
+  release's locks are checked to be identical to it. If environment.yml only **adds**
+  dependencies to the newest earlier release's (its channels and every other line kept), that
+  release's lock is replayed and *extended*: the added packages are installed with every
+  locked package frozen, and the new lock must be the old one plus packages only (nothing
+  moved, nothing removed), or the release stops. Any other change to environment.yml stops
+  the release unless ``--resolve`` is given; then, and for the first release on this
+  platform, environment.yml is solved afresh, and every package may move.
   A lock is never replayed on another platform: each site's releases dir is its own chain;
 - af installed into ``env`` **non-editable**, with the C++ optimiser built there using
   ``--cxx`` (recorded), in a clean environment. Compiler flags exported by your shell
   (LDFLAGS, CPPFLAGS, …) are not inherited;
-- checks: af and its compiled optimisers import from inside the release; ``af.run.smoke
+- checks: every runtime dependency af declares (pyproject.toml, with the extras installed)
+  is present at a version it accepts, so a dependency added to pyproject.toml but not to
+  environment.yml stops the release instead of being silently missing (a replay installs af
+  with ``--no-deps``); af and its compiled optimisers import from inside the release; ``af.run.smoke
   --local`` passes; the optimisers built here keep their arithmetic (below); every tool test
   passes with ``--require-tools`` (``UNPROVIDED_TOOLS`` excepted);
 - ``RELEASE.toml`` (commit, compiler, arithmetic, figure fonts, versions, host, time),
@@ -157,8 +165,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--resolve",
         action="store_true",
-        help="solve environment.yml afresh even when an earlier release on this platform has "
-        "the same environment.yml (by default its packages are replayed exactly)",
+        help="solve environment.yml afresh, every package free to move: needed when "
+        "environment.yml changed other than by adding dependencies; by default an earlier "
+        "release's packages are replayed exactly (or extended by the added ones)",
     )
     parser.add_argument(
         "--time-solve",
@@ -228,6 +237,9 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
     run(create, base_env)
     python = python_of(release)
     build_env = {**base_env, "PATH": f"{env / 'bin'}{os.pathsep}{base_env['PATH']}"}
+    if choice.extend:
+        step(f"adding {', '.join(choice.extend)}, every locked package frozen", "extend")
+        run(extend_command(args.micromamba, env, choice), base_env)
     if choice.replay:
         step("installing the locked pip-only packages", "pip_lock")
         pins = (choice.replay / PIP_FILE).read_text()
@@ -258,7 +270,8 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
     install = [python, "-m", "pip", "install", "--no-build-isolation", *no_deps, *source, *openmp]
     run([*install, f"{src}[{args.extras}]"], build_env, cwd=release)
 
-    step("verifying imports, linkage and the OpenMP runtime", "verify")
+    step("verifying requirements, imports, linkage and the OpenMP runtime", "verify")
+    verify_requirements(python, args.extras, build_env)
     verify_imports(release)
     verify_linkage(release)
     verify_one_openmp(python, build_env)
@@ -295,7 +308,10 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
         [str(args.micromamba), "env", "export", "--explicit", "--prefix", str(env)], base_env
     )
     pip = capture([python, "-m", "pip", "freeze"], build_env)
-    if choice.replay:
+    if choice.replay and choice.extend:
+        added = check_extension(choice.replay, lock, pip)
+        step(f"lock = {choice.replay.name}'s + {len(added)} package(s): {', '.join(added)}")
+    elif choice.replay:
         check_replay(choice.replay, lock, pip)
     (release / LOCK_FILE).write_text(lock)
     (release / PIP_FILE).write_text(pip)
@@ -355,6 +371,8 @@ class LockChoice:
     previous: Path | None  # the newest earlier release on this platform, for the package diff
     platform: str
     reason: str
+    extend: tuple[str, ...] = ()  # environment.yml's added dependencies, installed on the replay
+    channels: tuple[str, ...] = ()  # where the added ones come from: environment.yml's channels
 
 
 def earlier_releases(releases: Path, platform_name: str) -> list[Path]:
@@ -410,9 +428,94 @@ def choose_lock(
             return LockChoice(release, previous, platform_name, reason)
     if previous is None:
         reason = f"solved afresh: the first release on {platform_name} in {releases}"
-    else:
-        reason = f"solved afresh ({platform_name}): environment.yml changed since {previous.name}"
-    return LockChoice(None, previous, platform_name, reason)
+        return LockChoice(None, previous, platform_name, reason)
+    # Only the newest is extended: an older one's lock would also take back whatever moved since.
+    source = previous / "src" / "environment.yml"
+    old = source.read_text() if source.is_file() else ""
+    new = environment_yml.decode()
+    added, why = added_dependencies(old, new)
+    if added is None:
+        raise SystemExit(
+            f"environment.yml changed since {previous.name} other than by adding dependencies "
+            f"({why}). Pass --resolve to solve it afresh, every package free to move."
+        )
+    if not added:
+        reason = (
+            f"replayed the lock of {previous.name} ({platform_name}): environment.yml "
+            "differs in comments or layout only"
+        )
+        return LockChoice(previous, previous, platform_name, reason)
+    reason = (
+        f"extended the lock of {previous.name} ({platform_name}): environment.yml adds "
+        f"{', '.join(added)}"
+    )
+    channels = tuple(c for c in yaml_list(new, "channels") or [] if c != "nodefaults")
+    return LockChoice(previous, previous, platform_name, reason, tuple(added), channels)
+
+
+def yaml_list(text: str, key: str) -> list[str] | None:
+    """The items of a top-level ``key:`` list in environment.yml, comments dropped.
+
+    A deliberately small reader (make-release runs under the sites' bootstrap python, which may
+    lack a YAML library) for the one shape environment.yml has: ``key:`` at column 0, then
+    ``  - item`` lines. A nested item (``- pip:``) or any other line inside the list gives None:
+    not understood, so never extended from.
+    """
+    lines = text.splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if line.rstrip() == f"{key}:")
+    except StopIteration:
+        return None
+    items = []
+    for line in lines[start + 1 :]:
+        body = line.split("#", 1)[0].rstrip()
+        if not body:
+            continue
+        if not line[0].isspace():
+            break
+        item = body.strip()
+        if not item.startswith("- ") or item.endswith(":"):
+            return None
+        items.append(" ".join(item[2:].split()))
+    return items
+
+
+def yaml_frame(text: str) -> list[str]:
+    """environment.yml's lines outside the dependencies list, comments and blanks dropped."""
+    frame, inside = [], False
+    for line in text.splitlines():
+        body = line.split("#", 1)[0].rstrip()
+        if not body:
+            continue
+        if not line[0].isspace():
+            inside = body == "dependencies:"
+        if not inside:
+            frame.append(body)
+    return frame
+
+
+def added_dependencies(old: str, new: str) -> tuple[list[str] | None, str]:
+    """The dependencies ``new`` adds to ``old``, if that is ALL that changed; else None and why.
+
+    Channels, name and every other line must be the same, and every old dependency must still
+    be there, spelled the same (a changed bound is a change, not an addition)."""
+    old_deps, new_deps = yaml_list(old, "dependencies"), yaml_list(new, "dependencies")
+    if old_deps is None or new_deps is None:
+        return None, "a dependencies list this reader does not understand"
+    if yaml_frame(old) != yaml_frame(new):
+        return None, "lines outside the dependencies changed"
+    if gone := [dep for dep in old_deps if dep not in new_deps]:
+        return None, f"dependencies changed or removed: {', '.join(gone)}"
+    return [dep for dep in new_deps if dep not in old_deps], ""
+
+
+def extend_command(micromamba: Path, env: Path, choice: LockChoice) -> list[str]:
+    """Install the added dependencies into a replayed env, every package already there frozen."""
+    channels = [arg for channel in choice.channels for arg in ("-c", channel)]
+    return [
+        str(micromamba), "install", "--yes", "--quiet", "--prefix", str(env),
+        "--freeze-installed", "--override-channels", *channels, *choice.extend,
+    ]  # fmt: skip
 
 
 def pip_pins(freeze: str) -> dict[str, str]:
@@ -506,6 +609,30 @@ def check_replay(replayed: Path, lock: str, pip: str) -> None:
         raise SystemExit(f"the new env's {PIP_FILE} differs from {replayed.name}'s: not a replay")
 
 
+def check_extension(base: Path, lock: str, pip: str) -> list[str]:
+    """An extended replay must hold every package of ``base`` unchanged, and add packages only.
+
+    Returns the added conda packages (``name version build``). Anything moved or removed stops
+    the release: that is a new solve, which only ``--resolve`` may make."""
+    old_lines = {line for line in (base / LOCK_FILE).read_text().splitlines() if "://" in line}
+    new_lines = {line for line in lock.splitlines() if "://" in line}
+    old, new = lock_packages("\n".join(sorted(old_lines))), lock_packages("\n".join(new_lines))
+    if moved := [line for line in package_diff(old, new) if not line.startswith("+ ")]:
+        raise SystemExit(
+            f"the extended env's {LOCK_FILE} moved or removed {base.name}'s packages: "
+            + "; ".join(moved)
+        )
+    if missing := sorted(old_lines - new_lines):  # same name, version and build, other URL
+        raise SystemExit(f"the extended env's {LOCK_FILE} lacks {base.name}'s lines: {missing}")
+    added = [line.removeprefix("+ ") for line in package_diff(old, new)]
+    if not added:
+        raise SystemExit(f"an extension of {base.name} that added no conda package")
+    kept = set(without_af(pip))
+    if gone := [line for line in without_af((base / PIP_FILE).read_text()) if line not in kept]:
+        raise SystemExit(f"the extended env's {PIP_FILE} lost or changed {base.name}'s: {gone}")
+    return added
+
+
 def lock_packages(text: str) -> dict[str, tuple[str, str]]:
     """Package name -> (version, build), from the URLs of an explicit lock."""
     packages = {}
@@ -569,6 +696,62 @@ def clean_environment(args: argparse.Namespace) -> dict[str, str]:
     if args.cxx:
         env["CXX"] = args.cxx
     return env
+
+
+REQUIREMENTS_PROBE = """
+import sys, importlib.metadata as md
+try:
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+except ImportError:
+    from pip._vendor.packaging.requirements import Requirement
+    from pip._vendor.packaging.version import Version
+dist, extras = sys.argv[1], [e for e in sys.argv[2].split(",") if e]
+sys.path[:0] = sys.argv[3:]
+envs = [{"extra": e} for e in extras] or [{"extra": ""}]
+bad = []
+for text in md.requires(dist) or []:
+    req = Requirement(text)
+    if req.marker is not None and not any(req.marker.evaluate(env) for env in envs):
+        continue
+    try:
+        version = md.version(req.name)
+    except md.PackageNotFoundError:
+        bad.append(f"{req.name} (not installed)")
+        continue
+    if req.specifier and not req.specifier.contains(Version(version), prereleases=True):
+        bad.append(f"{req.name} {version} (wants {req.specifier})")
+    else:
+        print(f"{req.name} {version}")
+for line in bad:
+    print("MISSING", line)
+sys.exit(1 if bad else 0)
+"""
+
+
+def verify_requirements(
+    python: str,
+    extras: str,
+    env: dict[str, str],
+    dist: str = "acmacs-f",
+    search: Sequence[str] = (),  # extra sys.path entries: the tests' made-up distributions
+) -> None:
+    """Every requirement af declares (with these extras) is installed at a version it accepts.
+
+    A replay or extension installs af with ``--no-deps``, so a dependency added to
+    pyproject.toml alone would otherwise be silently absent from the release (00-v36)."""
+    result = subprocess.run(
+        [python, "-I", "-c", REQUIREMENTS_PROBE, dist, extras, *search],
+        env=env, capture_output=True, text=True,
+    )  # fmt: skip
+    missing = [line for line in result.stdout.splitlines() if line.startswith("MISSING ")]
+    if result.returncode != 0 or missing:
+        detail = "; ".join(m.removeprefix("MISSING ") for m in missing) or result.stderr.strip()
+        raise SystemExit(
+            f"af's declared requirements are not all in the release: {detail}. Add each to "
+            "environment.yml too (a replay installs af with --no-deps)."
+        )
+    print(f"== requirements: {len(result.stdout.splitlines())} present", flush=True)
 
 
 IMPORTS_PROBE = """
