@@ -15,6 +15,7 @@ import argparse
 import datetime as dt
 import json
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,7 @@ def build_geo(
     cutoff: dt.date | None = None,
     allow_empty: Collection[str] = (),
     sequence_pin: Path | None = None,
+    colour_config: Path | None = None,
 ) -> dict[str, Any]:
     """Write the geo figures, key and run record; returns the run record.
 
@@ -79,6 +81,9 @@ def build_geo(
     ``sequence_pin``: a past round's pin manifest (:mod:`af.seq.round_pin`), so its geo and stat
     count and colour only the sequence records that round held; its files join the matcher's
     provenance inputs, as the maps' do.
+
+    ``colour_config``: the round's ``maps.toml`` when the colour source above was taken from it
+    (:func:`maps_colour_source`, ``--maps-config``); recorded with its content hash.
 
     ``cutoff``: the day the data were fetched, for a window whose last month is not over (a
     monthly report, Q243). That month's page says so ("October 2026 (to 21 October)"); a cut-off
@@ -134,6 +139,11 @@ def build_geo(
         "coastline": {"path": str(coastline), "sha256": sha256_path(coastline)},
         "figure_config": {"path": str(figure_config), "sha256": sha256_path(figure_config)},
         "fonts": fonts.inputs(),
+        **(
+            {"colour_config": {"path": str(colour_config), "sha256": sha256_path(colour_config)}}
+            if colour_config is not None
+            else {}
+        ),
         "dot_rule": report.geo_rule,
         "merges": report.geo_merges,
         "merged_preparations": report.geo_merged_preparations,
@@ -209,6 +219,65 @@ def build_geo(
     return record
 
 
+@dataclass(frozen=True)
+class MapsColourSource:
+    """The colour source a round's maps read, for geo to read the same (``--maps-config``)."""
+
+    clade_tables: CladeTablesSource
+    clones: Path
+    sequence_pin: Path | None
+    config: Path
+
+
+def maps_colour_source(
+    maps_toml: Path, schemes: Mapping[str, str], af_data: Path, clones: Path | None = None
+) -> MapsColourSource:
+    """Geo's colours from the place the round's maps take theirs (Sarah, 6 Dec 2026: "Geo maps
+    should use colors from the same place as the maps for af"): ``maps.toml``'s ``[colouring]``
+    clade tables, nomenclature and sequence pin, one copy of each fact (design rule 6), rather
+    than the same facts repeated on geo's command line, where they can drift apart.
+
+    Refused, rather than guessed: a round with no store-coloured map (stand-in maps take their
+    colours from charts, which geo has none of); a store map with its own clade tables (geo has
+    one source per round); scheme names that are not exactly the store maps' ``clade_scheme``
+    set; and an ``af_data`` or nomenclature given to geo that differs from the maps'. A map's
+    subtype is known only from its chart, so the schemes are checked as a set, not per subtype.
+    """
+    from af.map.roundconfig import load_maps_config
+
+    config, _ = load_maps_config(maps_toml)
+    colouring = config.colouring
+    store_maps = [m for m in config.maps if config.colour_source(m) == "store"]
+    if not store_maps:
+        raise ValueError(
+            f"{maps_toml}: no map is coloured from the store, so there is no maps colour source "
+            "for geo to follow (stand-in maps take their colours from their charts)"
+        )
+    if missing := colouring.missing_for_store():
+        raise ValueError(f"{maps_toml}: [colouring] has no {', '.join(missing)}")
+    if own := [m.folder for m in store_maps if m.clade_tables is not None]:
+        raise ValueError(
+            f"{maps_toml}: these maps set their own clade_tables, and geo has one source per "
+            f"round: {', '.join(own)}"
+        )
+    map_schemes = sorted({m.clade_scheme for m in store_maps})
+    if sorted(set(schemes.values())) != map_schemes:
+        raise ValueError(
+            f"geo schemes {sorted(set(schemes.values()))} are not the store-coloured maps' "
+            f"{map_schemes} ({maps_toml})"
+        )
+    if config.af_data is not None and config.af_data.resolve() != Path(af_data).resolve():
+        raise ValueError(f"--af-data {af_data} is not the maps' af_data {config.af_data}")
+    assert colouring.clade_tables is not None and colouring.nomenclature is not None
+    if clones is not None and Path(clones).resolve() != colouring.nomenclature.resolve():
+        raise ValueError(
+            f"--clones {clones} is not the maps' [colouring] nomenclature {colouring.nomenclature}"
+        )
+    return MapsColourSource(
+        colouring.clade_tables, colouring.nomenclature, colouring.sequence_pin, Path(maps_toml)
+    )
+
+
 def _pairs(values: Sequence[str], what: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for value in values:
@@ -232,8 +301,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--af-data", type=Path, required=True, help="acmacs-f-data checkout")
-    parser.add_argument("--clones", type=Path, required=True, help="clade nomenclature clones")
+    parser.add_argument(
+        "--clones", type=Path,
+        help="clade nomenclature clones (with --maps-config: the maps' own, or the same path)",
+    )  # fmt: skip
     tables = parser.add_mutually_exclusive_group(required=True)
+    tables.add_argument(
+        "--maps-config", type=Path, metavar="MAPS_TOML",
+        help="colour as the round's maps do: [colouring] clade tables, nomenclature and sequence "
+        "pin from this maps.toml; --scheme must name the store-coloured maps' schemes",
+    )  # fmt: skip
     tables.add_argument(
         "--clade-tables", type=Path,
         help="a past round: the clade-tables snapshot it names (acmacs-f-data/clade-tables/<c>)",
@@ -269,17 +346,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     )  # fmt: skip
     parser.add_argument("--ignore-busy", action="store_true", help="diagnosis only")
     args = parser.parse_args(argv)
-    try:
-        source = CladeTablesSource(
-            args.clade_tables, args.clade_tables_live, args.clade_tables_into
-        )
-    except CladeTablesError as exc:
-        parser.error(f"{exc} (--clade-tables-live needs --clade-tables-into, and only it does)")
+    schemes = _pairs(args.scheme, "scheme")
+    clones, sequence_pin, colour_config = args.clones, args.sequence_pin, None
+    if args.maps_config is not None:
+        if args.sequence_pin is not None or args.clade_tables_into is not None:
+            parser.error("with --maps-config the sequence pin and clade tables are the maps'")
+        try:
+            maps = maps_colour_source(args.maps_config, schemes, args.af_data, args.clones)
+        except ValueError as exc:
+            parser.error(str(exc))
+        source, clones, sequence_pin = maps.clade_tables, maps.clones, maps.sequence_pin
+        colour_config = maps.config
+    else:
+        if clones is None:
+            parser.error("--clones is required without --maps-config")
+        try:
+            source = CladeTablesSource(
+                args.clade_tables, args.clade_tables_live, args.clade_tables_into
+            )
+        except CladeTablesError as exc:
+            parser.error(f"{exc} (--clade-tables-live needs --clade-tables-into, and only it does)")
     record = build_geo(
-        Store.open(args.store), args.af_data, args.clones, source, args.coastline,
-        args.first, args.last, args.figures, args.work, _pairs(args.scheme, "scheme"),
+        Store.open(args.store), args.af_data, clones, source, args.coastline,
+        args.first, args.last, args.figures, args.work, schemes,
         _pairs(args.slot, "slot"), args.figure_config, ignore_busy=args.ignore_busy,
-        cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=args.sequence_pin,
+        cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=sequence_pin,
+        colour_config=colour_config,
     )  # fmt: skip
     for slot, info in record["slots"].items():
         print(f"{slot:6s} {sum(info['drawn'].values()):6d} dots  {info['drawn']}")
