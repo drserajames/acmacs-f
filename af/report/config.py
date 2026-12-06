@@ -13,6 +13,7 @@ period is ordered, map sections have windows, and every pin names a slot the rep
 from __future__ import annotations
 
 import datetime as dt
+import re
 import zoneinfo
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -150,6 +151,17 @@ class Figures:
 
 
 @dataclass(frozen=True)
+class DeclaredCladeTables:
+    """A clade-tables commit some of the report's figures were coloured from besides the
+    report's one, declared with exactly those figures and the evidence (00-v34, 5 Dec 2026):
+    a past round whose shipped maps were styled from two commits. Opt-in; none by default."""
+
+    commit: str  # as the figures record it: "acmacs-data@<40 hex>"
+    slots: list[str]
+    why: str  # the evidence, e.g. the legend comparison it rests on
+
+
+@dataclass(frozen=True)
 class TreeMethod:
     """How an imported tree (its provenance says "not an af build") was aligned and built, which
     its ``tree.json`` does not record: declared, with the records it rests on (00, 19 Oct 2026).
@@ -170,6 +182,8 @@ class ReportConfig:
     figures: Figures = field(default_factory=Figures)
     # Tree dataset -> its declared method, for imported trees only; each must be drawn.
     imported_tree_methods: dict[str, TreeMethod] = field(default_factory=dict)
+    # Clade-tables commits beyond the report's one, each with its figures (none by default).
+    clade_tables: list[DeclaredCladeTables] = field(default_factory=list)
 
     def months(self) -> list[str]:
         """Every month of the report period, "YYYY-MM", first to last inclusive."""
@@ -357,6 +371,16 @@ def load(path: Path) -> ReportConfig:
     unknown_pins = sorted(set(cfg.figures.pins) - set(slots))
     if unknown_pins:
         problems.append(f"figures.pins: slots not in any section {unknown_pins}")
+    for i, d in enumerate(cfg.clade_tables):
+        where = f"clade_tables[{i}]"
+        if not re.fullmatch(r"acmacs-data@[0-9a-f]{40}(\+uncommitted\.[0-9a-f]{12})?", d.commit):
+            problems.append(f"{where}.commit: {d.commit!r} is not 'acmacs-data@<40 hex>'")
+        if not d.slots:
+            problems.append(f"{where}.slots: empty (name the figures this commit colours)")
+        if not d.why.strip():
+            problems.append(f"{where}.why: empty (cite the evidence)")
+    if len({d.commit for d in cfg.clade_tables}) != len(cfg.clade_tables):
+        problems.append("clade_tables: a commit is declared twice")
     for dataset, method in cfg.imported_tree_methods.items():
         where = f"imported_tree_methods.{dataset!r}"
         if any(not v.strip() for v in (method.region, method.model, method.source)):

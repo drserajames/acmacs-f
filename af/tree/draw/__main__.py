@@ -4,7 +4,8 @@ usage: python -m af.tree.draw CONFIG OVERRIDES OUT STORE [--cache DIR] [--jobs N
   CONFIG     config/trees.toml (this round's tree settings; each subtype pins its tree version)
   OVERRIDES  acmacs-f-data config/tree-figure/overrides.toml (named clade overrides)
   OUT        figure root; writes OUT/tree/<subtype>/report/af/figure.{pdf,i7.json,draw.json}
-             and the leaf book OUT/tree/<subtype>/book/af/book.{pdf,book.json}
+             and the leaf book OUT/tree/<subtype>/book/af/book.{pdf,book.json}, where a subtype's
+             leaf_book is on, and the text tree OUT/tree/<subtype>/text/af/tree.txt (always)
   STORE      the af store root; each pinned version is resolved and fully verified there, and
              recorded in the I7 as provenance.store_refs
   --cache    reuse a subtype's figure and book from DIR when its tree version, figure config and
@@ -49,7 +50,7 @@ def main(argv: list[str]) -> int:
             f"{subtype}: {r['rows']} rows, {len(r['clades_shown'])} clades, "
             f"{r['aa_label_filter']['labels']} labels, hidden {r['hidden']}, "
             f"flagged drawn {r['flagged_drawn']}, leaf names {r.get('leaf_names')}, "
-            f"book {r.get('book')}, cache: {reuse}",
+            f"book {r.get('book')}, cache: {reuse}, text {r.get('text')}",
             file=sys.stderr,
         )
     return 0

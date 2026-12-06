@@ -38,6 +38,7 @@ import json
 import math
 import sys
 import tomllib
+from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -551,6 +552,8 @@ def _map_stage(
     where = "figure provenance.inputs.colour_scheme"
     note.item(f"Colours: {_recorded(note, scheme, 'name', where, 'colour scheme')} "
               f"(source: {_recorded(note, scheme, 'source', where, 'colour source')})")  # fmt: skip
+    if scheme.get("source") == "store":
+        note.item(f"Clade tables: {_clade_tables(scheme)}")
     flags = fig.get("map", {}).get("flags") or []
     note.item("Flags: " + ("; ".join(flags) if flags else "none"))
     for category, n in note.undated.items():
@@ -1059,6 +1062,17 @@ def _geo_dots(note: Note, figures: list[dict[str, Any]]) -> None:
             note.item(f"{what}: " + (", ".join(said) if said else "none"))
 
 
+def _clade_tables(source: Mapping[str, Any]) -> str:
+    """The acmacs-data commit a figure's clade colours came from (Q435), as the report says it."""
+    label = source.get("clade_tables")
+    if not label:
+        return "no commit recorded (drawn before figures recorded it)"
+    repository, _, rest = str(label).partition("@")
+    commit, _, edits = rest.partition("+uncommitted.")
+    text = f"{repository} `{commit[:12]}`"
+    return f"{text} with uncommitted edits `{edits}` (Q438 b)" if edits else text
+
+
 def _geo_colours(
     note: Note, slot: str, prov: dict[str, Any], clade_key: dict[str, Any] | None
 ) -> None:
@@ -1074,7 +1088,8 @@ def _geo_colours(
         )
         note.item(
             f"Colours, subtype row {row}: scheme `{source.get('scheme')}` "
-            f"(source: {source.get('source')}); the user's tables: {tables or 'none'}"
+            f"(source: {source.get('source')}); the user's tables: {tables or 'none'}; "
+            f"clade tables: {_clade_tables(source)}"
         )
     read = {r.get("dataset") for r in prov.get("store_refs") or []}
     for key in ("clades_behind", "clades_same_content"):  # the build's, for every subtype

@@ -1754,6 +1754,23 @@ def build(
             if config.label_abbreviations is not None
             else None
         )
+        # A map's own clade_tables (opt-in, a past round styled from two commits): the same join,
+        # the user's tables read again from that snapshot, once per snapshot.
+        own_tables: dict[Any, StoreColours] = {}
+
+        def colours_for(cfg: MapConfig) -> StoreColours | None:
+            if colours is None or config.colour_source(cfg) != "store":
+                return None
+            if cfg.clade_tables is None:
+                return colours
+            if cfg.clade_tables not in own_tables:
+                try:
+                    tables = cfg.clade_tables.resolve()
+                except ValueError as exc:
+                    raise BuildError(f"{cfg.folder}: clade_tables: {exc}") from exc
+                own_tables[cfg.clade_tables] = colours.with_clade_tables(tables)
+            return own_tables[cfg.clade_tables]
+
         results = []
         for cfg in wanted:
             result = build_map(
@@ -1764,7 +1781,7 @@ def build(
                 vaccine_table=vaccine_list,
                 vaccine_defaults=vaccine_defaults,
                 created=created,
-                colours=colours if config.colour_source(cfg) == "store" else None,
+                colours=colours_for(cfg),
                 sera_markers=markers,
                 guard=guard,
                 fonts=fonts,
