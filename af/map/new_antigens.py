@@ -132,12 +132,18 @@ def _key(a: Any) -> tuple:
     return (a.name, a.reassortant, a.annotations, a.passage)
 
 
-def stored_new(chart: Chart, value: int, flags: Chart | None = None) -> set[int]:
-    """The antigens of ``chart`` whose stored new flag (``T.new``, ae's) is ``value``, read from
-    ``flags`` (default: ``chart`` itself). ae writes the flag when it styles a chart, so a pinned
-    round's flags are on its styled chart while the map is drawn from the chart before it; they
-    are matched by designation, as the stand-in clade labels are. An antigen the flag chart lacks,
-    or a designation it flags two ways, is an error: no flag is guessed."""
+def stored_flags(chart: Chart, flags: Chart | None = None) -> tuple[list[Any], int]:
+    """Each antigen's stored new flag (``T.new``, ae's), read from ``flags`` (default: ``chart``
+    itself), and how many were matched by the fallback below. ae writes the flag when it styles a
+    chart, so a pinned round's flags are on its styled chart while the map is drawn from the chart
+    before it. They are matched by designation, as the stand-in clade labels are.
+
+    ae also rewrites some passage fields between the two (a repeated run that grows each time the
+    chart is written), so antigens no designation matches are grouped by name, annotations,
+    reassortant and date, on both sides; a group with as many antigens on each side, all flagged
+    alike on the flag chart, takes that flag (which antigen pairs with which cannot change it).
+    The count is recorded. Any other group, or a designation flagged two ways, is an error: no
+    flag is guessed."""
     if flags is None:
         flags = chart
     flag_of: dict[tuple, Any] = {}
@@ -146,12 +152,41 @@ def stored_new(chart: Chart, value: int, flags: Chart | None = None) -> set[int]
         if key in flag_of and flag_of[key] != flag:
             raise ValueError(f"the flag chart marks one designation both {flag_of[key]} and {flag}")
         flag_of[key] = flag
-    missing = [i for i, a in enumerate(chart.antigens) if _key(a) not in flag_of]
-    if missing:
+    mine = {_key(a) for a in chart.antigens}
+    unmatched = [i for i, a in enumerate(chart.antigens) if _key(a) not in flag_of]
+    theirs: dict[tuple, list[Any]] = {}
+    for a in flags.antigens:
+        if _key(a) not in mine:
+            theirs.setdefault(_loose(a), []).append((a.extra.get("T") or {}).get("new"))
+    wanted: dict[tuple, int] = {}
+    for i in unmatched:
+        wanted[_loose(chart.antigens[i])] = wanted.get(_loose(chart.antigens[i]), 0) + 1
+
+    def pairs(key: tuple) -> bool:
+        flags_there = theirs.get(key, [])
+        return len(flags_there) == wanted[key] and len(set(flags_there)) == 1
+
+    unpaired = [i for i in unmatched if not pairs(_loose(chart.antigens[i]))]
+    if unpaired:
         raise ValueError(
-            f"{len(missing)} antigen(s) of the map are not in the chart that stores the new flags"
+            f"{len(unpaired)} antigen(s) of the map are not in the chart that stores the new"
+            " flags (by designation, or as a group alike by name, reassortant and date)"
         )
-    return {i for i, a in enumerate(chart.antigens) if flag_of[_key(a)] == value}
+    out = [
+        flag_of[_key(a)] if i not in unmatched else theirs[_loose(a)][0]
+        for i, a in enumerate(chart.antigens)
+    ]
+    return out, len(unmatched)
+
+
+def _loose(a: Any) -> tuple:
+    return (a.name, a.reassortant, a.annotations, a.date)
+
+
+def stored_new(chart: Chart, value: int, flags: Chart | None = None) -> set[int]:
+    """The antigens of ``chart`` whose stored new flag is ``value`` (:func:`stored_flags`)."""
+    found, _ = stored_flags(chart, flags)
+    return {i for i, flag in enumerate(found) if flag == value}
 
 
 def new_antigen_styles(
@@ -171,9 +206,11 @@ def new_antigen_styles(
     if len(previous) != len(tiers):
         raise ValueError(f"{len(previous)} previous maps for {len(tiers)} tiers")
     new_for = []
+    paired: int | None = None
     for each, prev in zip(tiers, previous, strict=True):
         if each.stored_new is not None:
-            new_for.append(stored_new(chart, each.stored_new, flags))
+            found, paired = stored_flags(chart, flags)
+            new_for.append({i for i, flag in enumerate(found) if flag == each.stored_new})
             continue
         if prev is None:
             raise ValueError(f"new antigen outline {each.name!r}: no previous map")
@@ -207,6 +244,8 @@ def new_antigen_styles(
                 "outline_width": t.outline_width,
                 "reason": t.reason,
                 **({"stored_new": t.stored_new} if t.stored_new is not None else {}),
+                # antigens whose flag was paired by name, reassortant and date (stored_flags)
+                **({"flags_paired_loosely": paired} if t.stored_new is not None else {}),
                 "new_since_previous_map": len(new_for[k]),
                 "drawn_new": drawn[k],
                 "first_titrated_after": sum(1 for w in first if w is not None and w > t.since),

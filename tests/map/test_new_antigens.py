@@ -1,5 +1,6 @@
 """af.map.new_antigens: interim reports' outlines for antigens new since the previous reports."""
 
+import dataclasses
 import datetime as dt
 from typing import Any
 
@@ -15,6 +16,7 @@ from af.map.new_antigens import (
     first_titrated,
     new_antigen_styles,
     outlines_on_page,
+    stored_flags,
     stored_new,
 )
 
@@ -126,6 +128,23 @@ def test_a_pinned_tier_takes_the_flag_the_chart_stores() -> None:
     assert {k: s.outline_width for k, s in styles.items()} == {"ag1": 3.0, "ag2": 3.0, "ag3": 6.0}
     with pytest.raises(ValueError, match="not in the chart that stores the new flags"):
         stored_new(chart(), 1, previous(c, 2))
+    # ae rewrote one passage between the drawn chart and the styled one: paired by name,
+    # reassortant and date, one-to-one, and counted
+    drawn = chart()
+    drawn.antigens[3] = dataclasses.replace(drawn.antigens[3], passage="XYXY", date="2025-04-01")
+    styled = flagged(chart(), {3: 1})
+    when = "2025-04-01"
+    styled.antigens[3] = dataclasses.replace(styled.antigens[3], passage="XYXYXY", date=when)
+    assert stored_flags(drawn, styled) == ([None, None, None, 1], 1)
+    # two preparations told apart only by the rewritten run: the group pairs when its flags agree
+    drawn.antigens[2] = dataclasses.replace(drawn.antigens[3], passage="XYXYZ")
+    styled.antigens[2] = dataclasses.replace(styled.antigens[3], passage="XYXYXYZ")
+    assert stored_flags(drawn, styled) == ([None, None, 1, 1], 2)
+    styled.antigens[2] = flagged(
+        Chart(styled.info, [styled.antigens[2]], [], styled.titres), {0: 2}
+    ).antigens[0]
+    with pytest.raises(ValueError, match="as a group alike by name, reassortant and date"):
+        stored_flags(drawn, styled)  # flagged two ways: which is which would matter
     with pytest.raises(ValueError, match="give one"):
         NewAntigenTier("x", VCM.since, 3.0, "r", {"lab-a-hi": "lab/a-hi/m@0123"}, stored_new=1)
     with pytest.raises(ValueError, match="1 or more"):
