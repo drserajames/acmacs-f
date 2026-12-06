@@ -40,7 +40,7 @@ from pathlib import Path
 
 from af.chain import gates
 from af.chain.__main__ import RunSettings
-from af.ops.job import NEW, JobError, Pin
+from af.ops.job import NEW, JobError, Pin, peak_memory
 from af.store import Store, StoreError, busy
 from af.store.work import Work
 from af.util.artefacts import sha256_path
@@ -79,8 +79,13 @@ class ChainJobSpec:
     """The dataset's CURRENT when the job starts; or ``target = "new"``."""
     target: str | None = None
     store_marker: str | None = None
+    time_minutes: int | None = None
+    """This chain's SLURM time limit, over the site's [jobs.chains] one: chains run from two
+    hours to seventeen (07-v12, 6 Dec 2026), so no one limit fits them all."""
 
     def __post_init__(self) -> None:
+        if self.time_minutes is not None and self.time_minutes < 1:
+            raise ValueError("time_minutes must be at least 1")
         if self.kind != KIND:
             raise ValueError(f"kind must be {KIND!r}, not {self.kind!r}")
         if (self.previous is None) == (self.target is None):
@@ -204,6 +209,7 @@ def run(spec: ChainJobSpec, spec_path: Path) -> str:
     if not report.passed:
         raise JobError("not published:\n  " + "\n  ".join(report.failed))
     launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
+    launch["peak_memory"] = peak_memory()  # through the chain and its gate
     ref = publish_chain(settings.paths.store, spec.dataset, root, launch=launch)
     after = gates.published(
         Store.open(settings.paths.store), ref, sources=spec.sources, previous=spec.previous
