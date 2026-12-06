@@ -35,7 +35,6 @@ Order, each step stopping the job on failure:
 from __future__ import annotations
 
 import logging
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -103,7 +102,7 @@ def _run_settings(spec: ChainJobSpec) -> RunSettings:
 def check(spec: ChainJobSpec) -> None:
     """Step 1. Raises :class:`JobError` listing every failure."""
     from af.chain.__main__ import check_tables_dataset, dataset_from_path
-    from af.chain.config import ChainConfigError, ChainSettings, load_chain_config
+    from af.chain.config import ChainConfigError, ChainSettings, selected_table_ids
 
     for note in spec.notes:
         log.info("NOTE: %s", note)
@@ -133,9 +132,7 @@ def check(spec: ChainJobSpec) -> None:
     _current(store, spec, failed)
     if spec.tables is not None:
         _tables(store, spec.tables, failed)
-    with tempfile.TemporaryDirectory() as scratch:  # the loader writes table charts there
-        cfg = load_chain_config(spec.chain, Path(scratch), tables_store=run.paths.store)
-        ids = [t.table_id for t in cfg.tables]
+    ids = selected_table_ids(spec.chain, run.paths.store)
     if len(ids) != spec.sources:
         failed.append(f"the chain selects {len(ids)} tables, not the spec's {spec.sources}")
     digest = gates.selection_digest(ids)

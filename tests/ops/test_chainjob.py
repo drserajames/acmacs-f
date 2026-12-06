@@ -69,6 +69,24 @@ def test_the_job_checks_runs_gates_and_publishes(tmp_path) -> None:
     chainjob.check(chainjob.load_chain_spec(spec_path))
 
 
+def _tree(root: Path) -> dict[str, tuple[int, int]]:
+    return {
+        str(path.relative_to(root)): (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_selected_table_ids_writes_nothing(tmp_path) -> None:
+    """The loader writes table charts; reading a selection must not, anywhere we can see."""
+    from af.chain.config import selected_table_ids
+
+    make_chain(tmp_path)
+    before = _tree(tmp_path)
+    ids = selected_table_ids(tmp_path / "chains" / f"{CHAIN}.toml", tmp_path / "store")
+    assert ids == IDS
+    assert _tree(tmp_path) == before
+
+
 def test_a_job_that_published_nothing_fails(tmp_path, monkeypatch) -> None:
     """The false pass the published gate exists for: publish hands back the old version."""
     spec_path = make_chain(tmp_path)
