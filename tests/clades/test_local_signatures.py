@@ -106,3 +106,14 @@ def test_clades_json_signatures_refuses_a_name_defined_twice_differently(tmp_pat
     path.write_text(json.dumps({SUBTYPE: entries}))
     with pytest.raises(ImportError_, match="twice"):
         clades_json_signatures(path)
+
+
+def test_a_name_not_read_may_be_defined_twice(tmp_path: Path) -> None:
+    """A past commit's contradiction in a name the caller never uses stops nothing; in a name it
+    reads, it is still refused."""
+    path = tmp_path / "clades.json"
+    entries = [{"N": "P.9", "aa": "20V"}, {"N": "P.9", "aa": "20K"}, {"N": "P.8", "aa": "40T"}]
+    path.write_text(json.dumps({SUBTYPE: entries}))
+    assert clades_json_signatures(path, names={SUBTYPE: {"P.8"}}) == {SUBTYPE: {"P.8": ("40T",)}}
+    with pytest.raises(ImportError_, match="'P.9' twice"):
+        clades_json_signatures(path, names={SUBTYPE: {"P.8", "P.9"}})

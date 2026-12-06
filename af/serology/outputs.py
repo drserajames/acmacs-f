@@ -66,6 +66,7 @@ from af.util.artefacts import sha256_path
 from af.util.subtypes import Subtype, SubtypeError, subtypes
 
 if TYPE_CHECKING:
+    from af.clades.snapshot import CladeTables
     from af.map.colouring import StoreColours
 
 
@@ -77,6 +78,7 @@ class SubtypeColouring:
     clade_set: CladeSet
     group_set: GroupSet | None = None
     inputs: tuple[ExternalInput, ...] = ()  # the user's tables the scheme was read from
+    source: str = ""  # "acmacs-data@<commit>": the clade-tables snapshot the scheme came from
 
 
 @dataclass
@@ -460,7 +462,7 @@ def labelled_rows() -> tuple[str, ...]:
 def clade_colouring(
     store: Store,
     clones: Path,
-    acmacs_data: Path,
+    tables: CladeTables,
     schemes: Mapping[str, str],
 ) -> dict[str, SubtypeColouring]:
     """Per subtype row, the clade colouring geo uses (Sarah, Q46: by clade for now).
@@ -468,21 +470,21 @@ def clade_colouring(
     ``schemes`` names the scheme per subtype row (``af/subtypes.toml`` key: ``{"h3":
     "clades-v10", "bvic": "clades-v2"}``). A row without clade labels (B/Yam) is an error
     naming the reason, never an empty scheme. The user's schemes and groups are read once, from
-    ``acmacs_data``, on this run (:func:`af.clades.importer.read_user_clades`), the same path
-    the antigenic maps use, so geo and maps cannot colour a clade differently; see
+    the clade-tables snapshot ``tables``, on this run (:func:`af.clades.importer.read_user_clades`),
+    the same path the antigenic maps use, so geo and maps cannot colour a clade differently; see
     :func:`subtype_colouring`.
 
     This is the seam for other colourings later (the antigenic maps' extra colouring):
     anything that yields a :class:`SubtypeColouring`.
     """
-    user = read_clade_tables(store, clones, acmacs_data, list(schemes))
+    user = read_clade_tables(store, clones, tables, list(schemes))
     return {row: subtype_colouring(store, clones, user, row, name) for row, name in schemes.items()}
 
 
 def read_clade_tables(
     store: Store,
     clones: Path,
-    acmacs_data: Path,
+    tables: CladeTables,
     rows: Sequence[str],
     clade_refs: Mapping[str, StoreRef] | None = None,
 ) -> UserClades:
@@ -497,7 +499,7 @@ def read_clade_tables(
 
     refs = clade_refs or {}
     return read_user_clades(
-        acmacs_data,
+        tables,
         {_labelled(row).name: clade_set_of(store, clones, row, refs.get(row)) for row in rows},
     )
 
@@ -523,6 +525,7 @@ def subtype_colouring(
         clade_set_of(store, clones, row, clade_ref),
         user.group_set(name),
         inputs=user.inputs,
+        source=user.source,
     )
 
 
