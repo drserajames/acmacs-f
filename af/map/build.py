@@ -715,12 +715,22 @@ def recorded_orientation(chart: Chart, cfg: MapConfig) -> Orientation:
             'orientation the chart records (orientation_reference "recorded")'
         )
     t = chart.projections[0].transformation
-    det = 1.0 if t is None else float(np.linalg.det(t))
+    if t is None:
+        # An af-built chart (a chain's) stores no transformation, and "recorded" would then
+        # silently mean "as the optimiser left it", not the round's hand orientation the setting
+        # promises (07-chains; 00-v35, 6 Dec 2026: raise, rule 4). Measured on 6 Dec: no config
+        # in use draws such a chart with "recorded".
+        raise BuildError(
+            f'{cfg.folder}: orientation_reference "recorded" needs a chart that records an '
+            "orientation, and this chart stores no transformation (an af-built chart never does);"
+            " orient it to the previous round instead"
+        )
+    det = float(np.linalg.det(t))
     try:
         return recorded(
             t,
             f"{cfg.folder}: recorded in its chart",
-            {"transformation": None if t is None else [float(v) for v in np.ravel(t)],
+            {"transformation": [float(v) for v in np.ravel(t)],
              "transformation_det": round(det, 6),
              "drawn_as": "layout @ t, y down (as ae and kateri draw it), shown y up"},
         )  # fmt: skip
