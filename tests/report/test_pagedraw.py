@@ -1,0 +1,151 @@
+"""The printed page compared as drawing (af.report.compare.pagedraw), on synthetic pages only."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from af.report.compare import pagedraw, pagetext, pixels
+
+RED, BLUE = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+
+
+def _page(path: Path, shapes: list[dict[str, Any]], compound: bool = False) -> Path:
+    """A one-page PDF of circles: each shape has an xy centre, a fill and an edge width.
+
+    ``compound`` paints all the circles as one path of many subpaths, as ae does, rather than
+    one path each, as matplotlib does."""
+    import matplotlib
+
+    matplotlib.use("pdf")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Circle, PathPatch
+    from matplotlib.path import Path as MPath
+
+    fig = plt.figure(figsize=(4, 4), dpi=72)
+    fig.text(0.05, 0.95, "Panel of invented points")  # pdfpair pairs pages by heading
+    ax = fig.add_axes((0, 0, 1, 0.9))
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    ax.axis("off")
+    if compound:
+        paths = [MPath.circle(s["xy"], 0.3) for s in shapes]
+        first = shapes[0]
+        ax.add_patch(PathPatch(MPath.make_compound_path(*paths), facecolor=first["fill"],
+                               edgecolor="black", linewidth=first["edge"]))  # fmt: skip
+    else:
+        for s in shapes:
+            ax.add_patch(Circle(s["xy"], 0.3, facecolor=s["fill"], edgecolor="black",
+                                linewidth=s["edge"]))  # fmt: skip
+    with matplotlib.rc_context({"pdf.fonttype": 42}):  # Type 3 text reads with no spaces
+        fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
+def _circles(n: int, fill: tuple[float, ...] = RED, edge: float = 0.5) -> list[dict[str, Any]]:
+    return [{"xy": (1 + i, 5), "fill": fill, "edge": edge} for i in range(n)]
+
+
+def _values(new: Path, ref: Path) -> dict[str, Any]:
+    checks, _ = pagedraw.compare_drawings(
+        pagedraw.read_drawing(new, 1), pagedraw.read_drawing(ref, 1)
+    )
+    return {c["check"]: c for c in checks}
+
+
+def test_a_colour_is_the_same_however_many_digits_wrote_it() -> None:
+    assert pagedraw.colour((0.701961, 0.701961, 0.988235)) == "#b3b3fc"
+    assert pagedraw.colour((0.7019607843, 0.7019607843, 0.9882352941)) == "#b3b3fc"
+    assert pagedraw.colour(0.8) == pagedraw.colour((0.8,)) == pagedraw.colour((0.8, 0.8, 0.8))
+    assert pagedraw.colour((0.0, 0.0, 0.0, 1.0)) == "#000000"  # CMYK black
+    assert pagedraw.colour(None) is None and pagedraw.colour("P0") is None
+
+
+def test_the_same_page_differs_in_nothing(tmp_path: Path) -> None:
+    page = _page(tmp_path / "a.pdf", _circles(5))
+    by = _values(page, page)
+    assert all(by[n]["ok"] is True for n in pagedraw.DRAW_CHECKS[:-1])
+    assert by[pagedraw.EXTENT]["value"] == 0.0 and by[pagedraw.EXTENT]["ok"] is None
+
+
+def test_one_point_in_another_colour_fails_on_both_sides(tmp_path: Path) -> None:
+    ref = _page(tmp_path / "ref.pdf", _circles(5))
+    new = _page(tmp_path / "new.pdf", _circles(4) + [{"xy": (5, 5), "fill": BLUE, "edge": 0.5}])
+    by = _values(new, ref)
+    assert (
+        by[pagedraw.FILLS_REF]["items"] == ["#ff0000 x1"] and by[pagedraw.FILLS_REF]["ok"] is False
+    )
+    assert by[pagedraw.FILLS_NEW]["items"] == ["#0000ff x1"]
+    assert by[pagedraw.STROKES_REF]["ok"] is True and by[pagedraw.STROKES_NEW]["ok"] is True
+
+
+def test_a_bold_outline_fails_as_a_stroke_width(tmp_path: Path) -> None:
+    """New-antigen outlines: the same points, two of them stroked six times wider."""
+    ref = _page(tmp_path / "ref.pdf", _circles(3) + _circles(2, edge=3.0))
+    new = _page(tmp_path / "new.pdf", _circles(5))
+    by = _values(new, ref)
+    assert by[pagedraw.STROKES_REF]["items"] == ["3.00 x2"]
+    assert by[pagedraw.STROKES_NEW]["items"] == ["0.50 x2"]
+    assert by[pagedraw.FILLS_REF]["ok"] is True  # same colours, same count
+
+
+def test_shapes_count_alike_whether_painted_together_or_apart(tmp_path: Path) -> None:
+    """ae paints many points in one operation, matplotlib one each: the page is the same."""
+    apart = _page(tmp_path / "apart.pdf", _circles(4))
+    together = _page(tmp_path / "together.pdf", _circles(4), compound=True)
+    assert pagedraw.read_drawing(together, 1).fills["#ff0000"] == 4
+    by = _values(together, apart)
+    assert all(by[n]["ok"] is True for n in pagedraw.DRAW_CHECKS[:-1])
+
+
+def test_a_moved_drawing_is_reported_not_gated(tmp_path: Path) -> None:
+    ref = _page(tmp_path / "ref.pdf", _circles(3))
+    new = _page(tmp_path / "new.pdf", [{**c, "xy": (c["xy"][0] + 2, 5)} for c in _circles(3)])
+    by = _values(new, ref)
+    assert by[pagedraw.EXTENT]["value"] == pytest.approx(57.6, abs=0.5)  # 2 of 10 units of 288 pt
+    assert by[pagedraw.EXTENT]["ok"] is None and by[pagedraw.FILLS_REF]["ok"] is True
+
+
+def test_an_empty_side_has_no_extent_to_compare() -> None:
+    empty = pagedraw.Drawing(pagedraw.Counter(), pagedraw.Counter(), None)
+    some = pagedraw.Drawing(pagedraw.Counter({"#ff0000": 1}), pagedraw.Counter(), (0, 0, 1, 1))
+    assert math.isnan(pagedraw.extent_moved(some, empty))
+    assert pagedraw.extent_moved(empty, empty) == 0.0
+
+
+def test_read_drawings_reads_every_page_once(tmp_path: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("pdf")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    with PdfPages(tmp_path / "two.pdf") as out:
+        for colour in (RED, BLUE):
+            fig = plt.figure(figsize=(2, 2), dpi=72)
+            fig.add_artist(plt.Circle((0.5, 0.5), 0.2, color=colour))
+            out.savefig(fig)
+            plt.close(fig)
+    pages = pagedraw.read_drawings(tmp_path / "two.pdf")
+    assert [set(p.fills) - {"#ffffff"} for p in pages] == [{"#ff0000"}, {"#0000ff"}]
+
+
+@pytest.mark.tool(pagetext.PDFTOTEXT)
+@pytest.mark.tool(pagetext.QPDF)
+@pytest.mark.tool(pixels.PDFTOPPM)
+def test_an_unreadable_page_still_compares_its_drawing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tree pages STOP on text; their drawing (widths, colours) is still checked."""
+    ref = _page(tmp_path / "ref.pdf", _circles(5))
+    new = _page(tmp_path / "new.pdf", _circles(4) + [{"xy": (5, 5), "fill": BLUE, "edge": 0.5}])
+    monkeypatch.setattr(pagetext, "unreadable_why", lambda pdf, page, text: "too dense")
+    (row,) = pagetext.compare_pdfs(new, ref, set())
+    by = {c["check"]: c for c in row["page_checks"]}
+    assert pagetext.page_status(row["page_checks"], "FAIL") == pagetext.STOP
+    assert by[pagedraw.FILLS_NEW]["items"] == ["#0000ff x1"]
+    assert row["drawing"]["extent_new"] is not None

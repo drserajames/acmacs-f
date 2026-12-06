@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.report.compare import ae_hash, geo, maps, pagetext, provenance, sidebyside, trees
+from af.report.compare import ae_hash, geo, maps, pagedraw, pagetext, provenance, sidebyside, trees
 from af.report.compare import stat as stat_compare
 from af.report.compare.tables import (
     TABLE_CHECKS,
@@ -594,6 +594,7 @@ def compare_report(
         *STAT_CHECKS,
         *TABLE_CHECKS,
         *pagetext.PAGE_CHECKS,
+        *pagedraw.DRAW_CHECKS,
     ]
     unknown = sorted(known - set(valid))
     if unknown:
@@ -1157,11 +1158,12 @@ PAGE_DETAIL = {
 
 def _page_lines(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """The printed pages' table, and a note naming what differs on every failing check."""
-    names = pagetext.PAGE_CHECKS
+    names = (*pagetext.PAGE_CHECKS[:-1], *pagedraw.DRAW_CHECKS, pagetext.PIXELS)
     lines = [
-        "Printed pages, as text (af.report.compare.pagetext): any difference fails; a page whose "
-        "text cannot be read is a STOP. Pixel differences (separate blobs, and the box "
-        "holding them) are reported, not gated.", "",
+        "Printed pages, as text (af.report.compare.pagetext) and as drawing "
+        "(af.report.compare.pagedraw: shapes per fill colour, per stroke width): any difference "
+        "fails; a page whose text cannot be read is a STOP. The drawn extent and pixel "
+        "differences (separate blobs, and the box holding them) are reported, not gated.", "",
         "| Page | ref / new | Heading | Status | " + " | ".join(names) + " |",
         "|---|---|---|---|" + "---|" * len(names),
     ]  # fmt: skip
@@ -1187,6 +1189,11 @@ def _page_lines(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
                 continue
             if c["check"] in PAGE_DETAIL:
                 notes.append(f"- {row['slot']} / {c['check']}: {detail[PAGE_DETAIL[c['check']]]}")
+            elif c["check"] in pagedraw.DRAW_CHECKS and c.get("items"):
+                shown = c["items"][: pagetext.EXAMPLES]
+                more = len(c["items"]) - len(shown)
+                notes.append(f"- {row['slot']} / {c['check']}: {shown}"
+                             + (f" and {more} more" if more else ""))  # fmt: skip
             elif c["check"] == pagetext.ORDER:
                 order = f"reference {detail['order_reference']}; new {detail['order_new']}"
                 notes.append(f"- {row['slot']} / {c['check']}: {order}")

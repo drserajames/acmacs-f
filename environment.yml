@@ -41,5 +41,6 @@ dependencies:
   - openpyxl >=3.1
   - xlrd >=2.0.1
   - brotli-python >=1.1  # conda-forge name of the brotli Python bindings
+  - pdfminer.six >=20260107  # the printed page's drawing in the report compare (Q471); pulls cryptography
   - cartopy >=0.23       # the `geo` extra
   - pyshp >=2.3          # the `geo` extra (shapefiles)
