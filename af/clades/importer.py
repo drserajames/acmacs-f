@@ -18,6 +18,8 @@ Two things are worth carrying over and two are not:
   or drop it. How many there are depends on the file read, so none is counted here: run the
   importer over the file in question (INVENTORY E §2.3 counted the file of its day; the
   file has changed since, and a count copied from there has misled since).
+  A round whose legends should still show such a colour row (ae's legends do, with a count
+  of 0) opts in with ``keep_dead_rows``: the row is kept as a legend row that matches nothing.
 
 A group is carried whether or not any colour row names it. A group that no colour scheme
 names paints nothing, and is not a dead row: it is not listed in the report.
@@ -87,6 +89,10 @@ class ImportReport:
     renamed: list[tuple[str, str, str]] = field(default_factory=list)
     repeated: list[DeadRow] = field(default_factory=list)
     """Rows that repeat an earlier row of the same name exactly: kept once, listed here."""
+    dead_colour_rows: dict[tuple[str, str], list[dict[str, str]]] = field(default_factory=dict)
+    """The dead rows of the colour tables, as they were written (order, key = the row's name,
+    legend, colour): not in any scheme, but at hand for a caller that opts to keep them as
+    legend rows that match nothing (:func:`read_user_clades`, ``keep_dead_rows``)."""
 
     def summary(self) -> str:
         lines = [
@@ -277,10 +283,15 @@ def import_semantic_clades(
                         )
                     )
                     continue
+                dead_before = len(report.dead)
                 resolved = _resolve(
                     name, mapping, clade_set, report, subtype, index, name, table, local=local_names
                 )
                 if isinstance(resolved, _Unresolved):
+                    if len(report.dead) > dead_before:
+                        report.dead_colour_rows.setdefault((subtype, table), []).append(
+                            {"order": str(index), "key": name, "legend": legend, "colour": colour}
+                        )
                     continue
                 if resolved != name:
                     report.renamed.append((subtype, name, str(resolved)))
@@ -543,6 +554,7 @@ def read_user_clades(
     clade_sets: Mapping[str, CladeSet],
     *,
     legacy_names: Mapping[str, Mapping[str, str]] | None = None,
+    keep_dead_rows: bool = False,
 ) -> UserClades:
     """Read the user's schemes and groups from a clade-tables snapshot, for these clade sets.
 
@@ -556,6 +568,11 @@ def read_user_clades(
 
     The files are checked against the snapshot's record before and after parsing; a file
     changed mid-read is refused rather than recorded under a hash that does not describe it.
+
+    ``keep_dead_rows`` (opt-in, a fidelity setting; off by default) keeps each dead colour
+    row in its scheme, in its own place, as a legend row that matches nothing: the legend
+    shows it with a count of 0, as ae's legend did, instead of leaving it out. It colours
+    nothing either way, and it is still listed in ``report.dead``.
     """
     from af.clades.snapshot import CladeTablesError
 
@@ -576,9 +593,15 @@ def read_user_clades(
     except CladeTablesError as exc:
         raise UserCladesError(f"changed while being read: {exc}; run again") from exc
     schemes: dict[str, dict[str, ColourScheme]] = {subtype: {} for subtype in clade_sets}
-    for (subtype, table), rows in sorted(report.colour_rows.items()):
+    dead = report.dead_colour_rows if keep_dead_rows else {}
+    for subtype, table in sorted(report.colour_rows.keys() | dead.keys()):
         if subtype not in clade_sets:
             continue
+        kept_dead = dead.get((subtype, table), [])
+        rows = sorted(
+            [*report.colour_rows.get((subtype, table), []), *kept_dead],
+            key=lambda row: int(row["order"]),
+        )
         schemes[subtype][table] = scheme_from_rows(
             [(f"{subtype} {table} row {row['order']}", row) for row in rows],
             subtype,
@@ -586,6 +609,7 @@ def read_user_clades(
             clade_sets[subtype],
             report.groups.get(subtype),
             paths[0],
+            matches_nothing={row["key"] for row in kept_dead},
         )
     groups = {subtype: group for subtype, group in report.groups.items() if subtype in clade_sets}
     return UserClades(schemes, groups, report, before, tables.label)

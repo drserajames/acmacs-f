@@ -682,9 +682,11 @@ def test_map_colours_read_the_pinned_versions(tmp_path: Path, syn: Any, monkeypa
     assert store.current("clades", "h3").version != pinned_clades
 
     # the user's colour tables are not what this test is about
-    monkeypatch.setattr("af.serology.outputs.read_clade_tables", lambda *args: None)
+    monkeypatch.setattr("af.serology.outputs.read_clade_tables", lambda *args, **kwargs: None)
     tables = types.SimpleNamespace(resolve=lambda: None)
-    cfg: Any = types.SimpleNamespace(nomenclature=tmp_path, clade_tables=tables)
+    cfg: Any = types.SimpleNamespace(
+        nomenclature=tmp_path, clade_tables=tables, keep_dead_rows=False
+    )
     rules = matching_rules(
         write_af_data(tmp_path / "af-data", submitters="", number="", equivalents="")
     )
