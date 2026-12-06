@@ -27,6 +27,7 @@ from af.util.subtypes import subtypes
 
 from . import aliases
 from .model import Antigen, Serum, Table
+from .names import Name
 from .passage import PassageParser
 from .rules import Rules
 
@@ -347,19 +348,46 @@ def _make_table(
     )
 
 
+def named(
+    rules: Rules,
+    raw_name: str,
+    raw_passage: str,
+    *,
+    subtype: str,
+    applies_to: str,
+    passages: PassageParser,
+    warnings: list[str],
+) -> tuple[Name, str | None, str]:
+    """A CDC row's strain name and passage, read the one way both CDC formats (this TSV and the
+    season files, ``af.tables.cdc_season``) share: (name, the rename that applied, passage)."""
+    name, renamed = aliases.parse_name(
+        rules, raw_name, lab=LAB, subtype=subtype, applies_to=applies_to, warnings=warnings
+    )
+    passage = passages.parse(raw_passage)
+    warnings.extend(passage.problems)
+    return name, renamed, passage.text
+
+
+def token_titre(raw: str, assay: str, rules: Rules) -> tuple[bool, str | None]:
+    """(True, titre or None when discarded) when a titre_tokens rule reads ``raw``, else
+    (False, None): what a plain number may be is the format's own rule."""
+    if (rule := rules.titre_tokens.find(raw, lab=LAB, assay=assay)) is None:
+        return False, None
+    return True, None if rule["titre"] == "*" else rule["titre"]
+
+
 def _antigen(
     row: dict[str, str], subtype: str, rules: Rules, passages: PassageParser, warnings: list[str]
 ) -> tuple[Antigen, tuple[str, ...]]:
-    name, renamed = aliases.parse_name(
+    name, renamed, passage = named(
         rules,
         row["ag_strain_name"],
-        lab=LAB,
+        row["ag_passage"],
         subtype=subtype,
         applies_to="antigen",
+        passages=passages,
         warnings=warnings,
     )
-    passage = passages.parse(row["ag_passage"])
-    warnings.extend(passage.problems)
     harvest = (
         _iso_date(row["ag_date_harvested"], "ag_date_harvested")
         if row["ag_date_harvested"]
@@ -368,8 +396,8 @@ def _antigen(
     antigen = Antigen(
         name=name.name,
         raw_name=row["ag_strain_name"],
-        passage=passage.text,
-        passage_class=passages.passage_class(passage.text),
+        passage=passage,
+        passage_class=passages.passage_class(passage),
         passage_date=harvest,
         date=_iso_date(row["ag_collection_date"], "ag_collection_date")
         if row["ag_collection_date"]
@@ -391,16 +419,15 @@ def _antigen(
 def _serum(
     row: dict[str, str], subtype: str, rules: Rules, passages: PassageParser, warnings: list[str]
 ) -> tuple[Serum, tuple[str, ...], str]:
-    name, renamed = aliases.parse_name(
+    name, renamed, passage = named(
         rules,
         row["sr_strain_name"],
-        lab=LAB,
+        row["sr_passage"],
         subtype=subtype,
         applies_to="serum",
+        passages=passages,
         warnings=warnings,
     )
-    passage = passages.parse(row["sr_passage"])
-    warnings.extend(passage.problems)
     raw_lot, lot_rule = aliases.serum_lot(rules, row["sr_lot"], lab=LAB, ferret=row["sr_ferret"])
     if lot_rule is not None:
         warnings.append(f"serum lot {row['sr_lot']!r} restored as {raw_lot!r} by {lot_rule.where}")
@@ -417,8 +444,8 @@ def _serum(
         name=name.name,
         raw_name=row["sr_strain_name"],
         serum_id=f"CDC {lot}",
-        passage=passage.text,
-        passage_class=passages.passage_class(passage.text),
+        passage=passage,
+        passage_class=passages.passage_class(passage),
         passage_date=harvest,
         reassortant=name.reassortant,
         annotations=name.annotations + (["BOOSTED"] if boosted == "TRUE" else []),
@@ -465,8 +492,9 @@ def _lineage(row: dict[str, str], column: str) -> str:
 def _titre(row: dict[str, str], assay: str, rules: Rules) -> str | None:
     """The reading as a titre string, or None when a rule discards it."""
     raw = row["titer_value"]
-    if (rule := rules.titre_tokens.find(raw, lab=LAB, assay=assay)) is not None:
-        return None if rule["titre"] == "*" else rule["titre"]
+    found, titre = token_titre(raw, assay, rules)
+    if found:
+        return titre
     if PLAIN_TITRE.fullmatch(raw) and (raw[0] in "<>" or int(raw) >= 10):
         return raw
     raise CDCFormatError(f"line {row['_line']}: titre {raw!r} matches no titre_tokens rule")

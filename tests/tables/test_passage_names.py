@@ -91,3 +91,63 @@ def test_two_digit_year_pivots_on_the_test_year_and_is_reported_without_one(rule
     ).name.endswith("/1995")
     unpivoted = names.parse("A/EXAMPLETOWN/5/29", "A(H3N2)", rules.reassortants, "CDC")
     assert any("four-digit year" in p for p in unpivoted.problems)
+
+
+@pytest.mark.parametrize(
+    ("raw", "name"),
+    [
+        # zeros inside an alphanumeric code are part of the code: GISAID names keep them
+        ("A/EXAMPLETOWN/06EXAMPLE/2029", "A(H3N2)/EXAMPLETOWN/06EXAMPLE/2029"),
+        ("A/EXAMPLETOWN/0123EXAMPLE9/2029", "A(H3N2)/EXAMPLETOWN/0123EXAMPLE9/2029"),
+        # an all-digit part loses its padding wherever it sits
+        ("A/EXAMPLETOWN/EXAMPLELAB-007/2029", "A(H3N2)/EXAMPLETOWN/EXAMPLELAB-7/2029"),
+        ("A/EXAMPLETOWN/02-03/2029", "A(H3N2)/EXAMPLETOWN/2-3/2029"),
+        ("A/EXAMPLETOWN/00-17/2029", "A(H3N2)/EXAMPLETOWN/0-17/2029"),
+    ],
+)
+def test_isolate_padding_is_the_sequence_normalisers(rules, raw, name):
+    """The table reader and the sequence store must spell one virus the same way."""
+    assert names.parse(raw, "A(H3N2)", rules.reassortants, "CDC").name == name
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "A/EXAMPLETOWN/06EXAMPLE/2029",
+        "A/EXAMPLE-TOWN/EXAMPLELAB-007/2029",
+        "A/EXAMPLE-TOWN/12/2029 (X1)",
+        "A / EXAMPLETOWN / 0012 / 2029",
+        "A/EXAMPLETOWN/EXAMPLELAB/12/2029",
+    ],
+)
+def test_table_name_is_the_sequence_name_but_for_the_prefix(rules, raw):
+    """One normaliser: location, isolate and year are what af.seq.names gives."""
+    from af.seq.names import normalise
+
+    table = names.parse(raw, "A(H3N2)", rules.reassortants, "CDC").name.split("/")[1:]
+    assert table == normalise(raw).name.split("/")[1:]
+
+
+def test_underscore_in_a_location_is_a_space(rules):
+    """Labs write one place with an underscore on one table and a space on another."""
+    a = names.parse("B/EXAMPLEA_EXAMPLEB/5/2029", "B", rules.reassortants, "CDC")
+    b = names.parse("B/EXAMPLEA EXAMPLEB/5/2029", "B", rules.reassortants, "CDC")
+    assert a.name == b.name == "B/EXAMPLEA EXAMPLEB/5/2029"
+
+
+def test_two_digit_year_with_a_reassortant_after_it(rules):
+    n = names.parse("B/EXAMPLEB/5/29 BX-99C", "B", rules.reassortants, "CDC", not_after=2030)
+    assert (n.name, n.reassortant) == ("B/EXAMPLEB/5/2029", "NYMC-99C")
+
+
+def test_a_name_of_another_shape_keeps_its_bracket(rules):
+    """Reported and kept as written, bracket and all: nothing of it is dropped."""
+    n = names.parse("SHEEP#1 (EXAMPLETOWN/1/29 X)", "B", rules.reassortants, "CDC")
+    assert n.name == "SHEEP#1 (EXAMPLETOWN/1/29 X)"
+    assert any("expected type/location/isolate/year" in p for p in n.problems)
+
+
+def test_fields_between_type_and_year_are_counted(rules):
+    n = names.parse("A/EXAMPLETOWN/EXAMPLELAB/12/2029 (X1)", "A(H3N2)", rules.reassortants, "CDC")
+    assert n.name == "A(H3N2)/EXAMPLETOWN/EXAMPLELAB-12/2029"
+    assert any("3 fields between type and year" in p for p in n.problems)
