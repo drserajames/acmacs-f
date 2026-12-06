@@ -123,6 +123,10 @@ class PointIn:
     # None draws the plain shape for the kind. The renderer draws what it is given.
     marker: Marker | None = None
     sequence: SequenceLink | None = None  # None: no join was made (a stand-in chart's colours)
+    # A point with a sequence that still counts as unsequenced says why: the clade evidence's
+    # state (af.geo.colours.STATE_*), e.g. a clade not observable in its sequence (Sarah, 8 Oct
+    # 2026). Without it the I7 shows a sequence, sequenced false and no reason at all.
+    unsequenced_why: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +152,7 @@ class ScenePoint:
     passage: str | None = None  # the full passage string (PointIn.passage)
     sequence: SequenceLink | None = None  # PointIn.sequence
     column_base: float | None = None  # sera only (PointIn.column_base)
+    unsequenced_why: str | None = None  # PointIn.unsequenced_why
 
     @property
     def vaccine(self) -> str | None:
@@ -293,6 +298,7 @@ def style_points(
                 passage=p.passage,
                 sequence=p.sequence,
                 column_base=p.column_base,
+                unsequenced_why=p.unsequenced_why,
                 mark=vaccines.get(p.id),
                 marker=p.marker or PLAIN_MARKER[p.kind],
             )
