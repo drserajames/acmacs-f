@@ -90,6 +90,8 @@ def _files(spec_path: Path, spec: TreeJobSpec | ChainJobSpec) -> dict[str, str]:
         if not chain.is_relative_to(base):
             raise ValueError(f"the chain file must sit under the spec's directory: {chain}")
         files[str(chain.relative_to(base))] = sha256_path(chain)
+        for path in _table_directory(chain, base):  # a chain of table files under the spec
+            files[str(path.relative_to(base))] = sha256_path(path)
     for pin in spec.pins:
         path = pin.path.resolve()
         if not path.is_relative_to(base):
@@ -101,6 +103,26 @@ def _files(spec_path: Path, spec: TreeJobSpec | ChainJobSpec) -> dict[str, str]:
             raise ValueError(f"{path}: sha256 {actual}, pinned {pin.sha256}")
         files[str(path.relative_to(base))] = actual
     return files
+
+
+def _table_directory(chain: Path, base: Path) -> list[Path]:
+    """Every file of the chain's ``[tables] directory`` when it lies under the spec's directory
+    (sent and re-hashed on the site); none when it is elsewhere (on the site already: the job's
+    tables_dir_digest check reads it there)."""
+    import tomllib
+
+    from af.chain.config import ChainSettings
+
+    directory = load_config(chain, ChainSettings).tables.directory
+    if directory is None or not directory.resolve().is_relative_to(base):
+        return []
+    written = tomllib.loads(chain.read_text())["tables"]["directory"]
+    if Path(written).is_absolute():  # a path on this machine: the site's copy is elsewhere
+        raise ValueError(
+            f"{chain}: [tables] directory {written} is sent with the spec, so write it relative "
+            "to the chain file; an absolute path names this machine's copy, not the site's"
+        )
+    return sorted(p.resolve() for p in directory.rglob("*") if p.is_file())
 
 
 def _shape(site: Site, kind: str) -> JobShape:
@@ -126,33 +148,57 @@ def _remote(site: Site, spec_path: Path, check_only: bool) -> tuple[str, str]:
     return f"{site.root}/ops/{spec_path.stem}{suffix}", f"af-ops-{spec_path.stem}{suffix}"
 
 
-def launch_line(
-    spec_path: Path, site: Site, *, check_only: bool = False, node: str | None = None
-) -> str:
-    """The comment block and the command, as text to print."""
+@dataclass(frozen=True)
+class Plan:
+    """One spec's job, as a line (or a batch) sends and submits it."""
+
+    spec_path: Path
+    files: dict[str, str]
+    """What is sent, by path relative to the spec's directory, with its sha256."""
+    remote: str
+    name: str
+    shape: JobShape
+    sbatch: list[str]
+    """``sbatch`` and its options, without ``--exclude``, ``--nodelist`` or ``--wrap``."""
+    wrap: str
+
+
+def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
+    """Load and check one spec (shape, pins, files) and say what its job is."""
     spec_path = Path(spec_path).resolve()
     spec: TreeJobSpec | ChainJobSpec
     if spec_kind(spec_path) == "chain":
         spec = load_chain_spec(spec_path)
         shape = _shape(site, "chains")
+        if spec.time_minutes is not None:  # the spec's own limit, over the site's
+            shape = JobShape(shape.cpus, shape.memory_gb, spec.time_minutes)
     else:
         spec = load_spec(spec_path)
         shape = _shape(site, "trees")
         _shape_fits(spec, shape.cpus)
-    if node is not None and node in site.refuse_nodes:
-        raise ValueError(f"node {node} is kept free on {site.host}")
     files = _files(spec_path, spec)
     remote, name = _remote(site, spec_path, check_only)
     python = f"{site.root}/releases/{site.release}/bin/python"
     job = f"{python} -m af.ops.job {shlex.quote(spec_path.name)}" + (
         " --check" if check_only else ""
     )
-    wrap = f'{job}; echo "JOB EXIT=$?"'
     sbatch = [
         "sbatch", "--parsable", "-p", site.partition,
         "-c", str(shape.cpus), f"--mem={shape.memory_gb}G", "-t", str(shape.time_minutes),
         "-J", name, "-o", "job-%j.out",
     ]  # fmt: skip
+    return Plan(spec_path, files, remote, name, shape, sbatch, f'{job}; echo "JOB EXIT=$?"')
+
+
+def launch_line(
+    spec_path: Path, site: Site, *, check_only: bool = False, node: str | None = None
+) -> str:
+    """The comment block and the command, as text to print."""
+    if node is not None and node in site.refuse_nodes:
+        raise ValueError(f"node {node} is kept free on {site.host}")
+    job = plan(spec_path, site, check_only=check_only)
+    spec_path, files, remote, name = job.spec_path, job.files, job.remote, job.name
+    shape, sbatch, wrap = job.shape, list(job.sbatch), job.wrap
     if node is not None:
         sbatch.append(f"--nodelist={node}")
     hashes = "".join(f"{sha}  {file}\\n" for file, sha in files.items())
