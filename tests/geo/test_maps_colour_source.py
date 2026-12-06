@@ -26,6 +26,14 @@ def test_takes_the_maps_clade_tables_nomenclature_and_pin(tmp_path: Path) -> Non
     assert source.config == path
 
 
+def test_takes_the_maps_keep_dead_rows(tmp_path: Path) -> None:
+    af_data = tmp_path / "shared/acmacs-f-data"
+    plain = maps_colour_source(write(tmp_path, STORE + STORE_COLOURING), SCHEMES, af_data)
+    assert plain.keep_dead_rows is False
+    kept = write(tmp_path, STORE + STORE_COLOURING + "keep_dead_rows = true\n")
+    assert maps_colour_source(kept, SCHEMES, af_data).keep_dead_rows is True
+
+
 def test_the_same_clones_may_be_given_again(tmp_path: Path) -> None:
     path = write(tmp_path, STORE + STORE_COLOURING)
     af_data = tmp_path / "shared/acmacs-f-data"

@@ -58,6 +58,7 @@ def build_geo(
     allow_empty: Collection[str] = (),
     sequence_pin: Path | None = None,
     colour_config: Path | None = None,
+    keep_dead_rows: bool = False,
 ) -> dict[str, Any]:
     """Write the geo figures, key and run record; returns the run record.
 
@@ -84,6 +85,7 @@ def build_geo(
 
     ``colour_config``: the round's ``maps.toml`` when the colour source above was taken from it
     (:func:`maps_colour_source`, ``--maps-config``); recorded with its content hash.
+    ``keep_dead_rows``: the maps' ``[colouring] keep_dead_rows`` (opt-in; recorded when on).
 
     ``cutoff``: the day the data were fetched, for a window whose last month is not over (a
     monthly report, Q243). That month's page says so ("October 2026 (to 21 October)"); a cut-off
@@ -105,7 +107,10 @@ def build_geo(
         # the maps' one read of the join and the user's tables (design rule 6): a virus is the
         # colour on a geo page that it is on a map
         colours = StoreColours(
-            store, ColouringConfig("store", clade_tables, clones, sequence_pin),
+            store,
+            ColouringConfig(
+                "store", clade_tables, clones, sequence_pin, keep_dead_rows=keep_dead_rows
+            ),
             matching_rules(af_data, sequence_pin), ignore_busy=ignore_busy,
         )  # fmt: skip
         report = make_geo_and_stat(
@@ -144,6 +149,7 @@ def build_geo(
             if colour_config is not None
             else {}
         ),
+        **({"keep_dead_rows": True} if keep_dead_rows else {}),
         "dot_rule": report.geo_rule,
         "merges": report.geo_merges,
         "merged_preparations": report.geo_merged_preparations,
@@ -227,6 +233,7 @@ class MapsColourSource:
     clones: Path
     sequence_pin: Path | None
     config: Path
+    keep_dead_rows: bool = False
 
 
 def maps_colour_source(
@@ -234,8 +241,9 @@ def maps_colour_source(
 ) -> MapsColourSource:
     """Geo's colours from the place the round's maps take theirs (Sarah, 6 Dec 2026: "Geo maps
     should use colors from the same place as the maps for af"): ``maps.toml``'s ``[colouring]``
-    clade tables, nomenclature and sequence pin, one copy of each fact (design rule 6), rather
-    than the same facts repeated on geo's command line, where they can drift apart.
+    clade tables, nomenclature, sequence pin and ``keep_dead_rows``, one copy of each fact
+    (design rule 6), rather than the same facts repeated on geo's command line, where they can
+    drift apart.
 
     Refused, rather than guessed: a round with no store-coloured map (stand-in maps take their
     colours from charts, which geo has none of); a store map with its own clade tables (geo has
@@ -274,7 +282,11 @@ def maps_colour_source(
             f"--clones {clones} is not the maps' [colouring] nomenclature {colouring.nomenclature}"
         )
     return MapsColourSource(
-        colouring.clade_tables, colouring.nomenclature, colouring.sequence_pin, Path(maps_toml)
+        colouring.clade_tables,
+        colouring.nomenclature,
+        colouring.sequence_pin,
+        Path(maps_toml),
+        colouring.keep_dead_rows,
     )
 
 
@@ -347,7 +359,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--ignore-busy", action="store_true", help="diagnosis only")
     args = parser.parse_args(argv)
     schemes = _pairs(args.scheme, "scheme")
-    clones, sequence_pin, colour_config = args.clones, args.sequence_pin, None
+    clones, sequence_pin, colour_config, keep_dead = args.clones, args.sequence_pin, None, False
     if args.maps_config is not None:
         if args.sequence_pin is not None or args.clade_tables_into is not None:
             parser.error("with --maps-config the sequence pin and clade tables are the maps'")
@@ -356,7 +368,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as exc:
             parser.error(str(exc))
         source, clones, sequence_pin = maps.clade_tables, maps.clones, maps.sequence_pin
-        colour_config = maps.config
+        colour_config, keep_dead = maps.config, maps.keep_dead_rows
     else:
         if clones is None:
             parser.error("--clones is required without --maps-config")
@@ -371,7 +383,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.first, args.last, args.figures, args.work, schemes,
         _pairs(args.slot, "slot"), args.figure_config, ignore_busy=args.ignore_busy,
         cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=sequence_pin,
-        colour_config=colour_config,
+        colour_config=colour_config, keep_dead_rows=keep_dead,
     )  # fmt: skip
     for slot, info in record["slots"].items():
         print(f"{slot:6s} {sum(info['drawn'].values()):6d} dots  {info['drawn']}")
