@@ -3,6 +3,7 @@
 import json
 import os
 from dataclasses import dataclass, replace
+from typing import Any
 
 import pytest
 
@@ -11,7 +12,13 @@ pytest.importorskip("matplotlib", reason="matplotlib not installed: the renderer
 
 from af.tree.draw.defaults import load_defaults  # noqa: E402
 from af.tree.draw.figure import FigureConfig  # noqa: E402
-from af.tree.draw.stage import TreeJob, TreeStageError, draw_trees  # noqa: E402
+from af.tree.draw.stage import (  # noqa: E402
+    RUN_FACTS,
+    TreeJob,
+    TreeStageError,
+    draw_trees,
+    without_run_facts,
+)
 from af.tree.draw.store import StoreTree  # noqa: E402
 
 from .synthetic import PARENTS, standard_tree  # noqa: E402
@@ -82,13 +89,6 @@ def drawn_files(root):
     return sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
 
 
-def without_run_facts(path):
-    data = json.loads(path.read_text())
-    data.pop("seconds", None)
-    data.get("provenance", {}).pop("created", None)
-    return data
-
-
 @needs_processes
 def test_parallel_parts_draw_the_same_bytes_as_one_by_one(tmp_path):
     serial = draw_trees(jobs(tmp_path / "serial"), workers=1, code=CODE)
@@ -97,8 +97,10 @@ def test_parallel_parts_draw_the_same_bytes_as_one_by_one(tmp_path):
     assert files == drawn_files(tmp_path / "parallel") and len(files) == 10
     for rel in files:
         a, b = tmp_path / "serial" / rel, tmp_path / "parallel" / rel
-        if rel.name.endswith((".i7.json", ".book.json")):  # these record when and how long
-            assert without_run_facts(a) == without_run_facts(b), rel
+        if rel.name in RUN_FACTS:  # these record when and how long
+            assert without_run_facts(rel.name, json.loads(a.read_text())) == without_run_facts(
+                rel.name, json.loads(b.read_text())
+            ), rel
         else:
             assert a.read_bytes() == b.read_bytes(), rel
     assert serial["one"].report["rows"] == parallel["one"].report["rows"] == 50
@@ -133,3 +135,23 @@ def test_job_names_must_not_repeat(tmp_path):
     one = jobs(tmp_path)[0]
     with pytest.raises(ValueError, match="repeat"):
         draw_trees([one, one], code=CODE)
+
+
+def test_run_facts_are_the_timers_and_nothing_else():
+    """The ae placer's two timers, the I7's creation time and the book's seconds are left out;
+    a field next to them is kept, and a file with no run facts is unchanged."""
+    draw: dict[str, Any] = {
+        "rows": 3,
+        "aa_label_placement": {
+            "ae": {"seconds": {"search": 1.0}, "search": {"seconds": {"A": 2.0}, "passes": 3}}
+        },
+    }
+    assert without_run_facts("figure.draw.json", draw) == {
+        "rows": 3,
+        "aa_label_placement": {"ae": {"search": {"passes": 3}}},
+    }
+    assert draw["aa_label_placement"]["ae"]["seconds"] == {"search": 1.0}  # input untouched
+    i7 = {"provenance": {"created": "t", "producer": "p"}}
+    assert without_run_facts("figure.i7.json", i7) == {"provenance": {"producer": "p"}}
+    assert without_run_facts("book.book.json", {"seconds": 1.0, "pages": 2}) == {"pages": 2}
+    assert without_run_facts("figure.draw.json", {"rows": 3}) == {"rows": 3}

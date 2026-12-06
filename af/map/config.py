@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from af.clades.snapshot import CladeTablesSource
 from af.map.new_antigens import NewAntigenTier
 from af.map.pins import PinnedChart
 
@@ -454,6 +455,10 @@ class MapConfig:
     # one at a time, each once its loss against the round's colours is within the agreed limit
     # (Sarah, 29 Sep: "map by map now").
     colouring: str | None = None
+    # This map's own clade-tables snapshot, overriding the round's [colouring] clade_tables: for
+    # a past round whose shipped maps were styled from two acmacs-data commits (00-v34, 5 Dec;
+    # opt-in by config, never a default). Store-coloured maps only; the report must declare it.
+    clade_tables: CladeTablesSource | None = None
     # The map's labels placed by hand (af.map.hand): one file per map, beside the config. Named
     # means it must exist; a file of comments only has no rows.
     hand_labels: Path | None = None
@@ -480,6 +485,11 @@ class MapConfig:
             raise ValueError(
                 f"map {self.folder!r}: table_only_bases needs a chain (it relaxes from the chain's"
                 " layout)"
+            )
+        if self.clade_tables is not None and self.clade_tables.snapshot is None:
+            raise ValueError(
+                f"map {self.folder!r}: its own clade_tables names a snapshot (a past commit); the "
+                "live form is the round's"
             )
         if self.colouring is not None and self.colouring not in COLOUR_SOURCES:
             raise ValueError(
@@ -529,9 +539,10 @@ class ColouringConfig:
 
     ``"store"``: the shared clade colouring geo uses (Sarah, Q46). Each antigen is matched to
     its sequence, takes the store's clade, and is coloured by the user's scheme from
-    ``acmacs_data``; which entry wins is decided by the shared rule (the scheme's row order,
-    Sarah, Q80), not by the map. The join's rule tables come from the config's top-level
-    ``af_data`` (one root for acmacs-f-data, used by everything that reads it).
+    ``clade_tables`` (a snapshot of one acmacs-data commit, Q435); which entry wins is decided
+    by the shared rule (the scheme's row order, Sarah, Q80), not by the map. The join's rule
+    tables come from the config's top-level ``af_data`` (one root for acmacs-f-data, used by
+    everything that reads it).
 
     ``source`` is the default for every map; a map's own ``colouring`` overrides it, so maps can
     switch one at a time (Sarah, 29 Sep). A mixed round can draw one virus in two colours on
@@ -539,7 +550,7 @@ class ColouringConfig:
     """
 
     source: str
-    acmacs_data: Path | None = None
+    clade_tables: CladeTablesSource | None = None
     nomenclature: Path | None = None  # the influenza-clade-nomenclature clones
     # A past round's sequence pin manifest (af.seq.round_pin): store colouring uses only the
     # sequence records the round held. None: every stored record is a candidate.
@@ -563,7 +574,7 @@ class ColouringConfig:
 
     def missing_for_store(self) -> list[str]:
         """The inputs store colouring needs that are not configured."""
-        return [k for k in ("acmacs_data", "nomenclature") if getattr(self, k) is None]
+        return [k for k in ("clade_tables", "nomenclature") if getattr(self, k) is None]
 
 
 @dataclass(frozen=True)
@@ -613,6 +624,12 @@ class MapsConfig:
             raise ValueError(
                 f"store colouring ({', '.join(m.folder for m in store)}) needs colouring."
                 + ", colouring.".join(missing)
+            )
+        own = [m.folder for m in self.maps if m.clade_tables and self.colour_source(m) != "store"]
+        if own:
+            raise ValueError(
+                "these maps set their own clade_tables but are not coloured from the store: "
+                + ", ".join(own)
             )
         both = [m.folder for m in store if m.scheme_stand_in is not None]
         if both:
