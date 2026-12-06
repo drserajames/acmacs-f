@@ -88,7 +88,8 @@ def test_a_stop_stays_failing_until_a_signed_row_excuses_it() -> None:
 
 
 def test_drawn_labels_come_from_the_map_records() -> None:
-    records: list[dict[str, Any]] = [{"map": {"antigens": [{"label": "AB/21-egg"}, {"label": None}, {}],
+    antigens = [{"label": "AB/21-egg"}, {"label": None}, {}]
+    records: list[dict[str, Any]] = [{"map": {"antigens": antigens,
                         "sera": [{"label": "S 1"}]}}, {"kind": "geo"}]  # fmt: skip
     assert pagetext.drawn_as_paths(records) == {"AB/21-egg", "S", "1"}
 
@@ -150,3 +151,31 @@ def test_report_pages_compare_fail_and_excuse_through_the_runner(tmp_path: Path)
     md = markdown(record, rows, "l", "loose", _limits(tmp_path, signed).adoption)
     assert "| page/2 | 2 / 2 |" in md and "caption dropped" in md
     json.dumps(rows)  # the rows are written as COMPARISON.json
+
+
+@pytest.mark.tool(pagetext.PDFTOTEXT)
+@pytest.mark.tool(pagetext.QPDF)
+@pytest.mark.tool(pixels.PDFTOPPM)
+def test_a_row_naming_its_items_excuses_exactly_those(tmp_path: Path) -> None:
+    """A signed row for one dropped caption must not also hide a second dropped sentence."""
+    other = "A second sentence that is also missing from the page"
+    ref = _pdf(tmp_path / "ref.pdf", [["Cover", "Report of the round"],
+                                      ["Section one maps", "X.1 40", CAPTION]])  # fmt: skip
+    new = _pdf(
+        tmp_path / "new.pdf", [["Cover", "Report of the round"], ["Section one maps", "X.1 40"]]
+    )
+    record = {"report": "r", "built": "b", "figures": []}
+    row = {"slot": "page/2", "check": pagetext.PROSE_REF, "reason": "caption dropped",
+           "approved_by": "a reviewer", "decided": dt.date(2026, 12, 6)}  # fmt: skip
+    signed = _limits(tmp_path, [{**row, "items": [CAPTION]}])
+    rows, failed = compare_report(record, tmp_path, signed,
+                                  "loose", pdfs=(new, ref))  # fmt: skip
+    assert failed == 0 and rows[1]["status"] == "ok (expected differences)"
+    two = [["Cover", "Report of the round"], ["Section one maps", "X.1 40", CAPTION, other]]
+    ref2 = _pdf(tmp_path / "ref2.pdf", two)
+    signed = _limits(tmp_path, [{**row, "items": [CAPTION]}])
+    rows, failed = compare_report(record, tmp_path, signed,
+                                  "loose", pdfs=(new, ref2))  # fmt: skip
+    check = next(c for c in rows[1]["page_checks"] if c["check"] == pagetext.PROSE_REF)
+    assert failed == 1 and rows[1]["status"] == "FAIL" and check["ok"] is False
+    assert other in check["expected"] and "NOT excused" in check["expected"]

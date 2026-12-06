@@ -25,6 +25,7 @@ import json
 import math
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,13 +144,19 @@ def draft_problems(approved_by: str, decided: dt.date, reason: str) -> list[str]
 @dataclass(frozen=True)
 class Expected:
     """A named, approved known difference. Who approved it and when are required: an
-    expectation without them is how exception lists rot. A drafted entry is refused."""
+    expectation without them is how exception lists rot. A drafted entry is refused.
+
+    ``items`` names exactly what is excused, for checks that list what they found (the printed-page
+    checks: the lines, counts or labels on one side only). With items, the check is excused only
+    when everything it found is among them: a second missing sentence on the same page still fails.
+    """
 
     slot: str
     check: str
     reason: str
     approved_by: str
     decided: dt.date
+    items: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         problems = draft_problems(self.approved_by, self.decided, self.reason)
@@ -438,7 +445,13 @@ def apply_expected(slot: str, checks: list[dict[str, Any]], expected: list[Expec
                 continue
             origin = f"{exp.reason} (approved by {exp.approved_by}, {exp.decided.isoformat()})"
             found = f"{check['value']:.3f} against limit {check['limit']}"
-            if check["ok"] is False:
+            beyond = Counter(check.get("items", [])) - Counter(exp.items) if exp.items else None
+            if check["ok"] is False and beyond:
+                check["expected"] = (
+                    f"NOT excused: found {sorted(beyond.elements())} beyond the items signed for "
+                    f"{origin}"
+                )
+            elif check["ok"] is False:
                 check["ok"] = "expected"
                 check["expected"] = f"expected difference: {origin}; found {found}"
             elif check["ok"] is True:

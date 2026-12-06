@@ -182,6 +182,11 @@ def _check(name: str, value: float, limit: float | None = 0) -> dict[str, Any]:
     return {"check": name, "value": value, "limit": limit, "ok": ok}
 
 
+def _listed(name: str, items: list[str]) -> dict[str, Any]:
+    """A check that fails on any item found, carrying every one (a signed row may name them)."""
+    return {**_check(name, len(items)), "items": items}
+
+
 def _not_tested(name: str, why: str) -> dict[str, Any]:
     return {"check": name, "value": float("nan"), "limit": 0, "ok": None, "not_tested": why}
 
@@ -208,9 +213,11 @@ def compare_texts(
     both = set(new_labels) & set(ref_labels)
     order_new, order_ref = first_order(new_labels, both), first_order(ref_labels, both)
     checks = [
-        _check(PROSE_REF, len(prose_ref)), _check(PROSE_NEW, len(prose_new)),
-        _check(COUNTS_REF, sum(counts_ref.values())), _check(COUNTS_NEW, sum(counts_new.values())),
-        _check(LABELS_REF, sum(labels_ref.values())), _check(LABELS_NEW, sum(labels_new.values())),
+        _listed(PROSE_REF, prose_ref), _listed(PROSE_NEW, prose_new),
+        _listed(COUNTS_REF, sorted(counts_ref.elements())),
+        _listed(COUNTS_NEW, sorted(counts_new.elements())),
+        _listed(LABELS_REF, sorted(labels_ref.elements())),
+        _listed(LABELS_NEW, sorted(labels_new.elements())),
         _check(ORDER, float(order_new != order_ref)),
     ]  # fmt: skip
     detail = {
