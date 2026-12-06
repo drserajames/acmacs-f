@@ -70,6 +70,37 @@ def test_the_job_checks_runs_gates_and_publishes(tmp_path) -> None:
     chainjob.check(chainjob.load_chain_spec(spec_path))
 
 
+def _tree(root: Path) -> dict[str, tuple[int, int]]:
+    return {
+        str(path.relative_to(root)): (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_selected_table_ids_writes_nothing(tmp_path) -> None:
+    """The loader writes table charts; reading a selection must not, anywhere we can see."""
+    from af.chain.config import selected_table_ids
+
+    make_chain(tmp_path)
+    before = _tree(tmp_path)
+    ids = selected_table_ids(tmp_path / "chains" / f"{CHAIN}.toml", tmp_path / "store")
+    assert ids == IDS
+    assert _tree(tmp_path) == before
+
+
+def test_a_job_that_published_nothing_fails(tmp_path, monkeypatch) -> None:
+    """The false pass the published gate exists for: publish hands back the old version."""
+    spec_path = make_chain(tmp_path)
+    first = chainjob.run(chainjob.load_chain_spec(spec_path), spec_path)
+    spec_path.write_text(spec_path.read_text().replace('target = "new"', f'previous = "{first}"'))
+    run = tmp_path / "run.toml"
+    run.write_text(run.read_text().replace('/work"', '/work2"'))
+    old = Store.open(tmp_path / "store").current("chains", CHAIN)
+    monkeypatch.setattr("af.chain.publish.publish_chain", lambda *a, **k: old)
+    with pytest.raises(job.JobError, match="its gate failed:\n  published version"):
+        chainjob.run(chainjob.load_chain_spec(spec_path), spec_path)
+
+
 def test_every_failed_check_is_reported_at_once(tmp_path) -> None:
     spec_path = make_chain(tmp_path)
     text = spec_path.read_text().replace("sources = 3", "sources = 4")
@@ -115,7 +146,7 @@ def test_the_gate_reads_the_artefacts(tmp_path) -> None:
     root = tmp_path / "work" / "chains" / CHAIN
     assert gates.finished(root, sources=3, digest=gates.selection_digest(IDS)).passed
     report = gates.finished(root, sources=2, digest="0" * 64)
-    assert report.verdict == "CHAIN GATE FAIL" and len(report.failed) == 2
+    assert report.verdict.startswith(gates.FAIL) and len(report.failed) == 2
     doc = json.loads((root / "chain.json").read_text())
     last = doc["steps"][-1]
     (root / last["directory"] / last["chosen_file"]).write_text("{}")
