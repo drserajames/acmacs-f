@@ -87,10 +87,16 @@ class ChainJobSpec:
     time_minutes: int | None = None
     """This chain's SLURM time limit, over the site's [jobs.chains] one: chains run from two
     hours to seventeen (07-v12, 6 Dec 2026), so no one limit fits them all."""
+    cpus: int | None = None
+    """This chain's CPUs, over the site's [jobs.chains] ones: one large chain can need more than
+    the rest (00-v35, 6 Dec 2026: 24 for one, 16 for the others). The run config's ``threads``
+    must fit in it (af.ops.line refuses a job that asks for more threads than it is given)."""
 
     def __post_init__(self) -> None:
         if self.time_minutes is not None and self.time_minutes < 1:
             raise ValueError("time_minutes must be at least 1")
+        if self.cpus is not None and self.cpus < 1:
+            raise ValueError("cpus must be at least 1")
         if self.kind != KIND:
             raise ValueError(f"kind must be {KIND!r}, not {self.kind!r}")
         if (self.previous is None) == (self.target is None):

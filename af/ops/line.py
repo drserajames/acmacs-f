@@ -143,6 +143,20 @@ def _shape_fits(spec: TreeJobSpec, cpus: int) -> None:
         raise ValueError(f"a stage asks for {threads} threads; the job shape has {cpus} CPUs")
 
 
+def _chain_fits(spec: ChainJobSpec, cpus: int) -> None:
+    """A chain's optimiser runs ``threads`` threads inside the job's allocation: more threads
+    than CPUs is oversubscribed, and slower than the spec's time limit was sized for. ``threads
+    = 0`` (all cores) takes what it is given."""
+    from af.chain.__main__ import RunSettings
+
+    threads = load_config(spec.run_config, RunSettings).threads
+    if threads > cpus:
+        raise ValueError(
+            f"{spec.run_config} asks for {threads} threads; the job shape has {cpus} CPUs"
+            " (set the spec's cpus, or the run config's threads)"
+        )
+
+
 def _remote(site: Site, spec_path: Path, check_only: bool) -> tuple[str, str]:
     suffix = "-check" if check_only else ""
     return f"{site.root}/ops/{spec_path.stem}{suffix}", f"af-ops-{spec_path.stem}{suffix}"
@@ -170,8 +184,12 @@ def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
     if spec_kind(spec_path) == "chain":
         spec = load_chain_spec(spec_path)
         shape = _shape(site, "chains")
-        if spec.time_minutes is not None:  # the spec's own limit, over the site's
-            shape = JobShape(shape.cpus, shape.memory_gb, spec.time_minutes)
+        shape = JobShape(  # the spec's own CPUs and limit, over the site's
+            spec.cpus if spec.cpus is not None else shape.cpus,
+            shape.memory_gb,
+            spec.time_minutes if spec.time_minutes is not None else shape.time_minutes,
+        )
+        _chain_fits(spec, shape.cpus)
     else:
         spec = load_spec(spec_path)
         shape = _shape(site, "trees")
