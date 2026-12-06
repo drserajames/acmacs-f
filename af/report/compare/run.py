@@ -81,6 +81,9 @@ class MapLimits:
     colour_loss_max: float | None = (
         None  # share of ref-coloured antigens af leaves uncoloured (Q81)
     )
+    # Antigens drawn on both sides with a different outline width (maps.outline_change): the
+    # interim reports' new-antigen outlines (Q456, 6 Dec 2026). 0 gates every difference.
+    outline_differences_max: float | None = None
 
 
 @dataclass(frozen=True)
@@ -340,6 +343,17 @@ def _base_check(cb: dict[str, Any], limit: float | None) -> dict[str, Any]:
     return _check("serum base differences", float(cb.get("differ", float("nan"))), "<=", limit)
 
 
+def _outline_check(antigens: dict[str, Any], limit: float | None) -> dict[str, Any]:
+    """Outline widths that differ, or UNMEASURED when either side records none: a reference
+    extracted before the field existed would otherwise read as agreeing (design rule 1)."""
+    outline = antigens.get("outline")
+    if not outline:
+        return {"check": "outline widths differ", "value": float("nan"), "limit": limit,
+                "ok": None, "not_tested": "no outline width recorded on one or both sides "
+                "(an I7 written before the field existed records none)"}  # fmt: skip
+    return _check("outline widths differ", float(outline["differ"]), "<=", limit)
+
+
 def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
     nan = float("nan")
     a, s = res["antigens"], res["sera"]
@@ -379,6 +393,7 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
             lim.vaccine_differences_max,
         ),  # fmt: skip
         _check("colour loss", a.get("colour", {}).get("lost_frac", nan), "<=", lim.colour_loss_max),
+        _outline_check(a, lim.outline_differences_max),
         _stress_check(res.get("stress", {}), lim.stress_rel_diff_max),
         _base_check(res.get("column_bases", {}), lim.serum_base_differences_max),
         # The same displacement with the differing sera left out: reported beside the gated one,

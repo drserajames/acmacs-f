@@ -1654,3 +1654,45 @@ def test_every_map_check_has_a_unit_and_tier() -> None:
     missing = [name for name in MAP_CHECKS if name not in CHECK_META]
     assert not missing, f"give these a unit and tier in aggregate.CHECK_META: {missing}"
     assert CHECK_META["median displacement (not gated)"] == CHECK_META["p95 displacement"]
+
+
+def test_outline_widths_are_compared_and_a_missing_outline_fails() -> None:
+    """Q456: the interim reports outline the new antigens (ae -new-1, width 6). af once drew none
+    and passed every check, because no I7 recorded an outline. A map with its outlines dropped
+    must FAIL; vaccines (their own mark) and points outside the frame are not compared; an I7
+    with no width reads unmeasured, never a pass."""
+    from af.report.compare.run import MapLimits, map_checks
+
+    names = [_virus("PLACE", str(i)) for i in range(10)]
+    ref = _doc([_pt(n, (float(i), float(i % 3))) for i, n in enumerate(names)])
+    new = _doc([_pt(n, (float(i), float(i % 3))) for i, n in enumerate(names)])
+    for doc in (ref, new):
+        for p in doc["map"]["antigens"]:
+            p["outline_width"] = 1.0
+    for i in (1, 2, 3):
+        ref["map"]["antigens"][i]["outline_width"] = 6.0  # the reference outlines three
+    ref["map"]["antigens"][4]["outline_width"] = 3.0
+    new["map"]["antigens"][4]["outline_width"] = 3.0  # one af outlines alike
+    ref["map"]["antigens"][7]["vaccine"] = True  # a vaccine keeps its own mark's outline
+    ref["map"]["antigens"][7]["outline_width"] = 2.0
+    res = maps.compare(ref, new, "identity")
+    outline = res["antigens"]["outline"]
+    assert (outline["compared"], outline["differ"]) == (9, 3)
+    assert (outline["ref_outlined"], outline["new_outlined"]) == (4, 1)
+    assert outline["widths"] == ["6 -> 1: 3"]
+    assert len(res["antigens"]["outline_differ_keys"]) == 3
+    assert res["antigens"]["outline_differ_keys"][0].endswith("(6 -> 1)")
+    gated = {c["check"]: c for c in map_checks(res, MapLimits(outline_differences_max=0))}
+    assert gated["outline widths differ"]["ok"] is False  # the perturbation fails
+    for i in (1, 2, 3):
+        new["map"]["antigens"][i]["outline_width"] = 6.0
+    res = maps.compare(ref, new, "identity")
+    gated = {c["check"]: c for c in map_checks(res, MapLimits(outline_differences_max=0))}
+    assert gated["outline widths differ"]["ok"] is True
+    for p in ref["map"]["antigens"]:  # a reference extracted before the field existed
+        del p["outline_width"]
+    res = maps.compare(ref, new, "identity")
+    assert res["antigens"]["outline"] is None
+    gated = {c["check"]: c for c in map_checks(res, MapLimits(outline_differences_max=0))}
+    assert gated["outline widths differ"]["ok"] is None
+    assert "no outline width" in gated["outline widths differ"]["not_tested"]
