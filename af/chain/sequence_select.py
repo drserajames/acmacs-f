@@ -186,12 +186,19 @@ class SequenceRemovals:
             }
         return out
 
-    def to_parameters(self) -> dict[str, Any]:
+    def to_parameters(self, chart: Chart | None = None) -> dict[str, Any]:
         """What a step is keyed by: the rules and what they remove, not the pins (a pin that
-        moves without changing a decision remakes nothing)."""
+        moves without changing a decision remakes nothing). Given ``chart`` (a step's own
+        table), only the removals of points in it: a decision about a table appended later must
+        not remake the steps before it."""
+        mine: tuple[set[Key], set[Key]] | None = None
+        if chart is not None:
+            mine = ({antigen_key(a) for a in chart.antigens}, {serum_key(s) for s in chart.sera})
         removed = sorted(
-            (d.what, d.designation, d.verdict) for d in self.decisions if d.removed
-        )  # fmt: skip
+            (d.what, d.designation, d.verdict)
+            for d in self.decisions
+            if d.removed and (mine is None or d.key in mine[0 if d.what == "antigen" else 1])
+        )
         return {"rules": [r.to_json() for r in self.rules], "removed": [list(r) for r in removed]}
 
     def to_json(self) -> dict[str, Any]:

@@ -15,7 +15,8 @@ Order, each step stopping the job on failure:
 1. **checks** (all of them run, then all failures are reported together): the spec's
    ``dataset`` is the chain file's own (``.../chains/<lab>/<group>/<variant>.toml``); the run
    config runs locally inside the allocation (``runner`` local, no ``split``: no queue inside
-   a queue) and does not publish (the job publishes after its gate); the work area is new;
+   a queue) and does not publish (the job publishes after its gate); the work area is new, or
+   is an af work area holding this chain alone (:func:`_existing_work`);
    the store holds the spec's marker file, if it names one, and no batch holds BUSY; the
    dataset's CURRENT is ``previous``, or with ``target = "new"`` it does not exist at all, and
    then the chain file states ``scratch_refine`` (:func:`_new_chain_states_scratch_refine`); the
@@ -25,7 +26,14 @@ Order, each step stopping the job on failure:
    the tables the chain selects); a seeded chain whose ``first_map`` no pin names is refused.
    ``[tables] dataset`` is the chain file's own, and is given exactly when the chain reads
    store tables.
-2. the chain (``python -m af.chain``, in this process);
+2. the chain (``python -m af.chain``, in this process), holding the work area's lock
+   (:mod:`af.ops.worklock`: one job at a time). **A job carries on where the last one in its
+   work area stopped**, as AD's chains always have: the engine keys every step by the content
+   of its inputs and its parameters, so a step already made is reused and only what is missing
+   or out of date is made (a job killed by its time limit, or a chain extended by new tables).
+   The counts (reused, remade, new) and the af releases that made the chain's steps are logged
+   and kept in PROVENANCE (``launch.resume``): a step's key does not hold the af commit, so a
+   chain carried on under a later release mixes releases, and says so;
 3. the gate on the finished chain's artefacts (:func:`af.chain.gates.finished`);
 4. publish, recording this spec in PROVENANCE, then the gate on the published version
    (:func:`af.chain.gates.published`): it must be CURRENT, must not be ``previous`` (so a gate
@@ -36,12 +44,16 @@ Order, each step stopping the job on failure:
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from af.chain import gates
 from af.chain.__main__ import RunSettings
+from af.chain.engine import STEP_RECORD
+from af.ops import worklock
 from af.ops.job import NEW, JobError, Pin, peak_memory
 from af.store import Store, StoreError, busy
 from af.store.work import Work
@@ -139,8 +151,7 @@ def check(spec: ChainJobSpec) -> None:
         failed.append("the run config must run locally, without split: the job is the allocation")
     if run.publish:
         failed.append("the run config must say publish = false: the job publishes after its gate")
-    if run.paths.work.exists():
-        failed.append(f"the work area {run.paths.work} exists: a job starts afresh")
+    _existing_work(run.paths.work, spec.dataset, failed)
     store = Store.open(run.paths.store)
     if spec.store_marker is not None and not (store.root / spec.store_marker).is_file():
         failed.append(f"{store.root} has no {spec.store_marker}: not the store this job is for")
@@ -165,6 +176,59 @@ def check(spec: ChainJobSpec) -> None:
     if failed:
         raise JobError(f"{len(failed)} check(s) failed:\n  " + "\n  ".join(failed))
     log.info("CHECKS PASS: %s", spec.chain)
+
+
+def _existing_work(work: Path, dataset: str, failed: list[str]) -> None:
+    """A work area an earlier job of this chain left is carried on in; anything else is refused,
+    saying which: a directory that is not an af work area, or one holding another dataset (a
+    mistyped path must not mix two chains' steps)."""
+    if not work.exists() or not any(work.iterdir()):
+        return
+    try:
+        Work.open(work)
+    except StoreError as error:
+        failed.append(f"{work} exists but is not an af work area: {error}")
+        return
+    mine = f"chains/{dataset}"
+    others = sorted(d for d in _work_datasets(work) if d != mine)
+    if others:
+        failed.append(f"the work area {work} holds {', '.join(others)}, not only {mine}")
+    holder = worklock.read(work)
+    if holder is not None:  # decided when the job takes the lock, where the queue can be read
+        log.info("NOTE: %s has a lock of %s", work, holder.describe())
+
+
+def _work_datasets(work: Path) -> list[str]:
+    """The datasets a work area holds: each has its own ``state/`` (af.store.work)."""
+    return [str(state.parent.relative_to(work)) for state in work.rglob("state") if state.is_dir()]
+
+
+def _step_records(root: Path) -> set[str]:
+    """The pipeline's step records in a chain's work directory (af.pipeline.record)."""
+    state = root / "state"
+    return {p.stem for p in state.glob("*.json")} if state.is_dir() else set()
+
+
+def resume_summary(root: Path, before: set[str]) -> dict[str, Any]:
+    """What the job reused and made, and which af releases made the chain's steps.
+
+    ``before``: the step records there when the job started. A step not reused was remade (it
+    had a record: an input, a parameter or an output changed) or is new.
+    """
+    steps = json.loads((root / "chain.json").read_text())["steps"]
+    ran = [s for s in steps if not s["reused"]]
+    remade = sum(1 for s in ran if f"step-{s['index']:04d}" in before)
+    releases: set[str] = set()
+    for s in steps:
+        record = json.loads((root / s["directory"] / STEP_RECORD).read_text())
+        releases.add((record.get("platform") or {}).get("release") or "unrecorded")
+    return {
+        "steps": len(steps),
+        "reused": len(steps) - len(ran),
+        "remade": remade,
+        "new": len(ran) - remade,
+        "releases": sorted(releases),
+    }
 
 
 def _chain_inputs(
@@ -254,21 +318,57 @@ def _tables(store: Store, pin: TablesPin, failed: list[str]) -> None:
 
 def run(spec: ChainJobSpec, spec_path: Path) -> str:
     """Steps 1-4. Returns the published version id."""
+    check(spec)
+    settings = _run_settings(spec)
+    work = settings.paths.work
+    if not work.exists() or not any(work.iterdir()):
+        Work.create(work)
+    try:
+        holder = worklock.take(work)
+    except worklock.LockError as error:
+        raise JobError(str(error)) from error
+    try:
+        return _run_held(spec, spec_path, settings)
+    finally:
+        worklock.release(work, holder)
+
+
+def _run_held(spec: ChainJobSpec, spec_path: Path, settings: RunSettings) -> str:
+    """Steps 2-4, holding the work area."""
     from af.chain.__main__ import main as chain_main
     from af.chain.publish import publish_chain
 
-    check(spec)
-    settings = _run_settings(spec)
-    Work.create(settings.paths.work)
+    root = settings.paths.work / "chains" / spec.dataset
+    before = _step_records(root)
+    if before:
+        log.info("RESUMING in %s: %d step record(s) from earlier jobs", root, len(before))
     if chain_main([str(spec.chain), str(spec.run_config)]) != 0:
         raise JobError("the chain did not finish")
     root = Work.open(settings.paths.work).dataset("chains", spec.dataset).root
+    resume = resume_summary(root, before)
+    log.info(
+        "STEPS chains/%s: %d steps, %d reused, %d remade, %d new; af release(s): %s",
+        spec.dataset,
+        resume["steps"],
+        resume["reused"],
+        resume["remade"],
+        resume["new"],
+        ", ".join(resume["releases"]),
+    )
+    if len(resume["releases"]) > 1:
+        log.warning(
+            "WARNING: this chain's steps were made by %d af releases (a step's key holds its "
+            "inputs, parameters, optimiser and numerics, not the af commit): declared in "
+            "PROVENANCE launch.resume.releases",
+            len(resume["releases"]),
+        )
     report = gates.finished(root, sources=spec.sources, digest=spec.selection_digest)
     log.info("%s", report.text().rstrip())
     if not report.passed:
         raise JobError("not published:\n  " + "\n  ".join(report.failed))
     launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
     launch["peak_memory"] = peak_memory()  # through the chain and its gate
+    launch["resume"] = resume
     ref = publish_chain(settings.paths.store, spec.dataset, root, launch=launch)
     after = gates.published(
         Store.open(settings.paths.store), ref, sources=spec.sources, previous=spec.previous
