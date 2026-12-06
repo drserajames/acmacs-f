@@ -1014,3 +1014,57 @@ def test_pins_come_from_the_wheels_alone_when_given(
     assert "--no-index" in from_wheels and from_wheels[-2:] == ["pytest==9.0.0", "ruff==0.16.0"]
     assert "--no-index" not in from_index and "--find-links" not in from_index
     assert mr.pip_source(None) == []
+
+
+def test_the_build_never_sees_the_users_own_site_packages(mr: ModuleType, tmp_path: Path) -> None:
+    args = argparse.Namespace(mamba_root=tmp_path, cxx=None)
+    assert mr.clean_environment(args)["PYTHONNOUSERSITE"] == "1"
+
+
+def _conda_meta(env: Path, name: str, version: str, depends: list[str]) -> None:
+    meta = env / "conda-meta"
+    meta.mkdir(parents=True, exist_ok=True)
+    record = {"name": name, "version": version, "build": "0", "depends": depends}
+    (meta / f"{name}-{version}-0.json").write_text(json.dumps(record))
+
+
+def test_a_conda_package_without_a_dependency_is_found(mr: ModuleType, tmp_path: Path) -> None:
+    _conda_meta(tmp_path, "python", "3.12", ["__osx >=11"])  # a virtual package: the machine's
+    _conda_meta(tmp_path, "pdfreader", "1.0", ["python >=3.10", "charsetlib >=2", "cryptolib"])
+    _conda_meta(tmp_path, "cryptolib", "51", ["python"])
+    assert mr.conda_dependency_gaps(tmp_path) == ["pdfreader 1.0 needs charsetlib >=2"]
+    with pytest.raises(SystemExit, match="pdfreader 1.0 needs charsetlib"):
+        mr.verify_conda_dependencies(tmp_path)
+
+
+def test_an_environment_with_every_dependency_passes(mr: ModuleType, tmp_path: Path) -> None:
+    _conda_meta(tmp_path, "python", "3.12", ["__glibc >=2.17"])
+    _conda_meta(tmp_path, "charsetlib", "3", ["python >=3.9"])
+    mr.verify_conda_dependencies(tmp_path)
+
+
+def _fake_release(tmp_path: Path, script: str) -> Path:
+    python = tmp_path / "env" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f"#!/bin/sh\n{script}\n")
+    python.chmod(0o755)
+    return tmp_path
+
+
+def test_a_module_that_does_not_import_stops_the_release(mr: ModuleType, tmp_path: Path) -> None:
+    release = _fake_release(
+        tmp_path,
+        "echo 'imported 2 of 3 af modules'; echo 'FAILED af.x.y: ModuleNotFoundError'; exit 1",
+    )
+    with pytest.raises(SystemExit, match="FAILED af.x.y"):
+        mr.verify_every_module(release)
+
+
+def test_every_module_probe_imports_this_environments_af(mr: ModuleType) -> None:
+    """The probe itself, on the af under test: every module imports here, isolated."""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", mr.EVERY_MODULE_PROBE],
+        capture_output=True, text=True, env={**os.environ, "PYTHONNOUSERSITE": "1"},
+    )  # fmt: skip
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.match(r"imported (\d+) of \1 af modules", result.stdout)
