@@ -1,0 +1,177 @@
+"""af.ops chain jobs: checks, the chain, its gate, publish (synthetic tables, invented names)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from af.chain import gates
+from af.ops import chainjob, job, line
+from af.store import Store
+from af.util.artefacts import sha256_path
+
+from ..chain.sera_markers import select_block
+from ..chain.test_tables import DATASET as TABLES
+from ..chain.test_tables import make_table, publish
+
+pytest.importorskip("af.map.optimise")
+
+CHAIN = "testlab/h9-hi-turkey-testlab/main"
+IDS = [make_table(k).table_id for k in range(3)]
+
+
+def make_chain(root: Path, *, extra: str = "", run_extra: str = "") -> Path:
+    """A tables store of three tables, a chain file under chains/, a run config, a spec."""
+    publish(root / "store", [make_table(k) for k in range(3)])
+    chain = root / "chains" / f"{CHAIN}.toml"
+    chain.parent.mkdir(parents=True)
+    chain.write_text(
+        f'name = "h9-hi-turkey-testlab"\nseed = 1\n[tables]\ndataset = "{TABLES}"\n'
+        '[options]\nminimum_column_basis = "none"\nscratch_starts = 3\nincremental_starts = 2\n'
+        "grid_test = false\n" + select_block(root)
+    )
+    (root / "run.toml").write_text(
+        'optimiser = "core"\nnumerics = "original"\nthreads = 1\npublish = false\n'
+        f'{run_extra}[paths]\nstore = "{root / "store"}"\nwork = "{root / "work"}"\n'
+        '[runner]\nkind = "local"\n'
+    )
+    version = Store.open(root / "store").current("tables", TABLES).version
+    spec = root / "chain-job.toml"
+    spec.write_text(
+        f'kind = "chain"\nchain = "chains/{CHAIN}.toml"\nrun_config = "run.toml"\n'
+        f'dataset = "{CHAIN}"\nsources = 3\nselection_digest = "{gates.selection_digest(IDS)}"\n'
+        f'{extra}target = "new"\npins = []\n[tables]\ndataset = "{TABLES}"\n'
+        f'version = "{version}"\n'
+    )
+    return spec
+
+
+def test_the_job_checks_runs_gates_and_publishes(tmp_path) -> None:
+    spec_path = make_chain(tmp_path)
+    spec = chainjob.load_chain_spec(spec_path)
+    chainjob.check(spec)
+    assert not (tmp_path / "work").exists()  # the selection was read without writing there
+    version = chainjob.run(spec, spec_path)
+    store = Store.open(tmp_path / "store")
+    ref = store.current("chains", CHAIN)
+    assert ref.version == version
+    provenance = json.loads((store.version_dir(ref) / "PROVENANCE.json").read_text())
+    assert provenance["launch"]["launcher"] == "af.ops.job"
+    assert provenance["launch"]["spec"]["text"] == spec_path.read_text()
+    # the dataset exists now: target new is refused; previous = it passes (in a new work area)
+    with pytest.raises(job.JobError, match="target is new, but .* exists"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    spec_path.write_text(spec_path.read_text().replace('target = "new"', f'previous = "{version}"'))
+    run = tmp_path / "run.toml"
+    run.write_text(run.read_text().replace('/work"', '/work2"'))
+    chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def test_every_failed_check_is_reported_at_once(tmp_path) -> None:
+    spec_path = make_chain(tmp_path)
+    text = spec_path.read_text().replace("sources = 3", "sources = 4")
+    spec_path.write_text(text.replace('selection_digest = "', 'selection_digest = "0'))
+    run = tmp_path / "run.toml"
+    run.write_text(run.read_text().replace("publish = false", "publish = true"))
+    (tmp_path / "work").mkdir()
+    spec = chainjob.load_chain_spec(spec_path)
+    spec = chainjob.ChainJobSpec(
+        **{**spec.__dict__, "tables": chainjob.TablesPin(TABLES, "0" * 16)}
+    )
+    with pytest.raises(job.JobError) as refusal:
+        chainjob.check(spec)
+    message = str(refusal.value)
+    assert message.startswith("5 check(s) failed")
+    assert "publish = false" in message and "work area" in message
+    assert "a pull has moved it; re-pin deliberately" in message
+    assert "selects 3 tables, not the spec's 4" in message and "digest is" in message
+
+
+def test_the_run_config_must_run_inside_the_allocation(tmp_path) -> None:
+    spec_path = make_chain(tmp_path)
+    run = tmp_path / "run.toml"
+    run.write_text(run.read_text() + "[split]\nchunks = 2\nthreads = 1\n")
+    with pytest.raises(job.JobError, match="must run locally, without split"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def test_the_spec_must_name_the_chain_files_dataset(tmp_path) -> None:
+    spec_path = make_chain(tmp_path)
+    spec_path.write_text(spec_path.read_text().replace(f'dataset = "{CHAIN}"', 'dataset = "a/b/c"'))
+    with pytest.raises(job.JobError, match=f"the chain file is {CHAIN}, not the spec's a/b/c"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def test_the_gate_reads_the_artefacts(tmp_path) -> None:
+    make_chain(tmp_path)
+    from af.chain.__main__ import main as chain_main
+    from af.store.work import Work
+
+    Work.create(tmp_path / "work")
+    assert chain_main([str(tmp_path / "chains" / f"{CHAIN}.toml"), str(tmp_path / "run.toml")]) == 0
+    root = tmp_path / "work" / "chains" / CHAIN
+    assert gates.finished(root, sources=3, digest=gates.selection_digest(IDS)).passed
+    report = gates.finished(root, sources=2, digest="0" * 64)
+    assert report.verdict == "CHAIN GATE FAIL" and len(report.failed) == 2
+    doc = json.loads((root / "chain.json").read_text())
+    last = doc["steps"][-1]
+    (root / last["directory"] / last["chosen_file"]).write_text("{}")
+    report = gates.finished(root, sources=3, digest=gates.selection_digest(IDS))
+    assert any("does not open" in f for f in report.failed), report.failed
+
+
+def test_the_job_cli_and_the_line_take_a_chain_spec(tmp_path) -> None:
+    from .sites import make_site
+
+    spec_path = make_chain(tmp_path)
+    assert job.main([str(spec_path), "--check"]) == 0
+    site, _ = make_site(tmp_path / "s")
+    with pytest.raises(ValueError, match=r"no \[jobs.chains\] shape"):
+        line.launch_line(spec_path, line.load_site(site))
+    site.write_text(site.read_text() + "[jobs.chains]\ncpus = 4\nmemory_gb = 2\ntime_minutes = 9\n")
+    text = line.launch_line(spec_path, line.load_site(site), check_only=True)
+    assert f"chains/{CHAIN}.toml (" in text.splitlines()[1]
+    assert "-c 4 --mem=2G -t 9" in text
+
+
+def test_a_seeded_chain_must_pin_its_seed_chart(tmp_path) -> None:
+    """07-v12, 6 Dec: the seed is a chart, not a table; the selection digest does not cover it."""
+    import shutil
+
+    from af.chain.__main__ import main as chain_main
+    from af.store.work import Work
+
+    spec_path = make_chain(tmp_path)
+    Work.create(tmp_path / "made")
+    run = tmp_path / "run.toml"
+    made = run.read_text().replace('/work"', '/made"')
+    (tmp_path / "made.toml").write_text(made)
+    chain = tmp_path / "chains" / f"{CHAIN}.toml"
+    assert chain_main([str(chain), str(tmp_path / "made.toml")]) == 0
+    doc = json.loads((tmp_path / "made" / "chains" / CHAIN / "chain.json").read_text())
+    last = doc["steps"][-1]
+    seed = tmp_path / "seed.ace"
+    shutil.copy(
+        tmp_path / "made" / "chains" / CHAIN / last["directory"] / last["chosen_file"], seed
+    )
+    chain.write_text(chain.read_text().replace("seed = 1\n", f'seed = 1\nfirst_map = "{seed}"\n'))
+    with pytest.raises(job.JobError, match="seed chart not pinned"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    pin = f'[[pins]]\npath = "seed.ace"\nsha256 = "{sha256_path(seed)}"\n'
+    spec_path.write_text(spec_path.read_text().replace("pins = []\n", "") + pin)
+    chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def test_the_tables_pin_must_be_the_chains_own(tmp_path) -> None:
+    spec_path = make_chain(tmp_path)
+    text = spec_path.read_text().replace(
+        f'[tables]\ndataset = "{TABLES}"', '[tables]\ndataset = "x/y"'
+    )
+    spec_path.write_text(text)
+    with pytest.raises(job.JobError, match=f"the chain reads tables {TABLES}; the spec pins x/y"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    spec_path.write_text(text.split("[tables]")[0])
+    with pytest.raises(job.JobError, match=f"the chain reads tables {TABLES}; the spec pins None"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
