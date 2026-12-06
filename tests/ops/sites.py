@@ -68,6 +68,10 @@ open(os.path.join(jobs, job), "w").write(str(proc.pid))
 print(job)
 """,
 }
+STUBS["sinfo"] = """#!/bin/bash
+echo "n3 16 64000 idle"
+echo "n4 16 64000 mixed"
+"""
 HASH = f"""#!{sys.executable}
 import hashlib, sys
 args = [a for a in sys.argv[1:] if not a.startswith("-") and a != "256"]
