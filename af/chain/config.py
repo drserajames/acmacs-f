@@ -134,6 +134,14 @@ class MapOptions:
             raise ChainConfigError(f"resolve_best must be 1 to 5: {self.resolve_best!r}")
         if not 1 <= self.scratch_refine <= 5:
             raise ChainConfigError(f"scratch_refine must be 1 to 5: {self.scratch_refine!r}")
+        refine_unchanged = self.scratch_refine == LATER_OPTIONS["scratch_refine"]
+        if self.scratch_precision == "fine" and not refine_unchanged:
+            # every start is fine already: the count would change no map, yet enter the step
+            # parameters (rerunning steps) and read as a search difference that searched nothing
+            raise ChainConfigError(
+                f'scratch_refine = {self.scratch_refine} needs scratch_precision = "rough":'
+                " with every start fine there is nothing to refine"
+            )
         if self.scratch_precision == "rough" and self.resolve_best > self.scratch_refine:
             # the trapped-point loop would run on rough layouts the refine stage never finished,
             # and a rough layout's stress is not comparable with a refined one's

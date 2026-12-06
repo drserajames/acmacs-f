@@ -52,7 +52,39 @@ def test_the_trapped_point_loop_never_runs_on_a_layout_left_rough():
         MapOptions(scratch_refine=1, resolve_best=3)
     MapOptions(scratch_refine=3, resolve_best=3)
     # every start is fine without the rough stage, so the pair does not bind
-    MapOptions(scratch_precision="fine", scratch_refine=1, resolve_best=3)
+    MapOptions(scratch_precision="fine", resolve_best=3)
+
+
+def test_a_count_that_would_refine_nothing_is_refused():
+    """With every start fine the count changes no map, but it would still enter the step
+    parameters and rerun steps (07's review)."""
+    with pytest.raises(ChainConfigError, match='needs scratch_precision = "rough"'):
+        MapOptions(scratch_precision="fine", scratch_refine=1)
+    MapOptions(scratch_precision="fine", scratch_refine=5)  # the default, which every chain has
+
+
+def test_a_split_map_is_the_unsplit_map_through_the_problem_file(arrays, tmp_path):
+    """Split chunks read their settings back from the problem file as text; the count must
+    survive that, or the split map would refine 5 where the unsplit one refines 1."""
+    pytest.importorskip("af.map.optimise")
+    core = backend.CoreOptimiser(threads=1)
+    given = {**arrays, "scratch_refine": 1}
+    whole = core.optimise(given, 8, 2, 3, None)
+    path = tmp_path / "problem.npz"
+    write_problem(
+        path, given, seed=3, dimensions=2, optimiser="core", numerics=None, start_layout=None
+    )
+    read = read_problem(path)[0]
+    assert read["scratch_refine"] == "1"  # text, as every setting is
+    chunks = [
+        *core.relax_chunk(read, 0, 3, 2, 3, None),
+        *core.relax_chunk(read, 3, 5, 2, 3, None),
+    ]
+    split = core.combine(read, chunks, incremental=False)
+    assert split[0]["refine_best"] == whole[0]["refine_best"] == 1
+    assert split[0]["fine_starts"] == whole[0]["fine_starts"] == 1
+    assert [m["stress"] for m in split] == [m["stress"] for m in whole]
+    assert np.array_equal(split[0]["layout"], whole[0]["layout"])
 
 
 def test_the_problem_file_carries_the_count_and_keeps_old_digests(arrays, tmp_path):
