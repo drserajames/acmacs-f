@@ -58,10 +58,10 @@ class Optimiser(Protocol):
 
     @property
     def refine_best(self) -> int | None:
-        """How many of a map's lowest-stress starts the optimiser minimises again at fine
-        precision when the starts were relaxed rough (incremental maps, and scratch maps under
-        MapOptions.scratch_precision = "rough"); None when it has no such stage. Recorded with
-        each step and chain; maps made before it was recorded used 5."""
+        """How many of an incremental map's lowest-stress starts the optimiser minimises again at
+        fine precision (the starts are relaxed rough); None when it has no such stage. Recorded
+        with each chain; maps made before it was recorded used 5. A rough scratch map refines
+        MapOptions.scratch_refine instead (Q458), which each step records per kind of map."""
         ...
 
     def move_lower_rule(self, name: str = DEFAULT_MOVE_LOWER_RULE) -> dict[str, Any] | None:
@@ -212,8 +212,10 @@ class FinishRule:
 
 class CoreOptimiser:
     """ae's chain maps: N starts (incremental: from the previous layout, rough, then the best 5
-    fine), then the trapped-point loop on the best (ae `chart-relax-grid` /
-    `chart-relax-incremental --grid-test`)."""
+    fine; scratch, under MapOptions.scratch_precision = "rough": rough, then the best
+    MapOptions.scratch_refine fine, which AD's chart-relax-grid does with 1), then the
+    trapped-point loop on the best (ae `chart-relax-grid` / `chart-relax-incremental
+    --grid-test`)."""
 
     name = "af.map.optimise (alglib CG) + resolve_trapped"
     key = "core"
@@ -309,7 +311,7 @@ class CoreOptimiser:
         move_lower=False,
         move_lower_rule=DEFAULT_MOVE_LOWER_RULE,
     ):
-        from af.map.optimise import refine, relax
+        from af.map.optimise import INCREMENTAL_REFINED, refine, relax
 
         problem = self._problem(arrays)
         rough = start_layout is None and _scratch_rough(arrays)
@@ -324,11 +326,17 @@ class CoreOptimiser:
             threads=self.threads,
         )
         projections = result.projections
-        if rough:  # as AD chart-relax-grid: every start rough, then the best few fine
-            projections = refine(problem, projections, threads=self.threads)
+        if rough:  # every start rough, then the best scratch_refine fine (AD's chart-relax-grid: 1)
+            projections = refine(
+                problem, projections, n_best=_scratch_refine(arrays), threads=self.threads
+            )
         maps = [self._as_dict(p, result.threads) for p in projections]
-        # an incremental relax refines its best few itself (af.map.optimise.relax)
-        refined = rough or start_layout is not None
+        # an incremental relax refines its best INCREMENTAL_REFINED itself (af.map.optimise.relax)
+        refined = (
+            _scratch_refine(arrays) if rough
+            else INCREMENTAL_REFINED if start_layout is not None
+            else 0
+        )  # fmt: skip
         return self._resolve(
             problem, maps, move_groups, resolve_best=resolve_best, refined=refined,
             move_lower=move_lower, move_lower_rule=move_lower_rule,
@@ -363,13 +371,17 @@ class CoreOptimiser:
         move_lower=False,
         move_lower_rule=DEFAULT_MOVE_LOWER_RULE,
     ):
-        from af.map.optimise import refine, sort_projections
+        from af.map.optimise import INCREMENTAL_REFINED, refine, sort_projections
 
         problem = self._problem(arrays)
         projections = sort_projections([self._as_projection(r) for r in chunks])
-        refined = incremental or _scratch_rough(arrays)
+        refined = (
+            INCREMENTAL_REFINED if incremental
+            else _scratch_refine(arrays) if _scratch_rough(arrays)
+            else 0
+        )  # fmt: skip
         if refined:
-            projections = refine(problem, projections, threads=self.threads)
+            projections = refine(problem, projections, n_best=refined, threads=self.threads)
         # the relax threads of the chunks, whatever order the maps are in now
         relax = [{"threads": r["threads"], "cpus": r["cpus"]} for r in chunks if "threads" in r]
         maps = [self._as_dict(p) for p in projections]
@@ -384,7 +396,7 @@ class CoreOptimiser:
         move_groups: bool,
         relax: list[dict] | None = None,
         resolve_best: int = 1,
-        refined: bool | None = None,
+        refined: int | None = None,
         move_lower: bool = False,
         move_lower_rule: str = DEFAULT_MOVE_LOWER_RULE,
     ) -> list[MapResult]:
@@ -398,8 +410,9 @@ class CoreOptimiser:
         starts', and without the earlier figure a list of start stresses reads as one population
         when it is not. For the same reason the kept map records how many of the maps (the
         lowest) are at fine precision, the rest being rough (`fine_starts`), and, when a refine
-        stage made that so (`refined`), how many it refined (`refine_best`). `refined` None: the
-        caller did not say, and neither is recorded.
+        stage made that so, how many it refined (`refine_best`). `refined` is that count, the one
+        this map's refine actually used (0: no refine stage, every start fine); None: the caller
+        did not say, and neither is recorded.
 
         With `move_lower`, the move-lower rule `move_lower_rule` runs too (by name,
         MOVE_LOWER_RULES: AD's last round runs after every map's loop, as AD's grid test made
@@ -451,10 +464,10 @@ class CoreOptimiser:
         best = min(range(len(maps)), key=lambda i: map_order(maps[i]))
         maps[best] = {**maps[best], "run_threads": run_threads}
         if refined is not None:
-            fine = min(self.refine_best, len(maps)) if refined else len(maps)
+            fine = min(refined, len(maps)) if refined else len(maps)
             maps[best] = {**maps[best], "fine_starts": fine}
             if refined:
-                maps[best] = {**maps[best], "refine_best": self.refine_best}
+                maps[best] = {**maps[best], "refine_best": refined}
         if move_groups:  # recorded on the best map, also when no group was found
             groups = groups_of[maps[best].get("refined_rank", 0)]
             maps[best] = {**maps[best], "resolved_groups": groups}
@@ -584,9 +597,17 @@ def map_order(r: MapResult) -> tuple[bool, float, int]:
 
 
 def _scratch_rough(arrays: dict) -> bool:
-    """A map from scratch relaxed rough, then its best 5 fine (MapOptions.scratch_precision).
-    Absent means af's original method, every start fine."""
+    """A map from scratch relaxed rough, then its best `scratch_refine` fine
+    (MapOptions.scratch_precision). Absent means af's original method, every start fine."""
     return arrays.get("scratch_precision", "fine") == "rough"
+
+
+def _scratch_refine(arrays: dict) -> int:
+    """How many of a rough scratch map's best starts are refined fine (MapOptions.scratch_refine;
+    Q458). Absent means the value every chain before the option was made with."""
+    from af.chain.config import LATER_OPTIONS
+
+    return int(arrays.get("scratch_refine", LATER_OPTIONS["scratch_refine"]))
 
 
 def _count_runs(runs: list[dict]) -> list[dict]:

@@ -597,6 +597,7 @@ def _round_merge_step(
         o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
     )
     arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
+    arrays["scratch_refine"] = o.scratch_refine  # likewise
     inputs = ([previous_path] if previous_path is not None else []) + [t.path for t in cfg.sources]
     seed = _step_seed(view, index, inputs)
     start = None
@@ -861,6 +862,8 @@ def _write_record(
         "config": config_to_json(cfg),
         "optimiser": optimiser.name,
         **({"numerics": optimiser.numerics} if optimiser.numerics is not None else {}),
+        # how many rough incremental starts the optimiser refines fine; the scratch arm's count is
+        # options.scratch_refine, in the config
         **({"refine_best": optimiser.refine_best} if optimiser.refine_best is not None else {}),
         "complete": len(results) == n_steps,
         "acceptance": last.get("acceptance"),

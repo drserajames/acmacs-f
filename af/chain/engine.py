@@ -566,14 +566,18 @@ def _loop(maps: list[dict]) -> dict:
 def _search(optimiser: Optimiser, maps: dict[str, list[dict]]) -> dict[str, Any]:
     """How a step's start stresses are to be read, per kind of map ("scratch", "incremental"):
     `fine_starts` is how many of the list (its lowest) are at fine precision, the rest being rough
-    stresses, and `refine_best` the optimiser's count of rough starts refined fine, when any map
-    of the step was made that way. Empty for an optimiser that records neither (the stand-in), and
+    stresses, and `refine_best` how many rough starts were refined fine, when any map of the step
+    was made that way: one number when every such map used the same count (the incremental arm's
+    INCREMENTAL_REFINED, and the scratch arm's MapOptions.scratch_refine at its old value 5), else
+    per kind of map. Empty for an optimiser that records neither (the stand-in), and
     absent from steps made before these were kept: not recorded, never zero."""
     kept = {name: min(each, key=map_order) for name, each in maps.items()}
     fine = {name: best["fine_starts"] for name, best in kept.items() if "fine_starts" in best}
     out: dict[str, Any] = {"fine_starts": fine} if fine else {}
-    if any("refine_best" in best for best in kept.values()):
-        out["refine_best"] = optimiser.refine_best
+    counts = {name: best["refine_best"] for name, best in kept.items() if "refine_best" in best}
+    if counts:
+        values = set(counts.values())
+        out["refine_best"] = counts if len(values) > 1 else values.pop()
     return out
 
 
@@ -711,6 +715,7 @@ def _first_step(
         o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
     )
     arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
+    arrays["scratch_refine"] = o.scratch_refine  # likewise
     seed = _step_seed(cfg, 0, [t.path])
     all_maps = mapper.make(
         runner,
@@ -803,6 +808,7 @@ def merge_all_tables(cfg: ChainConfig) -> MergedTables:
         o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
     )
     arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
+    arrays["scratch_refine"] = o.scratch_refine  # likewise
     return MergedTables(
         merged, chart, adjustments, arrays, report, removed, dropped, sera, by_sequence
     )
@@ -1011,6 +1017,7 @@ def _merge_step(
         o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
     )
     arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
+    arrays["scratch_refine"] = o.scratch_refine  # likewise
     seed = _step_seed(cfg, index, [previous_path, table_ref.path])
     start = merged.projections[0].layout.copy()
     start[arrays["disconnected"]] = np.nan
@@ -1122,7 +1129,8 @@ def _write_chain_record(
         "config": config_to_json(cfg),
         "optimiser": optimiser.name,
         **({"numerics": optimiser.numerics} if optimiser.numerics is not None else {}),
-        # how many rough starts the optimiser refines fine (chains before it was kept: 5)
+        # how many rough incremental starts the optimiser refines fine (chains before it was kept:
+        # 5); the scratch arm's count is options.scratch_refine, in the config
         **({"refine_best": optimiser.refine_best} if optimiser.refine_best is not None else {}),
         "complete": len(results) == n_steps,
         "steps": [

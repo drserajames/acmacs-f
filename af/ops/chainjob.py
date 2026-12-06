@@ -17,7 +17,8 @@ Order, each step stopping the job on failure:
    config runs locally inside the allocation (``runner`` local, no ``split``: no queue inside
    a queue) and does not publish (the job publishes after its gate); the work area is new;
    the store holds the spec's marker file, if it names one, and no batch holds BUSY; the
-   dataset's CURRENT is ``previous``, or with ``target = "new"`` it does not exist at all; the
+   dataset's CURRENT is ``previous``, or with ``target = "new"`` it does not exist at all, and
+   then the chain file states ``scratch_refine`` (:func:`_new_chain_states_scratch_refine`); the
    tables dataset's CURRENT is the pinned version and verifies deeply; the selection has
    ``sources`` tables and the pinned ``selection_digest``; every pinned file has its sha256.
    **The seed is a chart, not a table**: pin it under ``[[pins]]`` (the digest covers only
@@ -147,6 +148,8 @@ def check(spec: ChainJobSpec) -> None:
     if held:
         failed.append(f"{store.root} is held by batch(es) {', '.join(held)} (BUSY)")
     _current(store, spec, failed)
+    if spec.target == NEW:
+        _new_chain_states_scratch_refine(spec.chain, failed)
     if spec.tables is not None:
         _tables(store, spec.tables, failed)
     ids = selected_table_ids(spec.chain, run.paths.store)
@@ -202,6 +205,23 @@ def _table_files(spec: ChainJobSpec, from_directory: bool, failed: list[str]) ->
     actual = tables_dir_digest(table_files(spec.chain))
     if actual != spec.tables_dir_digest:
         failed.append(f"the table files' digest is {actual}, not {spec.tables_dir_digest}")
+
+
+def _new_chain_states_scratch_refine(chain: Path, failed: list[str]) -> None:
+    """A new chain must write ``scratch_refine`` in its ``[options]`` (Q458, Sarah, 6 Dec 2026:
+    chains going forward refine one scratch start). The option's default stays 5, the value every
+    published chain was made with, so that their configs still mean what they meant; a new
+    chain that left it out would silently take that 5. A chain that continues an existing
+    dataset (``previous``) keeps its own value and is not asked (00-v36, 6 Dec 2026)."""
+    import tomllib
+
+    with chain.open("rb") as f:
+        options = tomllib.load(f).get("options") or {}
+    if options.get("scratch_precision", "rough") == "rough" and "scratch_refine" not in options:
+        failed.append(
+            f"{chain}: a new chain must state scratch_refine in [options] (Q458: 1 for chains"
+            " from now on; the default 5 only reproduces chains made before it)"
+        )
 
 
 def _current(store: Store, spec: ChainJobSpec, failed: list[str]) -> None:
