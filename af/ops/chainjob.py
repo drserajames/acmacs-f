@@ -1,0 +1,299 @@
+"""One chain build, start to finish, inside its allocation: checks, chain, gate, publish.
+
+A chain spec (:class:`ChainJobSpec`, TOML with ``kind = "chain"``) is run by
+``python -m af.ops.job SPEC [--check]`` like a tree spec. It names the chain config, the run
+config, and only what they cannot say: the version that must be CURRENT when the job starts
+(or that the dataset is new), the tables version the chain must read, the size and digest of
+the selection, and the sha256 of every other file it reads.
+
+**Real specs never live in this repository.** A chain spec cannot avoid naming a lab and a
+dataset, so it is kept beside the site file under the private ``notes/`` directory (which is
+gitignored), never at the repository root; the tests here use invented names.
+
+Order, each step stopping the job on failure:
+
+1. **checks** (all of them run, then all failures are reported together): the spec's
+   ``dataset`` is the chain file's own (``.../chains/<lab>/<group>/<variant>.toml``); the run
+   config runs locally inside the allocation (``runner`` local, no ``split``: no queue inside
+   a queue) and does not publish (the job publishes after its gate); the work area is new;
+   the store holds the spec's marker file, if it names one, and no batch holds BUSY; the
+   dataset's CURRENT is ``previous``, or with ``target = "new"`` it does not exist at all; the
+   tables dataset's CURRENT is the pinned version and verifies deeply; the selection has
+   ``sources`` tables and the pinned ``selection_digest``; every pinned file has its sha256.
+   **The seed is a chart, not a table**: pin it under ``[[pins]]`` (the digest covers only
+   the tables the chain selects); a seeded chain whose ``first_map`` no pin names is refused.
+   ``[tables] dataset`` is the chain file's own, and is given exactly when the chain reads
+   store tables.
+2. the chain (``python -m af.chain``, in this process);
+3. the gate on the finished chain's artefacts (:func:`af.chain.gates.finished`);
+4. publish, recording this spec in PROVENANCE, then the gate on the published version
+   (:func:`af.chain.gates.published`): it must be CURRENT, must not be ``previous`` (so a gate
+   that read the old CURRENT cannot pass a job that published nothing), must re-hash to its
+   manifest, and must pass the same content checks again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from af.chain import gates
+from af.chain.__main__ import RunSettings
+from af.ops.job import NEW, JobError, Pin, peak_memory
+from af.store import Store, StoreError, busy
+from af.store.work import Work
+from af.util.artefacts import sha256_path
+from af.util.config import load_config
+from af.util.launch import launch_record
+
+log = logging.getLogger(__name__)
+
+KIND = "chain"
+LAUNCHER = "af.ops.job"
+
+
+@dataclass(frozen=True)
+class TablesPin:
+    dataset: str
+    version: str
+
+
+@dataclass(frozen=True)
+class ChainJobSpec:
+    kind: str
+    chain: Path
+    """``.../chains/<lab>/<group>/<variant>.toml``: the path is what names the dataset."""
+    run_config: Path
+    dataset: str
+    """``<lab>/<group>/<variant>``, which must be the chain file's own."""
+    sources: int
+    """How many tables the chain selects (``len(config.tables)``, not the step count)."""
+    selection_digest: str
+    """sha256 of the selected table ids, sorted, one per line (af.chain.gates)."""
+    pins: list[Pin]
+    tables: TablesPin | None = None
+    """The tables version the chain must read; None only for a chain of table files."""
+    notes: list[str] = field(default_factory=list)
+    previous: str | None = None
+    """The dataset's CURRENT when the job starts; or ``target = "new"``."""
+    target: str | None = None
+    store_marker: str | None = None
+    tables_dir_digest: str | None = None
+    """For a chain of table files (``[tables] directory``, e.g. AD/ae inputs): the sha256 over
+    the selected files' names and hashes (:func:`tables_dir_digest`). The selection digest
+    covers only the ids; this covers the bytes, in one line instead of a pin per file."""
+    time_minutes: int | None = None
+    """This chain's SLURM time limit, over the site's [jobs.chains] one: chains run from two
+    hours to seventeen (07-v12, 6 Dec 2026), so no one limit fits them all."""
+
+    def __post_init__(self) -> None:
+        if self.time_minutes is not None and self.time_minutes < 1:
+            raise ValueError("time_minutes must be at least 1")
+        if self.kind != KIND:
+            raise ValueError(f"kind must be {KIND!r}, not {self.kind!r}")
+        if (self.previous is None) == (self.target is None):
+            raise ValueError('name exactly one of previous and target = "new"')
+        if self.target is not None and self.target != NEW:
+            raise ValueError(f'target is "new" or absent, not {self.target!r}')
+        if self.sources < 1:
+            raise ValueError("sources must be at least 1")
+
+
+def load_chain_spec(path: Path) -> ChainJobSpec:
+    return load_config(Path(path), ChainJobSpec)
+
+
+def _run_settings(spec: ChainJobSpec) -> RunSettings:
+    return load_config(spec.run_config, RunSettings)
+
+
+def check(spec: ChainJobSpec) -> None:
+    """Step 1. Raises :class:`JobError` listing every failure."""
+    from af.chain.__main__ import check_tables_dataset, dataset_from_path
+    from af.chain.config import ChainConfigError, ChainSettings, selected_table_ids
+
+    for note in spec.notes:
+        log.info("NOTE: %s", note)
+    failed: list[str] = []
+    dataset = dataset_from_path(spec.chain)
+    if dataset != spec.dataset:
+        failed.append(f"the chain file is {dataset}, not the spec's {spec.dataset}")
+    try:
+        check_tables_dataset(spec.chain, dataset)
+    except ChainConfigError as error:  # reported with the others, not instead of them (07, 6 Dec)
+        failed.append(str(error))
+    settings = load_config(spec.chain, ChainSettings)
+    _chain_inputs(spec, settings.tables.dataset, settings.first_map, failed)
+    _table_files(spec, settings.tables.directory is not None, failed)
+    run = _run_settings(spec)
+    if run.runner.kind != "local" or run.split is not None:
+        failed.append("the run config must run locally, without split: the job is the allocation")
+    if run.publish:
+        failed.append("the run config must say publish = false: the job publishes after its gate")
+    if run.paths.work.exists():
+        failed.append(f"the work area {run.paths.work} exists: a job starts afresh")
+    store = Store.open(run.paths.store)
+    if spec.store_marker is not None and not (store.root / spec.store_marker).is_file():
+        failed.append(f"{store.root} has no {spec.store_marker}: not the store this job is for")
+    held = [marker.name for marker in busy.live_markers(store.root)]
+    if held:
+        failed.append(f"{store.root} is held by batch(es) {', '.join(held)} (BUSY)")
+    _current(store, spec, failed)
+    if spec.tables is not None:
+        _tables(store, spec.tables, failed)
+    ids = selected_table_ids(spec.chain, run.paths.store)
+    if len(ids) != spec.sources:
+        failed.append(f"the chain selects {len(ids)} tables, not the spec's {spec.sources}")
+    digest = gates.selection_digest(ids)
+    if digest != spec.selection_digest:
+        failed.append(f"the selection's digest is {digest}, not {spec.selection_digest}")
+    for pin in spec.pins:
+        actual = sha256_path(pin.path) if pin.path.is_file() else "missing"
+        if actual != pin.sha256:
+            failed.append(f"{pin.path}: sha256 {actual}, pinned {pin.sha256}")
+    if failed:
+        raise JobError(f"{len(failed)} check(s) failed:\n  " + "\n  ".join(failed))
+    log.info("CHECKS PASS: %s", spec.chain)
+
+
+def _chain_inputs(
+    spec: ChainJobSpec, tables: str | None, first_map: Path | None, failed: list[str]
+) -> None:
+    """The spec pins what the chain file reads: its tables dataset, and its seed chart."""
+    pinned = None if spec.tables is None else spec.tables.dataset
+    if pinned != tables:
+        failed.append(f"the chain reads tables {tables}; the spec pins {pinned}")
+    if first_map is not None and not any(
+        pin.path.resolve() == first_map.resolve() for pin in spec.pins
+    ):
+        failed.append(f"seed chart not pinned: {first_map} (the chain's first_map)")
+
+
+def tables_dir_digest(paths: list[Path]) -> str:
+    """sha256 over ``<name>  <sha256>`` lines of the files, sorted: a changed, added or dropped
+    table file changes it (00-v35, 6 Dec 2026)."""
+    lines = sorted(f"{Path(p).name}  {sha256_path(Path(p))}" for p in paths)
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def table_files(chain: Path) -> list[Path]:
+    """The files a chain of table files selects (the loader writes nothing for these)."""
+    from af.chain.config import load_chain_config
+
+    return [t.path for t in load_chain_config(chain).tables]
+
+
+def _table_files(spec: ChainJobSpec, from_directory: bool, failed: list[str]) -> None:
+    if not from_directory:
+        if spec.tables_dir_digest is not None:
+            failed.append("tables_dir_digest is for a chain of table files; this one reads a store")
+        return
+    if spec.tables_dir_digest is None:
+        failed.append("a chain of table files must pin tables_dir_digest")
+        return
+    actual = tables_dir_digest(table_files(spec.chain))
+    if actual != spec.tables_dir_digest:
+        failed.append(f"the table files' digest is {actual}, not {spec.tables_dir_digest}")
+
+
+def _current(store: Store, spec: ChainJobSpec, failed: list[str]) -> None:
+    here = store.dataset_dir("chains", spec.dataset)
+    current = (here / "CURRENT").read_text().strip() if (here / "CURRENT").is_file() else None
+    if spec.target == NEW:
+        if here.exists():
+            failed.append(f"target is new, but {here} exists (CURRENT {current})")
+    elif current != spec.previous:
+        failed.append(f"chains/{spec.dataset} CURRENT is {current}, not {spec.previous}")
+
+
+def _tables(store: Store, pin: TablesPin, failed: list[str]) -> None:
+    try:
+        current = store.current("tables", pin.dataset)
+    except StoreError as error:
+        failed.append(str(error))
+        return
+    if current.version != pin.version:
+        failed.append(
+            f"tables/{pin.dataset} CURRENT is {current.version}, spec pins {pin.version}: "
+            "a pull has moved it; re-pin deliberately"
+        )
+        return
+    try:
+        store.verify(current)
+    except StoreError as error:
+        failed.append(str(error))
+
+
+def run(spec: ChainJobSpec, spec_path: Path) -> str:
+    """Steps 1-4. Returns the published version id."""
+    from af.chain.__main__ import main as chain_main
+    from af.chain.publish import publish_chain
+
+    check(spec)
+    settings = _run_settings(spec)
+    Work.create(settings.paths.work)
+    if chain_main([str(spec.chain), str(spec.run_config)]) != 0:
+        raise JobError("the chain did not finish")
+    root = Work.open(settings.paths.work).dataset("chains", spec.dataset).root
+    report = gates.finished(root, sources=spec.sources, digest=spec.selection_digest)
+    log.info("%s", report.text().rstrip())
+    if not report.passed:
+        raise JobError("not published:\n  " + "\n  ".join(report.failed))
+    launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
+    launch["peak_memory"] = peak_memory()  # through the chain and its gate
+    ref = publish_chain(settings.paths.store, spec.dataset, root, launch=launch)
+    after = gates.published(
+        Store.open(settings.paths.store), ref, sources=spec.sources, previous=spec.previous
+    )
+    log.info("%s", after.text().rstrip())
+    if not after.passed:
+        # the version is in the store and may be CURRENT: say so, and exit non-zero
+        raise JobError(
+            f"published chains/{spec.dataset}@{ref.version}, but its gate failed:\n  "
+            + "\n  ".join(after.failed)
+        )
+    log.info("PUBLISHED chains/%s@%s", spec.dataset, ref.version)
+    return ref.version
+
+
+def values(chain: Path, run_config: Path) -> dict[str, object]:
+    """What a spec for this chain pins, read as the job's checks will read it: to write a spec
+    from, never to copy without reading."""
+    from af.chain.config import ChainSettings, selected_table_ids
+
+    settings = load_config(chain, ChainSettings)
+    run = load_config(run_config, RunSettings)
+    ids = selected_table_ids(chain, run.paths.store)
+    found: dict[str, object] = {
+        "sources": len(ids),
+        "selection_digest": gates.selection_digest(ids),
+    }
+    if settings.tables.directory is not None:
+        found["tables_dir_digest"] = tables_dir_digest(table_files(chain))
+    if settings.tables.dataset is not None:
+        ref = Store.open(run.paths.store).current("tables", settings.tables.dataset)
+        found["tables"] = {"dataset": settings.tables.dataset, "version": ref.version}
+    if settings.first_map is not None:
+        found["seed"] = {"path": str(settings.first_map), "sha256": sha256_path(settings.first_map)}
+    return found
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import json
+    import sys
+
+    parser = argparse.ArgumentParser(description="print what a chain job spec pins")
+    parser.add_argument("chain", type=Path)
+    parser.add_argument("run_config", type=Path)
+    args = parser.parse_args(argv)
+    sys.stdout.write(json.dumps(values(args.chain, args.run_config), indent=1) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main())

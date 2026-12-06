@@ -57,6 +57,17 @@ class GuardCheck:
     limit: float
     bound: Literal["max", "min"]
 
+    def __post_init__(self) -> None:
+        # NaN compares false against any cap, so it would read as an ordinary refusal ("stress rose
+        # nan") and the build would carry on. A measurement that is not a number is a fault in
+        # what was measured, not a guard result: refused outright, and not as a CurationError,
+        # which callers record as a move refused and go on.
+        if not np.isfinite(self.measured):
+            raise ValueError(
+                f"guard {self.guard!r} measured {self.measured}: a measurement that is not a "
+                "number is refused, never compared with its cap"
+            )
+
     @property
     def passed(self) -> bool:
         return self.measured <= self.limit if self.bound == "max" else self.measured >= self.limit

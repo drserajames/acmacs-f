@@ -29,6 +29,7 @@ import shutil
 import sys
 import zoneinfo
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -37,6 +38,7 @@ from af.geo.records import CLADE_NOT_DEFINED, CLADE_NOT_IN_SCHEME
 from af.report import text
 from af.report.config import (
     SPAN,
+    DeclaredCladeTables,
     Meeting,
     ReportConfig,
     Section,
@@ -887,6 +889,69 @@ def build_record(
     }  # fmt: skip
 
 
+def _clade_tables_of(prov: Mapping[str, Any]) -> tuple[bool, set[str]]:
+    """Whether a store-coloured figure records no clade-tables commit, and the ones it records:
+    a map's ``inputs.colour_scheme``, a geo page's ``colour_source`` per subtype row."""
+    sources = [(prov.get("inputs") or {}).get("colour_scheme") or {}]
+    sources += list((prov.get("colour_source") or {}).values())
+    store = [s for s in sources if isinstance(s, Mapping) and s.get("source") == "store"]
+    # recorded as None when the clade tables were not read at all; absent on older figures
+    unrecorded = any("clade_tables" not in s for s in store)
+    return unrecorded, {str(s["clade_tables"]) for s in store if s.get("clade_tables")}
+
+
+def clade_tables_used(
+    figs: Mapping[str, Resolved], declared: Sequence[DeclaredCladeTables] = ()
+) -> dict[str, Any]:
+    """The acmacs-data commits the report's store-coloured figures took their clade colours from.
+
+    One report is coloured from one commit (Q435: a past round names it, the live round records
+    the one it read), so two commits are refused: maps drawn on different days from a live
+    round. A store-coloured figure drawn before figures recorded the commit has none; those are
+    counted and noted, not refused (00-v33, 5 Dec 2026), since none could carry it before.
+
+    ``declared`` (the report config's ``[[clade_tables]]``, opt-in) lets a past round whose
+    shipped maps were styled from two commits be reproduced: each further commit is declared
+    with exactly the figures it colours. A declaration matching other figures, or none, is
+    refused; what is left must still be one commit.
+    """
+    commits: dict[str, list[str]] = {}
+    without: list[str] = []
+    for slot, r in sorted(figs.items()):
+        unrecorded, labels = _clade_tables_of(r.figure.doc.get("provenance") or {})
+        if unrecorded:
+            without.append(slot)
+        for label in labels:
+            commits.setdefault(label, []).append(slot)
+    problems = []
+    for d in declared:
+        if d.commit not in commits:
+            problems.append(f"declared clade_tables {d.commit}: no figure was coloured from it")
+        elif sorted(d.slots) != commits[d.commit]:
+            problems.append(
+                f"declared clade_tables {d.commit}: declared for {', '.join(sorted(d.slots))}, "
+                f"but coloured {', '.join(commits[d.commit])}"
+            )
+    if problems:
+        raise BuildError("\n".join(problems))
+    rest = {
+        label: slots
+        for label, slots in commits.items()
+        if label not in {d.commit for d in declared}
+    }
+    if len(rest) > 1:
+        listed = "; ".join(f"{label}: {', '.join(slots)}" for label, slots in rest.items())
+        raise BuildError(
+            f"the figures were coloured from {len(rest)} clade-tables commits ({listed}); "
+            "a report is coloured from one: redraw the figures from the round's one snapshot, "
+            "or declare the others with their figures ([[clade_tables]], a past round only)"
+        )
+    record: dict[str, Any] = {"commits": commits, "store_coloured_without_commit": without}
+    if declared:
+        record["declared"] = [dataclasses.asdict(d) for d in declared]
+    return record
+
+
 def check_provenance(
     cfg: ReportConfig, figs: dict[str, Resolved], store_root: Path | None,
     manifest_path: Path | None, *, deep: bool, export_records: Path | None = None,
@@ -936,6 +1001,7 @@ def build(
         use = check_provenance(
             cfg, figs, store_root, manifest_path, deep=deep, export_records=export_records
         )
+        clade_tables = clade_tables_used(figs, cfg.clade_tables)
         keys, key_record = clade_keys(cfg, figs, figures_root)
         intros = intro_texts(cfg, figs, Store.open(store_root) if store_root else None, key_record)
         gaps = [g for _, section_gaps in intros.values() for g in section_gaps]
@@ -979,6 +1045,14 @@ def build(
         dataset: dataclasses.asdict(method) for dataset, method in cfg.imported_tree_methods.items()
     }
     record["clade_key"] = key_record
+    record["clade_tables"] = clade_tables
+    if clade_tables["store_coloured_without_commit"]:
+        n = len(clade_tables["store_coloured_without_commit"])
+        print(
+            f"note: {n} store-coloured figure(s) record no clade-tables commit (drawn before "
+            "figures recorded it, Q435)",
+            file=sys.stderr,
+        )
     record["about"] = about_text(cfg, facts)  # the about page as printed, placeholders filled
     record["subtitle"] = cfg.report.subtitle  # as printed on the cover
     # the newest table the drawn maps used, and each chain version's (Q303 c); None: not printed

@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from af.clades.snapshot import REPLACED, source_from_toml
 from af.map.config import (
     BlockOffsetConfig,
     ChainUntilConfig,
@@ -227,7 +228,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
     return config, _path(data["vaccine_list"], base)
 
 
-_COLOURING_PATHS = ("acmacs_data", "nomenclature", "sequence_pin", "chart_names")
+_COLOURING_PATHS = ("nomenclature", "sequence_pin", "chart_names")
 
 
 def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
@@ -239,12 +240,35 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
         raise ConfigError(
             "colouring.af_data has moved to the top-level af_data: one root for acmacs-f-data"
         )
-    _known(c, {"source", "chart_names_sha256", *_COLOURING_PATHS}, "colouring")
+    if "acmacs_data" in c:
+        raise ConfigError(f"colouring.acmacs_data: {REPLACED}")
+    _known(
+        c,
+        {
+            "source",
+            "chart_names_sha256",
+            "clade_tables",
+            "keep_dead_rows",
+            "vaccine_layer_fills",
+            *_COLOURING_PATHS,
+        },
+        "colouring",
+    )
     if "source" not in c:
         raise ConfigError("colouring: source is required (stand-in or store)")
     paths = {k: _path(c[k], base) for k in _COLOURING_PATHS if k in c}
     try:
-        return ColouringConfig(c["source"], **paths, chart_names_sha256=c.get("chart_names_sha256"))
+        tables = (
+            source_from_toml(c["clade_tables"], base, "colouring") if "clade_tables" in c else None
+        )
+        return ColouringConfig(
+            c["source"],
+            tables,
+            **paths,
+            chart_names_sha256=c.get("chart_names_sha256"),
+            keep_dead_rows=c.get("keep_dead_rows", False),
+            vaccine_layer_fills=c.get("vaccine_layer_fills", False),
+        )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
 
@@ -369,6 +393,7 @@ def _map(
             "layout_stand_in",
             "pinned",
             "colouring",
+            "clade_tables",
             "title",
             "column_bases",
             "table_only_bases",
@@ -639,6 +664,9 @@ def _map(
         vaccine_disable=tuple(disable),
         vaccine_choose=tuple(choose),
         colouring=m.get("colouring"),
+        clade_tables=(
+            source_from_toml(m["clade_tables"], base, where) if "clade_tables" in m else None
+        ),
         hand_labels=_path(m["hand_labels"], base) if "hand_labels" in m else None,
         note=note,
     )

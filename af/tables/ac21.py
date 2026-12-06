@@ -23,7 +23,6 @@ passage notation ``E3+1`` = E3 then E1 (``lab_conventions.passage_plus``).
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import re
 from collections import Counter
 from pathlib import Path
@@ -35,8 +34,9 @@ from .cdc import ReadResult
 from .locations import ChineseLocations
 from .model import Antigen, Serum, Table
 from .passage import PassageParser
+from .reader import Book, NotATable, read_workbooks
 from .rules import Rules
-from .sheet import Sheet, SheetError, apply_cell_fixes, load_or_error
+from .sheet import Sheet, SheetError, apply_cell_fixes
 
 FORMAT_LABEL = "AC Excel format 2.1"
 ASSAYS = {"HI": "HI"}
@@ -51,33 +51,13 @@ class AC21Error(SheetError):
 
 def read(paths: list[Path], rules: Rules, locations: ChineseLocations, *, lab: str) -> ReadResult:
     """Read every workbook; ``lab`` is what the sheets must say they are from."""
-    result = ReadResult(tables=[], rows=0)
-    for path in paths:
-        data = path.read_bytes()
-        provenance = {
-            "file": str(path),
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "reader": "af.tables.ac21",
-        }
-        sheets = load_or_error(path, result.errors)
-        if sheets is None:
-            continue
-        for sheet in sheets:
-            if not sheet.find(re.escape(FORMAT_LABEL)):
-                result.skipped_tests.append(f"{sheet.where(0)}: no '{FORMAT_LABEL}' label")
-                continue
-            try:
-                table = SheetReader(sheet, rules, locations, lab).table()
-            except (SheetError, dates.DateError, LookupError, ValueError) as err:
-                result.errors.append(str(err))
-                continue
-            table.provenance = dict(provenance)
-            result.dropped.update(table.dropped)
-            result.rows += len(table.antigens)
-            if problems := table.check() or aliases.check_titres(table, rules):
-                result.errors.extend(f"{sheet.where(0)}: {p}" for p in problems)
-            result.tables.append(table)
-    return result
+
+    def sheet_table(book: Book, sheet: Sheet) -> Table:
+        if not sheet.find(re.escape(FORMAT_LABEL)):
+            raise NotATable(f"{sheet.where(0)}: no '{FORMAT_LABEL}' label")
+        return SheetReader(sheet, rules, locations, lab).table()
+
+    return read_workbooks(paths, rules, reader="af.tables.ac21", sheet_table=sheet_table)
 
 
 class SheetReader:

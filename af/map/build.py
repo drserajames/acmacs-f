@@ -715,12 +715,22 @@ def recorded_orientation(chart: Chart, cfg: MapConfig) -> Orientation:
             'orientation the chart records (orientation_reference "recorded")'
         )
     t = chart.projections[0].transformation
-    det = 1.0 if t is None else float(np.linalg.det(t))
+    if t is None:
+        # An af-built chart (a chain's) stores no transformation, and "recorded" would then
+        # silently mean "as the optimiser left it", not the round's hand orientation the setting
+        # promises (07-chains; 00-v35, 6 Dec 2026: raise, rule 4). Measured on 6 Dec: no config
+        # in use draws such a chart with "recorded".
+        raise BuildError(
+            f'{cfg.folder}: orientation_reference "recorded" needs a chart that records an '
+            "orientation, and this chart stores no transformation (an af-built chart never does);"
+            " orient it to the previous round instead"
+        )
+    det = float(np.linalg.det(t))
     try:
         return recorded(
             t,
             f"{cfg.folder}: recorded in its chart",
-            {"transformation": None if t is None else [float(v) for v in np.ravel(t)],
+            {"transformation": [float(v) for v in np.ravel(t)],
              "transformation_det": round(det, 6),
              "drawn_as": "layout @ t, y down (as ae and kateri draw it), shown y up"},
         )  # fmt: skip
@@ -869,6 +879,94 @@ def _stand_in_colours(
     return scheme, labels
 
 
+def _vaccine_layer(styles: dict[str, Any], scheme_name: str, folder: str) -> tuple[str, list[Any]]:
+    """The one ``-vaccines*`` style the map's named scheme composes (ae draws it last)."""
+    style = styles.get(scheme_name)
+    if not isinstance(style, dict):
+        raise BuildError(f"{folder}: vaccine_layer_fills: the chart has no style {scheme_name!r}")
+    refs = [
+        m["R"]
+        for m in style.get("A", ())
+        if isinstance(m, dict) and set(m) == {"R"} and str(m["R"]).startswith("-vaccines")
+    ]
+    if len(refs) != 1:
+        raise BuildError(
+            f"{folder}: vaccine_layer_fills: style {scheme_name!r} composes {len(refs)} vaccine"
+            " layers; expected exactly one"
+        )
+    layer = styles.get(refs[0])
+    if not isinstance(layer, dict):
+        raise BuildError(f"{folder}: vaccine_layer_fills: the chart has no style {refs[0]!r}")
+    return refs[0], list(layer.get("A", ()))
+
+
+def vaccine_layer_fills(
+    scheme_chart: Chart,
+    chart: Chart,
+    scheme: ColourScheme,
+    labels: list[frozenset[str]],
+    cfg: MapConfig,
+) -> dict[str, Any]:
+    """Paint each antigen the scheme chart's vaccine layer fills explicitly as the scheme row of
+    that fill: ``labels`` are changed in place to that row's, so dot, legend and I7 agree.
+
+    Why: ae draws the vaccine layer after the clade rows, so a vaccine's drawn colour is the
+    layer's fill wherever the layer sets one, whatever its clade labels select. A layer entry
+    names its antigen by index in the chart that carries the style; it is carried to the layout
+    chart by designation (as the stand-in's labels are). Exact (design rule 1): a fill no scheme
+    row has, a fill two rows share, an antigen the layout chart lacks, or one designation given
+    two fills is an error. Only explicit fills by antigen are read; other layer entries (the
+    marker size, outline and label of every vaccine) are af's own vaccine marks.
+    """
+    layer_name, entries = _vaccine_layer(
+        scheme_chart.extra.get("R") or {}, cfg.clade_scheme, cfg.folder
+    )
+    rows_by_colour: dict[str, list[ColourRow]] = {}
+    for row in scheme.rows:
+        rows_by_colour.setdefault(row.colour.lower(), []).append(row)
+    fills: dict[str, str] = {}
+    for m in entries:
+        select = m.get("T") if isinstance(m, dict) else None
+        if not isinstance(select, dict) or set(select) != {"!i"} or "F" not in m:
+            continue
+        index, fill = select["!i"], str(m["F"]).lower()
+        if not isinstance(index, int) or not 0 <= index < scheme_chart.n_antigens:
+            raise BuildError(f"{cfg.folder}: {layer_name}: antigen index {index!r} out of range")
+        key = designation(scheme_chart.antigens[index])
+        if fills.setdefault(key, fill) != fill:
+            raise BuildError(f"{cfg.folder}: {layer_name}: one designation given two fills")
+    by_key: dict[str, list[int]] = {}
+    for i, a in enumerate(chart.antigens):
+        by_key.setdefault(designation(a), []).append(i)
+    changed, agreed = [], 0
+    for key, fill in fills.items():
+        rows = rows_by_colour.get(fill, [])
+        if len(rows) != 1:
+            raise BuildError(
+                f"{cfg.folder}: {layer_name}: fill {fill} is the colour of {len(rows)} rows of"
+                f" scheme {scheme.name!r}; expected exactly one"
+            )
+        if key not in by_key:
+            raise BuildError(f"{cfg.folder}: {layer_name}: an antigen the layout chart lacks")
+        row = rows[0]
+        for i in by_key[key]:
+            before = scheme.paint(labels[i])
+            if before == row:
+                agreed += 1
+                continue
+            labels[i] = row.labels
+            changed.append(
+                {"antigen": f"ag{i}", "from": before.legend if before else None, "to": row.legend}
+            )
+    return {
+        "layer": layer_name,
+        "fills": len(fills),
+        "agreed": agreed,
+        "changed": changed,
+        "count": len(changed),
+    }
+
+
 # ---------------------------------------------------------------- one map
 
 
@@ -956,6 +1054,7 @@ def build_map(
     if not chart.projections:
         raise BuildError(f"{cfg.folder}: chart has no projection to draw")
     sequenced: list[bool]
+    layer_fills: dict[str, Any] | None = None
     if colours is not None:
         try:
             coloured = colours.for_chart(chart, cfg.clade_scheme)
@@ -971,6 +1070,11 @@ def build_map(
     else:
         dots = ()
         scheme, labels = _stand_in_colours(chart, cfg, inputs)
+        if config.colouring.vaccine_layer_fills:
+            layer_fills = vaccine_layer_fills(
+                read_chart(cfg.scheme_stand_in) if cfg.scheme_stand_in else chart,
+                chart, scheme, labels, cfg,
+            )  # fmt: skip
         sequenced = [bool(a.extra.get("A")) for a in chart.antigens]
         sequences = None  # no join: a stand-in chart's own rows colour it
         colour_note = {
@@ -993,6 +1097,8 @@ def build_map(
     # What was DECIDED about this map, as opposed to what it was built from: these carry reasons,
     # not content hashes, so they are not inputs.
     decisions: dict[str, Any] = {}
+    if layer_fills is not None:
+        decisions["vaccine_layer_fills"] = layer_fills
     non_ferret_count = 0
     if sera_markers is not None:
         sera = non_ferret(chart, sera_markers)
@@ -1042,6 +1148,13 @@ def build_map(
     )
 
     relax, stress = relaxer_for(chart, projection=projection)
+    if off_map := without_coordinates(chart, projection, layout):
+        # recorded only when there are any, so a well-formed chart's provenance is unchanged
+        decisions["left_off_the_map"] = {
+            "why": "no coordinates, not disconnected by the chart; kept off the map by every relax",
+            "points": [designation(chart.antigens[i]) if i < chart.n_antigens
+                       else chart.sera[i - chart.n_antigens].designation() for i in off_map],
+        }  # fmt: skip
     layout, flags, move_reports = apply_moves(chart, layout, cfg, scheme, painted, relax, stress)
     if move_reports:
         decisions["moves"] = move_reports
@@ -1747,6 +1860,23 @@ def build(
             if config.label_abbreviations is not None
             else None
         )
+        # A map's own clade_tables (opt-in, a past round styled from two commits): the same join,
+        # the user's tables read again from that snapshot, once per snapshot.
+        own_tables: dict[Any, StoreColours] = {}
+
+        def colours_for(cfg: MapConfig) -> StoreColours | None:
+            if colours is None or config.colour_source(cfg) != "store":
+                return None
+            if cfg.clade_tables is None:
+                return colours
+            if cfg.clade_tables not in own_tables:
+                try:
+                    tables = cfg.clade_tables.resolve()
+                except ValueError as exc:
+                    raise BuildError(f"{cfg.folder}: clade_tables: {exc}") from exc
+                own_tables[cfg.clade_tables] = colours.with_clade_tables(tables)
+            return own_tables[cfg.clade_tables]
+
         results = []
         for cfg in wanted:
             result = build_map(
@@ -1757,7 +1887,7 @@ def build(
                 vaccine_table=vaccine_list,
                 vaccine_defaults=vaccine_defaults,
                 created=created,
-                colours=colours if config.colour_source(cfg) == "store" else None,
+                colours=colours_for(cfg),
                 sera_markers=markers,
                 guard=guard,
                 fonts=fonts,
@@ -1942,32 +2072,63 @@ def relaxer_for(chart: Chart, projection_no: int = 0, projection: Any = None) ->
     what a curation move needs: the moved points settle and the rest of the map follows. Built
     from the projection's own arrays, so a projection carrying its own forced column bases (a
     chain stage that lowered some) is measured against those, not the chart's.
+
+    A row of the layout with no coordinates is a point off the map, and both functions leave it
+    out exactly as a disconnected one (:data:`af.map.curate.Relax`: such rows "stay NaN"). The
+    optimiser core would otherwise give it a random place, which a chain's new points need and a
+    finishing move must never do, and its stress would be NaN, which no cap can judge. Charts
+    normally disconnect such points themselves, by their list or by having too few titres;
+    :func:`without_coordinates` names those that are left out only here, for the record.
+
+    A stress that is still not a number after that is refused, never compared.
     """
     from af.map.optimise import MapProblem, relax, stress
 
     if projection is None:
         projection = chart.projections[projection_no]
     arrays = chart.optimiser_arrays(projection.minimum_column_basis, projection)
-    problem = MapProblem(**{k: v for k, v in arrays.items() if k != "start_layout"})
+    disconnected = np.asarray(arrays["disconnected"], dtype=np.bool_)
+    base = {k: v for k, v in arrays.items() if k not in ("start_layout", "disconnected")}
+
+    def off_map(layout: FloatArray) -> Any:
+        return disconnected | ~np.isfinite(layout).all(axis=1)
+
+    def finite(value: float, what: str) -> float:
+        if not np.isfinite(value):
+            raise BuildError(f"{what} stress is {value}: a stress that is not a number is refused")
+        return value
 
     def do_relax(start: FloatArray, movable: Any) -> tuple[FloatArray, float]:
-        # A disconnected point takes no part in the stress, so it must not ALSO be called
+        start = np.asarray(start, dtype=float)
+        off = off_map(start)
+        # A point off the map takes no part in the stress, so it must not ALSO be called
         # unmovable: the optimiser rejects that combination, and "held still" means nothing for a
         # point with no coordinates.
-        disconnected = np.asarray(arrays.get("disconnected"), dtype=np.bool_)
-        held_still = ~np.asarray(movable, dtype=np.bool_) & ~disconnected
+        held_still = ~np.asarray(movable, dtype=np.bool_) & ~off
         held = MapProblem(
-            **{k: v for k, v in arrays.items() if k not in ("start_layout", "unmovable")},
+            **{k: v for k, v in base.items() if k != "unmovable"},
+            disconnected=off,
             unmovable=held_still,
         )
-        result = relax(held, n_starts=1, seed=0, start_layout=np.asarray(start, dtype=float))
+        result = relax(held, n_starts=1, seed=0, start_layout=start)
         best = result.projections[0]
-        return np.asarray(best.layout, dtype=float), float(best.stress)
+        return np.asarray(best.layout, dtype=float), finite(float(best.stress), "the relaxed")
 
     def do_stress(layout: FloatArray) -> float:
-        return stress(problem, np.asarray(layout, dtype=float))
+        layout = np.asarray(layout, dtype=float)
+        problem = MapProblem(**base, disconnected=off_map(layout))
+        return finite(float(stress(problem, layout)), "the layout's")
 
     return do_relax, do_stress
+
+
+def without_coordinates(chart: Chart, projection: Any, layout: FloatArray) -> list[int]:
+    """Points with no coordinates that the chart does not disconnect (by its list or by too few
+    titres): the ones :func:`relaxer_for` alone keeps off the map. A malformed chart, counted."""
+    arrays = chart.optimiser_arrays(projection.minimum_column_basis, projection)
+    disconnected = np.asarray(arrays["disconnected"], dtype=np.bool_)
+    no_xy = ~np.isfinite(np.asarray(layout, dtype=float)).all(axis=1)
+    return [int(i) for i in np.flatnonzero(no_xy & ~disconnected)]
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -29,7 +29,6 @@ in extra sheets); every row with titres has a strain name; titres are valid; con
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -37,12 +36,13 @@ from pathlib import Path
 
 from af.util.subtypes import subtypes
 
-from . import aliases, dates
+from . import abbrev, aliases, dates
 from .cdc import ReadResult
 from .model import Antigen, Serum, Table
 from .passage import PassageParser
+from .reader import Book, NotATable, is_dilution, read_workbooks
 from .rules import Rules
-from .sheet import Sheet, SheetError, apply_cell_fixes, load_or_error, sheet_rules
+from .sheet import Sheet, SheetError, apply_cell_fixes, sheet_rules
 
 TEST_DATE = re.compile(r"\s*Test\s+Date\s*:\s*(.*)", re.IGNORECASE)
 RBC_TYPE = re.compile(r"\s*RBC\s+Type\s*:\s*([A-Za-z ]+?)\s*(#\s*\d+)?\s*", re.IGNORECASE)
@@ -73,51 +73,39 @@ def read(
 ) -> ReadResult:
     """``subtype`` ("A(H1N1)", "A(H3N2)", "B") and ``lineage`` come from config: the sheets
     do not say."""
-    result = ReadResult(tables=[], rows=0)
-    for path in paths:
-        data = path.read_bytes()
-        provenance = {
-            "file": str(path),
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "reader": "af.tables.vidrl",
-        }
-        sheets = load_or_error(path, result.errors)
-        if sheets is None:
-            continue
-        file_date = _file_date(path)
-        read_here, sheet_errors = 0, []
-        for sheet in sheets:
-            if not any(any(row) for row in sheet.rows):
-                continue
-            try:
-                reader = SheetReader(sheet, rules, lab, subtype, lineage)
-                if reader.test_date.isoformat() != file_date:
-                    result.skipped_tests.append(
-                        f"{sheet.where(0)}: test date {reader.test_date} is not the file's"
-                        f" ({file_date}): another test's sheet, not read"
-                    )
-                    continue
-                table = reader.table()
-            except (SheetError, dates.DateError, LookupError, ValueError) as err:
-                sheet_errors.append(str(err))
-                continue
-            read_here += 1
-            table.provenance = dict(provenance)
-            result.dropped.update(table.dropped)
-            result.rows += len(table.antigens)
-            if problems := table.check() or aliases.check_titres(table, rules):
-                result.errors.extend(f"{sheet.where(0)}: {p}" for p in problems)
-            result.tables.append(table)
-        if read_here == 1:
+
+    def sheet_table(book: Book, sheet: Sheet) -> Table:
+        if not any(any(row) for row in sheet.rows):
+            raise NotATable("")
+        reader = SheetReader(sheet, rules, lab, subtype, lineage)
+        if reader.test_date.isoformat() != book.date:
+            raise NotATable(
+                f"{sheet.where(0)}: test date {reader.test_date} is not the file's"
+                f" ({book.date}): another test's sheet, not read"
+            )
+        return reader.table()
+
+    def finish(book: Book, result: ReadResult) -> None:
+        if len(book.read) == 1:
             # VIDRL keeps comparisons and old tests in extra sheets: not tables of this file
             result.skipped_tests.extend(
-                f"{e} (another sheet was this file's table)" for e in sheet_errors
+                f"{e} (another sheet was this file's table)" for e in book.deferred
             )
         else:
-            result.errors.extend(sheet_errors)
-            if not sheet_errors:
-                result.errors.append(f"{path.name}: {read_here} sheets with the file's test date")
-    return result
+            result.errors.extend(book.deferred)
+            if not book.deferred:
+                result.errors.append(
+                    f"{book.path.name}: {len(book.read)} sheets with the file's test date"
+                )
+
+    return read_workbooks(
+        paths,
+        rules,
+        reader="af.tables.vidrl",
+        sheet_table=sheet_table,
+        finish=finish,
+        defer_errors=True,
+    )
 
 
 @dataclass
@@ -417,7 +405,11 @@ class SheetReader:
         if len(found) > 1:
             # VIDRL numbers a serum as its homologous reference antigen (serum 3 = antigen 3)
             index = int(self.s.cell(self.header.index_row, c))
-            same = {k: v for k, v in found.items() if v.antigen.source.get("index") == index}
+            same = {
+                k: v
+                for k, v in found.items()
+                if v.antigen is not None and v.antigen.source.get("index") == index
+            }
             if len(same) == 1:
                 found = same
         if len(found) != 1:
@@ -430,35 +422,22 @@ class SheetReader:
         (key,) = found
         return found[key]
 
-    def _match_antigens(self, abbreviation: str, antigens: list[Antigen]) -> dict:
+    def _match_antigens(
+        self, abbreviation: str, antigens: list[Antigen]
+    ) -> dict[tuple[str, str], abbrev.Named]:
         text = abbreviation.strip()
-        out = {}
         if REASSORTANT_ONLY.fullmatch(text):
             from .names import split_extra
 
             wanted, _ = split_extra(text, self.rules.reassortants, self.lab)
-            for a in antigens:
-                if wanted and a.reassortant == wanted:
-                    out[(a.name, a.reassortant)] = _Named(a)
-            return out
-        prefix, subsequence = {}, {}
-        for loc_text, iso_text in _splits(text):
-            loc = _squash(loc_text)
-            iso = iso_text.upper().lstrip("0") or iso_text.upper()
-            for a in antigens:
-                parts = a.name.split("/")
-                if len(parts) != 4 or (parts[2].upper().lstrip("0") or parts[2]) != iso:
-                    continue
-                location = _squash(parts[1])
-                if location.startswith(loc):
-                    prefix[(a.name, a.reassortant)] = _Named(a)
-                elif location[:1] == loc[:1] and _in_order(loc, location):
-                    subsequence[(a.name, a.reassortant)] = _Named(a)
-        # "Exa" for EXAMPLEVILLE, "Sth Exa" for SOUTH EXAMPLELAND: the letters in order
-        found = prefix or subsequence
-        # an abbreviation names no reassortant: the plain virus, when the table has it too
-        plain = {k: v for k, v in found.items() if not k[1]}
-        return plain or found
+            return {
+                (a.name, a.reassortant): abbrev.Named.of(a)
+                for a in antigens
+                if wanted and a.reassortant == wanted
+            }
+        # "Exa" for EXAMPLEVILLE, "Sth Exa" for SOUTH EXAMPLELAND: the letters in order. An
+        # abbreviation names no year and no reassortant: the plain virus, when the table has it too
+        return abbrev.match_readings(_splits(text), "", antigens)
 
     # -- antigens -------------------------------------------------------------------------
 
@@ -575,30 +554,11 @@ class SheetReader:
         if (rule := self.rules.titre_tokens.find(raw, lab=self.lab, assay="*")) is not None:
             return [] if rule["titre"] == "*" else [rule["titre"]]
         text = _clean_titre(raw)
-        if TITRE.fullmatch(text) and _is_dilution(int(text.lstrip("<>"))):
+        if TITRE.fullmatch(text) and is_dilution(int(text.lstrip("<>"))):
             return [text]
         raise self.fail(
             r, c, f"titre {raw!r} is not a dilution (10, 20, 40...) nor a titre_tokens rule"
         )
-
-
-@dataclass
-class _Named:
-    """An antigen's parsed name fields, as a serum takes them."""
-
-    antigen: Antigen
-
-    @property
-    def name(self) -> str:
-        return self.antigen.name
-
-    @property
-    def reassortant(self) -> str:
-        return self.antigen.reassortant
-
-    @property
-    def annotations(self) -> list[str]:
-        return list(self.antigen.annotations)
 
 
 def _splits(text: str) -> list[tuple[str, str]]:
@@ -615,11 +575,6 @@ def _splits(text: str) -> list[tuple[str, str]]:
     if (m := re.fullmatch(r"(.*?[a-z])([A-Z]+[0-9][0-9A-Z-]*)", text)) and m[1]:
         out.append((m[1], m[2]))
     return out
-
-
-def _in_order(letters: str, word: str) -> bool:
-    it = iter(word)
-    return all(ch in it for ch in letters)
 
 
 def _passage_text(raw: str, parser: PassageParser | None = None) -> str:
@@ -649,11 +604,6 @@ def _passage_text(raw: str, parser: PassageParser | None = None) -> str:
     return "/".join(out)
 
 
-def _is_dilution(n: int) -> bool:
-    """10 x 2^k: a value off the series is a typing error (604 for 640, 2506 for 2560)."""
-    return n >= 10 and n % 10 == 0 and (n // 10) & (n // 10 - 1) == 0
-
-
 def _is_label(text: str) -> bool:
     return any(rx.fullmatch(text) for rx in LABELS.values()) or text.casefold() in (
         "comments",
@@ -662,19 +612,5 @@ def _is_label(text: str) -> bool:
     )
 
 
-def _squash(text: str) -> str:
-    return re.sub(r"[\s\-_.]", "", text.upper())
-
-
 def _clean_titre(raw: str) -> str:
     return re.sub(r"\s+", "", raw)
-
-
-def _file_date(path: Path) -> str | None:
-    m = re.search(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)", path.name)
-    if m is None:
-        return None
-    try:
-        return dt.date(int(m[1]), int(m[2]), int(m[3])).isoformat()
-    except ValueError:
-        return None

@@ -524,6 +524,18 @@ def load_chain_config(
     raise ChainConfigError(f"{path}: [tables] needs either dataset or directory + group")
 
 
+def selected_table_ids(chain_path: Path, store_root: Path | None) -> list[str]:
+    """The table ids a chain selects (``len`` of this is a chain job's ``sources``), read
+    without running it. The loader writes a chart per store table into its inputs directory,
+    so that is a throwaway one here: reading a selection leaves the work area and the store as
+    they were (tested), which is what lets a job's checks run before the work area exists."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as scratch:
+        cfg = load_chain_config(chain_path, Path(scratch), tables_store=store_root)
+        return [t.table_id for t in cfg.tables]
+
+
 def _data_root(chain_path: Path) -> Path | None:
     """The data repo a chain file lives in: the directory holding chains/."""
     return next((d.parent for d in chain_path.resolve().parents if d.name == "chains"), None)

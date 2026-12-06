@@ -1,9 +1,13 @@
 """Strain-name normalisation, shared by the sequence store and the table parsers.
 
 One implementation, because a sequence and a table antigen for the same virus must
-produce the *same* string or the two never match. Workstream 3 wrote the mechanical
-rules for table names (tidy, one lab's house style); this module is those rules
-hardened against GISAID names (submitted by thousands of labs, and much messier).
+produce the *same* string or the two never match. The table reader
+(:func:`af.tables.names.parse`) calls :func:`normalise` for every name and adds only what a
+table knows and a sequence record does not: the table's subtype as the prefix, Cyrillic look-alike
+letters in the type, the table's test year for a two-digit year, an underscore in a location read as
+a space, and the reassortant rules for what follows the year. Before 5 Dec 2026 the table reader had
+its own copy of these rules, and the copies had drifted apart: it stripped zeros from a whole
+alphanumeric isolate, which a GISAID name keeps, so some antigens never met their sequences.
 
 What it does, and nothing more:
 
@@ -35,6 +39,7 @@ and a store can report them per pull.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 # Problem codes. Stable: they appear in counts, reports and provenance.
@@ -67,6 +72,9 @@ class Name:
     problems: list[str] = field(default_factory=list)
     #: The two digits the name was written with, when :func:`expand_year` gave them a century.
     two_digit_year: str = ""
+    #: The trailing parenthesised group, without its brackets. It is also the end of ``extra``;
+    #: kept apart so a caller that reads the two parts differently need not re-parse ``extra``.
+    paren: str = ""
 
     @property
     def ok(self) -> bool:
@@ -101,7 +109,7 @@ def normalise(raw: str, subtype: str | None = None, *, collected: int | None = N
 
     parts = text.split("/")
     if len(parts) < 4:
-        return Name(_rejoin(text, paren), problems=[SHAPE, *problems])
+        return Name(_rejoin(text, paren), problems=[SHAPE, *problems], paren=paren)
 
     flu_type, *middle, last = parts
 
@@ -138,7 +146,7 @@ def normalise(raw: str, subtype: str | None = None, *, collected: int | None = N
 
     if paren:
         extra = f"{extra} ({paren})".strip()
-    return Name("/".join((flu_type, location, isolate, year)), extra, problems, two_digit)
+    return Name("/".join((flu_type, location, isolate, year)), extra, problems, two_digit, paren)
 
 
 def expand_year(digits: str, collected: int) -> int | None:
@@ -155,6 +163,18 @@ def expand_year(digits: str, collected: int) -> int | None:
     yy = int(digits)
     fits = [c + yy for c in (1900, 2000) if abs(c + yy - collected) <= 1]
     return fits[0] if len(fits) == 1 else None
+
+
+def loose_key(text: str) -> str:
+    """``text`` with only its letters and digits, upper case, accents dropped: one place however
+    it is spaced or punctuated ("COTE D'IVOIRE" and "COTE DIVOIRE", "LA SERENA" and "LASERENA").
+
+    Letters of every script are kept. Some CNIC places are known only by their Chinese name, and a
+    key of ASCII letters alone makes every such name the empty string, so distinct places (or a
+    place and nothing at all) compare equal. That once produced three fake CNIC duplicates.
+    """
+    decomposed = unicodedata.normalize("NFKD", text.upper())
+    return "".join(c for c in decomposed if c.isalnum() and not unicodedata.combining(c))
 
 
 def _strip_padding(isolate: str) -> str:

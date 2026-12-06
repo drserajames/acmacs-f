@@ -143,7 +143,7 @@ def test_windows_are_required(tmp_path: Path) -> None:
 STORE_COLOURING = """
 [colouring]
 source = "store"
-acmacs_data = "shared/acmacs-data"
+clade_tables = { snapshot = "shared/clade-tables/0123456789ab" }
 nomenclature = "shared/nomenclature"
 """
 
@@ -157,7 +157,8 @@ def test_store_colouring_resolves_its_paths(tmp_path: Path) -> None:
     config, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
     c = config.colouring
     assert c.source == "store"
-    assert c.acmacs_data == (tmp_path / "shared/acmacs-data").resolve()
+    assert c.clade_tables is not None
+    assert c.clade_tables.snapshot == (tmp_path / "shared/clade-tables/0123456789ab").resolve()
     assert config.af_data == (tmp_path / "shared/acmacs-f-data").resolve()
 
 
@@ -196,6 +197,16 @@ def test_store_colouring_names_its_chart_names_table_by_path_and_hash(tmp_path: 
 def test_chart_names_needs_both_a_path_and_a_sha256(tmp_path: Path, lines: str) -> None:
     with pytest.raises(ConfigError, match="chart_names"):
         load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + lines))
+
+
+def test_store_colouring_keeps_dead_rows_only_when_asked(tmp_path: Path) -> None:
+    """A fidelity setting: off unless the round's config turns it on, and a boolean."""
+    plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert plain.colouring.keep_dead_rows is False
+    kept, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + "keep_dead_rows = true\n"))
+    assert kept.colouring.keep_dead_rows is True
+    with pytest.raises(ConfigError, match="keep_dead_rows"):
+        load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + 'keep_dead_rows = "yes"\n'))
 
 
 def test_colouring_source_must_be_said(tmp_path: Path) -> None:
@@ -495,3 +506,33 @@ def test_moves_to_refuses(tmp_path: Path, old: str, new: str, message: str) -> N
     (tmp_path / "m.txt").write_text("ONE\n")
     with pytest.raises(ConfigError, match=message):
         load_maps_config(write(tmp_path, GOOD + MOVE_TO.replace(old, new)))
+
+
+def test_colouring_naming_acmacs_data_is_refused(tmp_path: Path) -> None:
+    """Q435: no round reads acmacs-data's working tree; the message names the replacement."""
+    old = STORE_COLOURING.replace(
+        'clade_tables = { snapshot = "shared/clade-tables/0123456789ab" }',
+        'acmacs_data = "shared/acmacs-data"',
+    )
+    with pytest.raises(ConfigError, match="colouring.acmacs_data: af no longer reads"):
+        load_maps_config(write(tmp_path, GOOD + old))
+
+
+def test_live_clade_tables_need_a_directory_of_their_own(tmp_path: Path) -> None:
+    live = STORE_COLOURING.replace(
+        'clade_tables = { snapshot = "shared/clade-tables/0123456789ab" }',
+        'clade_tables = { live = "shared/acmacs-data" }',
+    )
+    with pytest.raises(ConfigError, match="live needs into"):
+        load_maps_config(write(tmp_path, GOOD + live))
+
+
+def test_a_map_may_name_its_own_clade_tables_snapshot(tmp_path: Path) -> None:
+    """Opt-in (00-v34): a past round's map styled from another commit than the round's."""
+    own = 'clade_tables = { snapshot = "shared/clade-tables/older" }\n'
+    text = (GOOD + STORE_COLOURING).replace('folder = "', own + 'folder = "', 1)
+    config, _ = load_maps_config(write(tmp_path, text))
+    tables = config.maps[0].clade_tables
+    assert tables is not None
+    assert tables.snapshot == (tmp_path / "shared/clade-tables/older").resolve()
+    assert all(m.clade_tables is None for m in config.maps[1:])

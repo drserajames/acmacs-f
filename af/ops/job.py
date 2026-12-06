@@ -2,6 +2,8 @@
 
     python -m af.ops.job SPEC [--check]
 
+A spec with ``kind = "chain"`` is a chain job (:mod:`af.ops.chainjob`); any other is a tree job.
+
 The spec (:class:`TreeJobSpec`, TOML) names the tree run config and only what that config
 cannot say: which version must be CURRENT when the build starts, the sha256 of each file the
 run reads, and the trunk pairs to check before and after. Everything else (store, work area,
@@ -10,10 +12,17 @@ export, clade pin, limits) is read from the run config, so the two cannot disagr
 Order, each step stopping the job on failure:
 
 1. **checks** (all of them run, then all failures are reported together):
-   the run config parses and names the subtype; the work area is new; the store's CURRENT
-   is ``previous`` and that version passes a deep Store.verify; the config's ``previous`` is
-   that version's tree.nwk; every pinned file has its sha256; the nomenclature clone is at
-   the clade pin with no local changes; the trunk pairs pass on the previous tree.
+   the run config parses and names the subtype; the work area is new; the store holds the
+   spec's marker file, if it names one, and no batch holds BUSY; CMAPLE is the running
+   release's own (``cmaple_in_release``); the tree it starts from passes a deep Store.verify
+   and is the config's ``previous``; every pinned file has its sha256; the nomenclature clone
+   is at the clade pin with no local changes; the trunk pairs pass on the previous tree.
+
+   The tree it starts from is either ``previous``, the built dataset's own CURRENT (the
+   weekly case), or a ``seed``: a named version of ANOTHER dataset, which need not be that
+   dataset's CURRENT (a shipped-leaf-set tree seeded from its round's fidelity tree). With a
+   seed, ``target`` says what the built dataset must hold: ``"new"`` (nothing at all, not
+   even a directory left by a failed publish) or the version id of its CURRENT.
 2. ``af.tree.stages --until populate``;
 3. the populate gate and the trunk pairs on the new tree (:mod:`af.tree.gates`);
 4. ``af.tree.stages --until publish``, which records this spec in PROVENANCE.
@@ -25,13 +34,17 @@ from __future__ import annotations
 
 import argparse
 import logging
+import resource
+import shutil
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.store import Store
+from af.store import Store, StoreError, busy
+from af.store.ref import StoreRef
 from af.store.work import Work
 from af.tree import gates
 from af.util.artefacts import sha256_path
@@ -42,7 +55,12 @@ log = logging.getLogger(__name__)
 
 LAUNCHER = "af.ops.job"
 PREVIOUS_TREE = "tree.nwk"
-DONE = ("ran", "skipped")  # a failed step raises in the pipeline; these are the only outcomes
+NEW = "new"
+"""``target`` for a dataset that does not exist yet."""
+RAN = "ran"
+SKIPPED = "skipped"
+"""A failed step raises in the pipeline; these are the only other outcomes. In a job's fresh
+work area every stage must run: a skipped one means a stale record (05, 6 Dec 2026)."""
 
 
 class JobError(RuntimeError):
@@ -66,21 +84,68 @@ class Pin:
 
 
 @dataclass(frozen=True)
+class Seed:
+    """A version of another dataset to start from, named in full: the id is only a prefix."""
+
+    dataset: str
+    version: str
+    manifest_sha256: str
+
+
+@dataclass(frozen=True)
 class TreeJobSpec:
     run_config: Path
     subtype: str
-    previous: str
-    """The version that must be CURRENT when the build starts: the tree it supersedes."""
     pins: list[Pin]
     trunk_previous: list[TrunkPair]
-    """Checked on ``previous`` before anything runs (at the pin it was labelled at)."""
+    """Checked on the tree the build starts from, before anything runs (at its own pin)."""
     trunk_new: list[TrunkPair]
     """Checked on the populated tree before publish (at this run's pin)."""
     notes: list[str] = field(default_factory=list)
+    previous: str | None = None
+    """The built dataset's version that must be CURRENT when the build starts (weekly)."""
+    seed: Seed | None = None
+    """Or: another dataset's version to start from (see the module docstring)."""
+    target: str | None = None
+    """With ``seed``: ``"new"``, or the built dataset's CURRENT version id."""
+    store_marker: str | None = None
+    """A file the store must hold (``FIDELITY-STORE``): a fidelity job cannot write elsewhere."""
+    cmaple_in_release: bool = True
+    """CMAPLE must be ``bin/cmaple`` of the release running the job, so a tree is never built
+    by a CMAPLE the release did not pin. Off only for tests with a stand-in."""
+
+    def __post_init__(self) -> None:
+        if (self.previous is None) == (self.seed is None):
+            raise ValueError("name exactly one of previous (weekly) and seed")
+        if (self.seed is None) != (self.target is None):
+            raise ValueError("target goes with seed: 'new' or the built dataset's CURRENT")
+        if self.seed is not None and "/" not in self.seed.dataset:
+            raise ValueError(f"seed dataset {self.seed.dataset!r}: '<subtype>/<purpose>'")
+
+
+def peak_memory() -> dict[str, Any]:
+    """This process's peak resident memory and its largest waited-for child's (the optimiser,
+    CMAPLE), as getrusage reports them: no reliance on SLURM accounting, whose MaxRSS is
+    blank on some sites (07-v12, 6 Dec 2026). Linux counts KiB, macOS bytes."""
+    unit = "bytes" if sys.platform == "darwin" else "KiB"
+    return {
+        "self": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        "children": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+        "unit": unit,
+    }
 
 
 def load_spec(path: Path) -> TreeJobSpec:
     return load_config(Path(path), TreeJobSpec)
+
+
+def spec_kind(path: Path) -> str:
+    """``chain`` for a chain spec; ``tree`` for a tree spec, which names no kind."""
+    with Path(path).open("rb") as file:
+        kind = tomllib.load(file).get("kind", "tree")
+    if kind not in ("tree", "chain"):
+        raise ValueError(f"{path}: kind {kind!r} is neither tree nor chain")
+    return str(kind)
 
 
 def _trunk(directory: Path, pairs: list[TrunkPair], failed: list[str]) -> None:
@@ -97,23 +162,25 @@ def check(spec: TreeJobSpec) -> None:
     """Step 1. Raises :class:`JobError` listing every failure."""
     from af.tree.stages import _inputs, clade_source, load_run_config
 
+    for note in spec.notes:
+        log.info("NOTE: %s", note)
     failed: list[str] = []
     config = load_run_config(spec.run_config)
     inputs = _inputs(config, spec.subtype)
     if config.paths.work.exists():
         failed.append(f"the work area {config.paths.work} exists: a run starts afresh")
     store = Store.open(config.paths.store)
+    if spec.store_marker is not None and not (store.root / spec.store_marker).is_file():
+        failed.append(f"{store.root} has no {spec.store_marker}: not the store this job is for")
+    held = [marker.name for marker in busy.live_markers(store.root)]
+    if held:
+        failed.append(f"{store.root} is held by batch(es) {', '.join(held)} (BUSY)")
+    if spec.cmaple_in_release:
+        _cmaple_in_release(config.trees.cmaple_for(spec.subtype).executable, failed)
     dataset = f"{spec.subtype}/{inputs.purpose}"
-    current = store.current("trees", dataset)
-    if current.version != spec.previous:
-        failed.append(f"trees/{dataset} CURRENT is {current.version}, not {spec.previous}")
-    else:
-        store.verify(current)
-        log.info("trees/%s@%s is CURRENT and verifies", dataset, current.version)
-        expected = store.version_dir(current) / PREVIOUS_TREE
-        if inputs.previous is None or inputs.previous.resolve() != expected.resolve():
-            failed.append(f"the config's previous is {inputs.previous}, not {expected}")
-        _trunk(store.version_dir(current), spec.trunk_previous, failed)
+    start = _start(store, dataset, spec, failed)
+    if start is not None:
+        _check_start(store, start, inputs.previous, spec, failed)
     for pin in spec.pins:
         actual = sha256_path(pin.path) if pin.path.is_file() else "missing"
         if actual != pin.sha256:
@@ -128,6 +195,67 @@ def check(spec: TreeJobSpec) -> None:
     if failed:
         raise JobError(f"{len(failed)} check(s) failed:\n  " + "\n  ".join(failed))
     log.info("CHECKS PASS: %s", spec.run_config)
+
+
+def _check_start(
+    store: Store, start: StoreRef, previous: Path | None, spec: TreeJobSpec, failed: list[str]
+) -> None:
+    """The tree the build starts from verifies, is the config's previous, and passes the
+    trunk pairs. A failure here is reported with the other checks, which still run."""
+    try:
+        store.verify(start)
+    except StoreError as error:
+        failed.append(str(error))
+        return
+    log.info("start from trees/%s@%s: it verifies", start.dataset, start.version)
+    expected = store.version_dir(start) / PREVIOUS_TREE
+    if previous is None or previous.resolve() != expected.resolve():
+        failed.append(f"the config's previous is {previous}, not {expected}")
+    _trunk(store.version_dir(start), spec.trunk_previous, failed)
+
+
+def _start(store: Store, dataset: str, spec: TreeJobSpec, failed: list[str]) -> StoreRef | None:
+    """The version the build starts from, after the checks on what the built dataset holds."""
+    here = store.dataset_dir("trees", dataset)
+    current = _current(store, dataset)
+    if spec.seed is None:
+        if current is None or current.version != spec.previous:
+            now = "none" if current is None else current.version
+            failed.append(f"trees/{dataset} CURRENT is {now}, not {spec.previous}")
+            return None
+        return current
+    if spec.target == NEW and here.exists():
+        now = "none" if current is None else current.version
+        failed.append(f"target is new, but {here} exists (CURRENT {now})")
+    elif spec.target != NEW and (current is None or current.version != spec.target):
+        now = "none" if current is None else current.version
+        failed.append(f"trees/{dataset} CURRENT is {now}, not the target {spec.target}")
+    seed = spec.seed
+    if seed.dataset.split("/")[0] != spec.subtype:
+        failed.append(f"seed trees/{seed.dataset} is not a {spec.subtype} tree")
+        return None
+    try:
+        ref = StoreRef("trees", seed.dataset, seed.version, seed.manifest_sha256)
+        store.resolve(ref)
+    except StoreError as error:
+        failed.append(f"seed trees/{seed.dataset}@{seed.version}: {error}")
+        return None
+    return ref
+
+
+def _current(store: Store, dataset: str) -> StoreRef | None:
+    if not (store.dataset_dir("trees", dataset) / "CURRENT").is_file():
+        return None
+    return store.current("trees", dataset)
+
+
+def _cmaple_in_release(executable: str, failed: list[str]) -> None:
+    from af.tree.stages import tool_path
+
+    own = Path(sys.prefix) / "bin" / "cmaple"
+    found = shutil.which(executable, path=tool_path())
+    if found is None or Path(found).resolve() != own.resolve():
+        failed.append(f"CMAPLE {executable} is {found}, not this release's {own}")
 
 
 def _git(clone: Path, *args: str) -> str:
@@ -153,7 +281,7 @@ def run(spec: TreeJobSpec, spec_path: Path) -> str:
         raise JobError("the run config needs placement_limits for the populate gate")
     placement = limit_for(load_placement_limits(inputs.placement_limits), spec.subtype)
     Work.create(config.paths.work)
-    _stages(spec, "populate")
+    _stages(spec, "populate", ran=None)
     layout = stages.layout_for(config.paths, spec.subtype, inputs.purpose)
     report = gates.gate_populate(
         layout.i6,
@@ -168,22 +296,32 @@ def run(spec: TreeJobSpec, spec_path: Path) -> str:
     if failed:
         raise JobError("not published:\n  " + "\n  ".join(failed))
     launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
-    _stages(spec, "publish", launch=launch)
+    launch["peak_memory"] = peak_memory()  # through build, ASR and populate
+    _stages(spec, "publish", ran={"publish"}, launch=launch)
     store = Store.open(config.paths.store)
     version = store.current("trees", f"{spec.subtype}/{inputs.purpose}").version
-    if version == spec.previous:
+    if version in (spec.previous, spec.target):
         raise JobError(f"publish ran but CURRENT is still {version}")
     log.info("PUBLISHED trees/%s/%s@%s", spec.subtype, inputs.purpose, version)
     return version
 
 
-def _stages(spec: TreeJobSpec, until: str, launch: dict[str, Any] | None = None) -> None:
+def _stages(
+    spec: TreeJobSpec, until: str, *, ran: set[str] | None, launch: dict[str, Any] | None = None
+) -> None:
     """The pipeline stops at the first failure and raises; a step that did not finish is a
-    failure here too, so a gate never reads a half-made populate directory."""
+    failure here too, so a gate never reads a half-made populate directory.
+
+    ``ran``: the stages that must have run now; the others may only have been skipped as done
+    by the earlier call. None: every stage must have run (the first call, on a fresh area)."""
     from af.tree import stages
 
     outcomes = stages.run(spec.run_config, [spec.subtype], until=until, launch=launch)
-    bad = [o for o in outcomes[spec.subtype] if o.status not in DONE]
+    bad = [
+        o
+        for o in outcomes[spec.subtype]
+        if o.status != RAN and (ran is None or o.name in ran or o.status != SKIPPED)
+    ]
     if bad:
         raise JobError(f"stages --until {until}: " + ", ".join(f"{o.name} {o.status}" for o in bad))
 
@@ -194,16 +332,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="the checks only; run nothing")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    spec = load_spec(args.spec)
     try:
-        if args.check:
-            check(spec)
-            print("CHECK ONLY: every precondition holds; nothing run")
+        if spec_kind(args.spec) == "chain":
+            from af.ops import chainjob
+
+            chain = chainjob.load_chain_spec(args.spec)
+            if args.check:
+                chainjob.check(chain)
+            else:
+                chainjob.run(chain, args.spec)
         else:
-            run(spec, args.spec)
+            spec = load_spec(args.spec)
+            if args.check:
+                check(spec)
+            else:
+                run(spec, args.spec)
+        if args.check:
+            print("CHECK ONLY: every precondition holds; nothing run")
     except JobError as error:
         print(f"STOP: {error}")
         return 1
+    finally:
+        memory = peak_memory()
+        print(f"PEAK MEMORY self={memory['self']} children={memory['children']} {memory['unit']}")
     return 0
 
 
