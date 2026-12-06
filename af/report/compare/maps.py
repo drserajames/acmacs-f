@@ -520,6 +520,7 @@ def _group(ref: list[Point], new: list[Point], how: str, clades: bool) -> dict[s
         out["greyed_agreement"] = sum(grey) / len(grey) if grey else float("nan")
         # Vaccine marks: an antigen drawn on both sides but marked as a vaccine on one only (e.g.
         # the wrong preparation of a vaccine strain marked). Listed, like one-sided points.
+        out["outline"], out["outline_differ_keys"] = outline_change(ri, ni, common)
         out["vaccine_only_ref_keys"] = sorted(
             _label(ri[k]) for k in common if ri[k].get("vaccine") and not ni[k].get("vaccine")
         )
@@ -528,6 +529,45 @@ def _group(ref: list[Point], new: list[Point], how: str, clades: bool) -> dict[s
         )
     out["_pairs"] = [(k, ri[k], ni[k]) for k in common]
     return out
+
+
+#: Outline widths closer than this are the same width (both sides write them as decimals).
+OUTLINE_TOLERANCE = 0.01
+
+
+def outline_change(
+    ri: dict[str, Point], ni: dict[str, Point], common: Sequence[str]
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Antigens drawn inside the frame on both sides whose outline width differs: the
+    new-antigen outlines of the interim (TC) reports (Q456: Sarah found them missing from af's
+    TC1 maps, which every other check had passed). Vaccines are left out, on either side: each
+    keeps its own mark's outline. None when either side records no width (an I7 written before
+    the field existed): unmeasured, never a pass."""
+    keys = [
+        k for k in common
+        if ri[k].get("in_viewport") and ni[k].get("in_viewport")
+        and not ri[k].get("vaccine") and not ni[k].get("vaccine")
+    ]  # fmt: skip
+    if not keys or any("outline_width" not in ri[k] or "outline_width" not in ni[k] for k in keys):
+        return None, []
+
+    def width(p: Point) -> float:
+        return float(p["outline_width"])
+
+    differ = [k for k in keys if abs(width(ri[k]) - width(ni[k])) > OUTLINE_TOLERANCE]
+    out = {
+        "compared": len(keys),
+        "differ": len(differ),
+        # how many each side draws wider than the plain point's 1: the outlined set
+        "ref_outlined": sum(1 for k in keys if width(ri[k]) > 1 + OUTLINE_TOLERANCE),
+        "new_outlined": sum(1 for k in keys if width(ni[k]) > 1 + OUTLINE_TOLERANCE),
+        "widths": [
+            f"{a:g} -> {b:g}: {n}"
+            for (a, b), n in Counter((width(ri[k]), width(ni[k])) for k in differ).most_common()
+        ],
+    }
+    keys_text = sorted(f"{_label(ri[k])} ({width(ri[k]):g} -> {width(ni[k]):g})" for k in differ)
+    return out, keys_text
 
 
 def clade_centroids(pairs: list[tuple[str, Point, Point]], min_points: int = 10) -> dict[str, Any]:

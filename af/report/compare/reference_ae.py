@@ -228,6 +228,10 @@ def map_i7(
             "vaccine": bool(attrs.get("V")),
             "reference": None if serum else bool(entry.get("T", {}).get("R")),
         }  # fmt: skip
+        if not serum:
+            # The outline width ae draws ("o", default 1), as af's I7 records it: the new-antigen
+            # outlines (-new-1 width 6, -new-2 width 3) show only here (Q456, 6 Dec 2026)
+            rec["outline_width"] = float(plot.get("o", 1.0))
         if serum:
             rec["serum_id"] = entry.get("I")
             rec["column_base"] = float(column_bases[i - n_antigens])
