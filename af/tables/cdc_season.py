@@ -30,7 +30,7 @@ from pathlib import Path
 from af.util.subtypes import subtypes
 
 from . import aliases
-from .cdc import LAB, SUBTYPES, CDCFormatError, ReadResult, _titre_order
+from .cdc import LAB, SUBTYPES, CDCFormatError, ReadResult, _titre_order, named, token_titre
 from .model import Antigen, Serum, Table
 from .passage import PassageParser
 from .rules import Rule, Rules
@@ -217,21 +217,20 @@ def _antigen(
     passages: PassageParser,
     warnings: list[str],
 ) -> Antigen:
-    name, renamed = aliases.parse_name(
+    name, renamed, passage = named(
         rules,
         row["virus_strain"],
-        lab=LAB,
+        row["virus_strain_passage"],
         subtype=subtype,
         applies_to="antigen",
+        passages=passages,
         warnings=warnings,
     )
-    passage = passages.parse(row["virus_strain_passage"])
-    warnings.extend(passage.problems)
     antigen = Antigen(
         name=name.name,
         raw_name=row["virus_strain"],
-        passage=passage.text,
-        passage_class=passages.passage_class(passage.text),
+        passage=passage,
+        passage_class=passages.passage_class(passage),
         date=dt.date.fromisoformat(row["virus_collection_date"]).isoformat()
         if row["virus_collection_date"]
         else None,
@@ -255,17 +254,21 @@ def _serum(
     passages: PassageParser,
     warnings: list[str],
 ) -> Serum:
-    name, renamed = aliases.parse_name(
-        rules, row["serum_strain"], lab=LAB, subtype=subtype, applies_to="serum", warnings=warnings
+    name, renamed, passage = named(
+        rules,
+        row["serum_strain"],
+        row["serum_antigen_passage"],
+        subtype=subtype,
+        applies_to="serum",
+        passages=passages,
+        warnings=warnings,
     )
-    passage = passages.parse(row["serum_antigen_passage"])
-    warnings.extend(passage.problems)
     serum = Serum(
         name=name.name,
         raw_name=row["serum_strain"],
         serum_id=f"CDC {lot}" if lot else "",  # no lot column: join_lots
-        passage=passage.text,
-        passage_class=passages.passage_class(passage.text),
+        passage=passage,
+        passage_class=passages.passage_class(passage),
         reassortant=name.reassortant,
         annotations=name.annotations,
         lineage=lineage,
@@ -278,8 +281,9 @@ def _serum(
 
 def _titre(row: dict[str, str], assay: str, rules: Rules) -> str | None:
     raw = row["titer"]
-    if (rule := rules.titre_tokens.find(raw, lab=LAB, assay=assay)) is not None:
-        return None if rule["titre"] == "*" else rule["titre"]
+    found, titre = token_titre(raw, assay, rules)
+    if found:
+        return titre
     if raw.isdigit() and int(raw) >= 10:
         return raw
     raise CDCFormatError(f"line {row['_line']}: titre {raw!r} matches no titre_tokens rule")

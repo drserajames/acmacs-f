@@ -1111,7 +1111,9 @@ def chart_row(chart: Chart) -> str:
 
 def _strain_key(name: str) -> tuple[str, str, str] | None:
     """A strain's location/isolate/year key, the same for a table's antigen name and a sequence
-    record's name (af.seq.names normalises both as the matcher does)."""
+    record's name (af.seq.names normalises both as the matcher does). A chart's name may come from
+    ae or AD, or from an af table stored before table names went through the same normaliser, so
+    it is normalised here rather than trusted."""
     from af.seq.matching import name_key
     from af.seq.names import normalise
 
