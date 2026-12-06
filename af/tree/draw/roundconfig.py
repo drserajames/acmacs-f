@@ -14,6 +14,7 @@ rows keep their own types and are converted when the job is built.
 from __future__ import annotations
 
 import dataclasses
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -134,6 +135,16 @@ class SubtypeTrees:
     hide_labels: list[LabelHideRow] = field(default_factory=list)
     label_pins: list[LabelPinRow] = field(default_factory=list)
     hide_leaves: list[HideLeafRow] = field(default_factory=list)
+    # Long-branch hide (HideRules.min_edge, ae's "edge >=" node rule): a node whose branch is at
+    # least this long is not drawn, nor anything under it. Off unless set; needs
+    # hide_min_edge_reason.
+    hide_min_edge: float | None = None
+    hide_min_edge_reason: str = ""
+    # Draw only the leaves listed in this file (HideRules.keep_ids): one leaf id per line, "#"
+    # comments; every other leaf is hidden and counted. Relative to this file; needs
+    # keep_leaves_reason.
+    keep_leaves: Path | None = None
+    keep_leaves_reason: str = ""
     # This subtype's own leaf-book switch, over the round's leaf_book; needs leaf_book_reason
     leaf_book: bool | None = None
     leaf_book_reason: str = ""
@@ -214,6 +225,24 @@ def resolve_strains(
     return out
 
 
+def read_keep_leaves(subtype: str, path: Path) -> frozenset[str]:
+    """Leaf ids from a keep-list file: one per line, blank lines and ``#`` comments skipped. An
+    empty list or an id listed twice is refused (the file would not say what it means)."""
+    ids = [
+        line.split("#", 1)[0].strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.split("#", 1)[0].strip()
+    ]
+    if not ids:
+        raise RoundTreesError(f"{subtype}: keep list {path} lists no leaf")
+    twice = sorted(i for i, n in Counter(ids).items() if n > 1)
+    if twice:
+        raise RoundTreesError(
+            f"{subtype}: keep list {path} lists {len(twice)} id(s) twice {twice[:5]}"
+        )
+    return frozenset(ids)
+
+
 def label_params(subtype: str, values: dict[str, float | bool | dict[str, float]]) -> LabelParams:
     """af's label defaults with this subtype's own values; an unknown key, or a value of another
     kind than the default's (a number for a switch), is refused."""
@@ -268,12 +297,20 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
     save_as = c.hand_labels.name if c.hand_labels else f"labels-{subtype}.toml"
     if c.sections is not None and not c.sections_reason.strip():
         raise RoundTreesError(f"{subtype}: sections set without a sections_reason")
+    if c.hide_min_edge is not None and not c.hide_min_edge_reason.strip():
+        raise RoundTreesError(f"{subtype}: hide_min_edge set without a hide_min_edge_reason")
+    if c.keep_leaves is not None and not c.keep_leaves_reason.strip():
+        raise RoundTreesError(f"{subtype}: keep_leaves set without a keep_leaves_reason")
+    keep = read_keep_leaves(subtype, c.keep_leaves) if c.keep_leaves is not None else None
     fig = FigureConfig(
         c.title,
         config.window_start,
         config.window_end,
         hide=HideRules(
-            flag_reasons=frozenset(c.hide_flags), names=frozenset(r.name for r in c.hide_leaves)
+            min_edge=c.hide_min_edge,
+            flag_reasons=frozenset(c.hide_flags),
+            names=frozenset(r.name for r in c.hide_leaves),
+            keep_ids=keep,
         ),
         overrides=load_overrides(overrides, subtype),
         dash_bars=[
