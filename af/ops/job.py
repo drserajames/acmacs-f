@@ -2,6 +2,8 @@
 
     python -m af.ops.job SPEC [--check]
 
+A spec with ``kind = "chain"`` is a chain job (:mod:`af.ops.chainjob`); any other is a tree job.
+
 The spec (:class:`TreeJobSpec`, TOML) names the tree run config and only what that config
 cannot say: which version must be CURRENT when the build starts, the sha256 of each file the
 run reads, and the trunk pairs to check before and after. Everything else (store, work area,
@@ -35,6 +37,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -121,6 +124,15 @@ class TreeJobSpec:
 
 def load_spec(path: Path) -> TreeJobSpec:
     return load_config(Path(path), TreeJobSpec)
+
+
+def spec_kind(path: Path) -> str:
+    """``chain`` for a chain spec; ``tree`` for a tree spec, which names no kind."""
+    with Path(path).open("rb") as file:
+        kind = tomllib.load(file).get("kind", "tree")
+    if kind not in ("tree", "chain"):
+        raise ValueError(f"{path}: kind {kind!r} is neither tree nor chain")
+    return str(kind)
 
 
 def _trunk(directory: Path, pairs: list[TrunkPair], failed: list[str]) -> None:
@@ -306,13 +318,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="the checks only; run nothing")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    spec = load_spec(args.spec)
     try:
-        if args.check:
-            check(spec)
-            print("CHECK ONLY: every precondition holds; nothing run")
+        if spec_kind(args.spec) == "chain":
+            from af.ops import chainjob
+
+            chain = chainjob.load_chain_spec(args.spec)
+            if args.check:
+                chainjob.check(chain)
+            else:
+                chainjob.run(chain, args.spec)
         else:
-            run(spec, args.spec)
+            spec = load_spec(args.spec)
+            if args.check:
+                check(spec)
+            else:
+                run(spec, args.spec)
+        if args.check:
+            print("CHECK ONLY: every precondition holds; nothing run")
     except JobError as error:
         print(f"STOP: {error}")
         return 1

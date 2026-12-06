@@ -35,7 +35,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from af.ops.job import TreeJobSpec, load_spec
+from af.ops.chainjob import ChainJobSpec, load_chain_spec
+from af.ops.job import TreeJobSpec, load_spec, spec_kind
 from af.util.artefacts import sha256_path
 from af.util.config import load_config
 
@@ -77,13 +78,18 @@ def load_site(path: Path) -> Site:
     return site
 
 
-def _files(spec_path: Path, spec: TreeJobSpec) -> dict[str, str]:
+def _files(spec_path: Path, spec: TreeJobSpec | ChainJobSpec) -> dict[str, str]:
     """What is sent, by path relative to the spec's directory, with its sha256."""
     base = spec_path.parent
     run_config = spec.run_config.resolve()
     if run_config.parent != base:
         raise ValueError(f"the run config must sit beside the spec: {run_config}")
     files = {spec_path.name: sha256_path(spec_path), run_config.name: sha256_path(run_config)}
+    if isinstance(spec, ChainJobSpec):
+        chain = spec.chain.resolve()
+        if not chain.is_relative_to(base):
+            raise ValueError(f"the chain file must sit under the spec's directory: {chain}")
+        files[str(chain.relative_to(base))] = sha256_path(chain)
     for pin in spec.pins:
         path = pin.path.resolve()
         if not path.is_relative_to(base):
@@ -95,6 +101,12 @@ def _files(spec_path: Path, spec: TreeJobSpec) -> dict[str, str]:
             raise ValueError(f"{path}: sha256 {actual}, pinned {pin.sha256}")
         files[str(path.relative_to(base))] = actual
     return files
+
+
+def _shape(site: Site, kind: str) -> JobShape:
+    if kind not in site.jobs:
+        raise ValueError(f"the site file has no [jobs.{kind}] shape")
+    return site.jobs[kind]
 
 
 def _shape_fits(spec: TreeJobSpec, cpus: int) -> None:
@@ -119,11 +131,16 @@ def launch_line(
 ) -> str:
     """The comment block and the command, as text to print."""
     spec_path = Path(spec_path).resolve()
-    spec = load_spec(spec_path)
+    spec: TreeJobSpec | ChainJobSpec
+    if spec_kind(spec_path) == "chain":
+        spec = load_chain_spec(spec_path)
+        shape = _shape(site, "chains")
+    else:
+        spec = load_spec(spec_path)
+        shape = _shape(site, "trees")
+        _shape_fits(spec, shape.cpus)
     if node is not None and node in site.refuse_nodes:
         raise ValueError(f"node {node} is kept free on {site.host}")
-    shape = site.jobs["trees"]
-    _shape_fits(spec, shape.cpus)
     files = _files(spec_path, spec)
     remote, name = _remote(site, spec_path, check_only)
     python = f"{site.root}/releases/{site.release}/bin/python"
