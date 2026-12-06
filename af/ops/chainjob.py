@@ -21,7 +21,9 @@ Order, each step stopping the job on failure:
    tables dataset's CURRENT is the pinned version and verifies deeply; the selection has
    ``sources`` tables and the pinned ``selection_digest``; every pinned file has its sha256.
    **The seed is a chart, not a table**: pin it under ``[[pins]]`` (the digest covers only
-   the tables the chain selects).
+   the tables the chain selects); a seeded chain whose ``first_map`` no pin names is refused.
+   ``[tables] dataset`` is the chain file's own, and is given exactly when the chain reads
+   store tables.
 2. the chain (``python -m af.chain``, in this process);
 3. the gate on the finished chain's artefacts (:func:`af.chain.gates.finished`);
 4. publish, recording this spec in PROVENANCE; CURRENT must then have moved off
@@ -99,7 +101,7 @@ def _run_settings(spec: ChainJobSpec) -> RunSettings:
 def check(spec: ChainJobSpec) -> None:
     """Step 1. Raises :class:`JobError` listing every failure."""
     from af.chain.__main__ import check_tables_dataset, dataset_from_path
-    from af.chain.config import load_chain_config
+    from af.chain.config import ChainConfigError, ChainSettings, load_chain_config
 
     for note in spec.notes:
         log.info("NOTE: %s", note)
@@ -107,7 +109,12 @@ def check(spec: ChainJobSpec) -> None:
     dataset = dataset_from_path(spec.chain)
     if dataset != spec.dataset:
         failed.append(f"the chain file is {dataset}, not the spec's {spec.dataset}")
-    check_tables_dataset(spec.chain, dataset)
+    try:
+        check_tables_dataset(spec.chain, dataset)
+    except ChainConfigError as error:  # reported with the others, not instead of them (07, 6 Dec)
+        failed.append(str(error))
+    settings = load_config(spec.chain, ChainSettings)
+    _chain_inputs(spec, settings.tables.dataset, settings.first_map, failed)
     run = _run_settings(spec)
     if run.runner.kind != "local" or run.split is not None:
         failed.append("the run config must run locally, without split: the job is the allocation")
@@ -139,6 +146,19 @@ def check(spec: ChainJobSpec) -> None:
     if failed:
         raise JobError(f"{len(failed)} check(s) failed:\n  " + "\n  ".join(failed))
     log.info("CHECKS PASS: %s", spec.chain)
+
+
+def _chain_inputs(
+    spec: ChainJobSpec, tables: str | None, first_map: Path | None, failed: list[str]
+) -> None:
+    """The spec pins what the chain file reads: its tables dataset, and its seed chart."""
+    pinned = None if spec.tables is None else spec.tables.dataset
+    if pinned != tables:
+        failed.append(f"the chain reads tables {tables}; the spec pins {pinned}")
+    if first_map is not None and not any(
+        pin.path.resolve() == first_map.resolve() for pin in spec.pins
+    ):
+        failed.append(f"seed chart not pinned: {first_map} (the chain's first_map)")
 
 
 def _current(store: Store, spec: ChainJobSpec, failed: list[str]) -> None:

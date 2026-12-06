@@ -10,6 +10,7 @@ import pytest
 from af.chain import gates
 from af.ops import chainjob, job, line
 from af.store import Store
+from af.util.artefacts import sha256_path
 
 from ..chain.sera_markers import select_block
 from ..chain.test_tables import DATASET as TABLES
@@ -133,3 +134,44 @@ def test_the_job_cli_and_the_line_take_a_chain_spec(tmp_path) -> None:
     text = line.launch_line(spec_path, line.load_site(site), check_only=True)
     assert f"chains/{CHAIN}.toml (" in text.splitlines()[1]
     assert "-c 4 --mem=2G -t 9" in text
+
+
+def test_a_seeded_chain_must_pin_its_seed_chart(tmp_path) -> None:
+    """07-v12, 6 Dec: the seed is a chart, not a table; the selection digest does not cover it."""
+    import shutil
+
+    from af.chain.__main__ import main as chain_main
+    from af.store.work import Work
+
+    spec_path = make_chain(tmp_path)
+    Work.create(tmp_path / "made")
+    run = tmp_path / "run.toml"
+    made = run.read_text().replace('/work"', '/made"')
+    (tmp_path / "made.toml").write_text(made)
+    chain = tmp_path / "chains" / f"{CHAIN}.toml"
+    assert chain_main([str(chain), str(tmp_path / "made.toml")]) == 0
+    doc = json.loads((tmp_path / "made" / "chains" / CHAIN / "chain.json").read_text())
+    last = doc["steps"][-1]
+    seed = tmp_path / "seed.ace"
+    shutil.copy(
+        tmp_path / "made" / "chains" / CHAIN / last["directory"] / last["chosen_file"], seed
+    )
+    chain.write_text(chain.read_text().replace("seed = 1\n", f'seed = 1\nfirst_map = "{seed}"\n'))
+    with pytest.raises(job.JobError, match="seed chart not pinned"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    pin = f'[[pins]]\npath = "seed.ace"\nsha256 = "{sha256_path(seed)}"\n'
+    spec_path.write_text(spec_path.read_text().replace("pins = []\n", "") + pin)
+    chainjob.check(chainjob.load_chain_spec(spec_path))
+
+
+def test_the_tables_pin_must_be_the_chains_own(tmp_path) -> None:
+    spec_path = make_chain(tmp_path)
+    text = spec_path.read_text().replace(
+        f'[tables]\ndataset = "{TABLES}"', '[tables]\ndataset = "x/y"'
+    )
+    spec_path.write_text(text)
+    with pytest.raises(job.JobError, match=f"the chain reads tables {TABLES}; the spec pins x/y"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    spec_path.write_text(text.split("[tables]")[0])
+    with pytest.raises(job.JobError, match=f"the chain reads tables {TABLES}; the spec pins None"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
