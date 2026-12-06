@@ -536,3 +536,50 @@ def test_a_map_may_name_its_own_clade_tables_snapshot(tmp_path: Path) -> None:
     assert tables is not None
     assert tables.snapshot == (tmp_path / "shared/clade-tables/older").resolve()
     assert all(m.clade_tables is None for m in config.maps[1:])
+
+
+STORED = """
+[[new_antigen_outlines]]
+name = "new since the report before last"
+since = 2026-02-23
+outline_width = 3.0
+reason = "ae -new-2, read from the pinned chart"
+stored_new = 2
+
+[[new_antigen_outlines]]
+name = "new since the last report"
+since = 2026-08-05
+outline_width = 6.0
+reason = "ae -new-1, read from the pinned chart"
+stored_new = 1
+"""
+
+GREYS = """
+[new_antigen_outline_greys]
+window_grey = "outline"
+unpainted = "outline"
+reason = "as the shipped TC pages drew them (Q456a)"
+"""
+
+
+def test_a_pinned_round_reads_the_stored_flag_and_says_what_greys_get(tmp_path: Path) -> None:
+    from af.map.new_antigens import SUPPRESS_GREYS, OutlineGreys
+
+    config, _ = load_maps_config(write(tmp_path, GOOD + STORED))
+    assert [t.stored_new for t in config.new_antigen_outlines] == [2, 1]
+    assert config.new_antigen_outline_greys == SUPPRESS_GREYS  # Sarah, 26 Oct 2026, by default
+    config, _ = load_maps_config(write(tmp_path, GOOD + STORED + GREYS))
+    assert config.new_antigen_outline_greys == OutlineGreys(window_grey=False, unpainted=False)
+    with pytest.raises(ConfigError, match="unpainted is required"):
+        load_maps_config(write(tmp_path, GOOD + GREYS.replace('unpainted = "outline"\n', "")))
+    with pytest.raises(ConfigError, match="must be suppress or outline"):
+        load_maps_config(write(tmp_path, GOOD + GREYS.replace('"outline"', '"yes"', 1)))
+    with pytest.raises(ConfigError, match="stored_new must be an integer"):
+        text = GOOD + STORED.replace("stored_new = 2", 'stored_new = "2"')
+        load_maps_config(write(tmp_path, text))
+    with pytest.raises(ConfigError, match="give one"):
+        load_maps_config(
+            write(tmp_path, GOOD + STORED.replace(
+                "stored_new = 2", 'stored_new = 2\nprevious_maps = { "x" = "a/b@0123" }'
+            ))
+        )  # fmt: skip

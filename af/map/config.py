@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Protocol, TypeVar
 
 from af.clades.snapshot import CladeTablesSource
-from af.map.new_antigens import NewAntigenTier
+from af.map.new_antigens import SUPPRESS_GREYS, NewAntigenTier, OutlineGreys
 from af.map.pins import PinnedChart
 
 
@@ -631,6 +631,9 @@ class MapsConfig:
     # The interim reports' outlines for antigens newly titrated since cut-offs
     # (af.map.new_antigens); none: no map marks new antigens.
     new_antigen_outlines: tuple[NewAntigenTier, ...] = ()
+    # Which grey points keep no new-antigen outline (af.map.new_antigens.OutlineGreys): by default
+    # Sarah's rule of 26 Oct 2026, only what is drawn in a clade colour; ae outlined all (Q456a).
+    new_antigen_outline_greys: OutlineGreys = SUPPRESS_GREYS
 
     def __post_init__(self) -> None:
         store = [m for m in self.maps if self.colour_source(m) == "store"]
