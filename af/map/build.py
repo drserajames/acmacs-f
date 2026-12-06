@@ -125,6 +125,31 @@ def designation(a: Any) -> str:
     )
 
 
+def point_designations(chart: Chart) -> list[str]:
+    """How a move_to names its movers: every point of the map, ANTIGENS THEN SERA, in the order
+    the layout holds them, so a row of this list is a row of the layout.
+
+    Sarah, Q477 (6 Dec 2026): "af should be able to move sera, implement if not currently
+    possible". A stranded serum cannot be settled by moving antigens: on TC2 h3-neut-crick the
+    group that sits apart is an antigen and the two sera of its own strains, and moving the
+    antigen alone is undone by the relax, because its sera hold it where it was.
+
+    Antigens are named as :func:`mover_designations` names them. Sera take the same designation,
+    told apart by their serum id where several share one ("<name> <passage> <serum id>"): a
+    strain is bled from more than one ferret, so a serum name alone is often not unique. A name
+    that would match a point of each kind is left ambiguous on purpose: :func:`match_movers`
+    refuses it rather than guess which was meant.
+    """
+    antigens = mover_designations(chart)
+    plain = [designation(s) for s in chart.sera]
+    shared = {d for d, n in Counter(plain).items() if n > 1}
+    sera = [
+        f"{d} {s.serum_id}" if d in shared and s.serum_id else d
+        for s, d in zip(chart.sera, plain, strict=True)
+    ]
+    return antigens + sera
+
+
 def mover_designations(chart: Chart) -> list[str]:
     """How a move or block names its movers: each antigen's designation, date stripped, except
     where several preparations share it, which are told apart by their passage date as the chart
@@ -491,11 +516,11 @@ def apply_moves_to(
         layout, results = curate_moves_to(
             rules,
             layout,
-            mover_designations(chart),
+            point_designations(chart),
             targets_for=targets_for,
             stress=stress,
             relax=relax,
-            sera={designation(s) for s in chart.sera} | {s.name for s in chart.sera},
+            n_antigens=chart.n_antigens,
             moved_by_moves={d for m in cfg.moves for d in m.load_movers()},
         )
     except CurationError as exc:
@@ -567,6 +592,8 @@ def check_moves_to(
                 "reference": p.reference_record if shipped else p.config.reference,
                 "relax": p.config.relax,
                 "movers": len(p.movers),
+                # by kind, because a move_to may now name sera as well as antigens (Q477)
+                "movers_by_kind": dict(Counter(r.mover_kinds)) or None,
                 "stress_before": round(float(r.stress_before), 4),
                 "stress_after": round(float(r.stress_after), 4),
                 "stress_rise": round(float(rise), 4),

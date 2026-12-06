@@ -107,8 +107,14 @@ TARGET_SHIPPED = "shipped"
 
 @dataclass(frozen=True)
 class MoveToConfig:
-    """Move named antigens to GIVEN positions, then optionally relax (Sarah, Q354, 24 Nov 2026:
+    """Move named points to GIVEN positions, then optionally relax (Sarah, Q354, 24 Nov 2026:
     "need to implement ability to move to a given position").
+
+    Movers may be antigens or SERA (Sarah, Q477, 6 Dec 2026: "af should be able to move sera,
+    implement if not currently possible"). A stranded serum cannot be settled by moving antigens:
+    where a serum and its own antigens sit apart together, moving the antigens alone is undone by
+    the relax, which the sera hold. Sera are named as antigens are, with the serum id added where
+    several sera share a designation (af.map.build.point_designations).
 
     Why a sibling of :class:`MoveConfig` rather than an option on it: a legend-row median is the
     only target ``moves`` can express, and it is often not the position that was decided. And the
