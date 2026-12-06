@@ -37,12 +37,12 @@ def _fetch(
     version: str,
     name: str,
     dataset: str = "h3/weekly",
-    **kwargs: object,
+    job: str | None = None,
 ) -> Path:
     site, env = make_site(tmp_path) if not (tmp_path / "site.toml").exists() else _again(tmp_path)
     staging = tmp_path / name
     text = fetch.fetch_line(
-        site, str(weekly["root"] / "store"), "trees", dataset, version, staging, **kwargs
+        site, str(weekly["root"] / "store"), "trees", dataset, version, staging, job=job
     )
     done = run(text.rsplit("\n", 2)[-2], env)
     assert done.returncode == 0 and "FETCHED" in done.stdout, done.stdout + done.stderr
