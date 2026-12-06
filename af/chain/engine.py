@@ -37,7 +37,7 @@ import numpy as np
 
 from af.chain import adjust, bridge, select, sequence_select
 from af.chain.backend import DEFAULT_MOVE_LOWER_RULE, Optimiser, default_optimiser, map_order
-from af.chain.config import ChainConfig, TableRef, config_to_json, option_parameters
+from af.chain.config import ChainConfig, MapOptions, TableRef, config_to_json, option_parameters
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
 from af.chain.seed import (
     DRAWN,
@@ -477,6 +477,43 @@ def _step_seed(cfg: ChainConfig, index: int, inputs: list[Path]) -> int:
 
 
 # ----------------------------------------------------------------------
+# a table as it enters the chain, and a map's arrays
+
+
+@dataclass(frozen=True)
+class PreparedTable:
+    """A table after the chain's per-table rules, with what each rule did (for the records)."""
+
+    chart: Chart
+    sera: dict
+    removed: list[dict]
+    by_sequence: Any
+    dropped: list[dict]
+
+
+def prepare_table(cfg: ChainConfig, table_ref: TableRef) -> PreparedTable:
+    """A table as it enters the chain: the serum policy, `select.remove`, removals by sequence,
+    then dropped cells, in that order. The one copy of this order: every step uses it, and so
+    does af.chain.individual, whose maps must be of the table the chain merged."""
+    table, sera = select.apply_sera_policy(cfg.sera_policy, read_chart(table_ref.path))
+    table, removed = select.apply(cfg.remove, table)
+    table, by_sequence = sequence_select.apply(cfg.sequence_removals, table)
+    table, dropped = select.drop_cells(cfg.drop_cells, table_ref.table_id, table)
+    return PreparedTable(table, sera, removed, by_sequence, dropped)
+
+
+def scratch_arrays(chart: Chart, o: MapOptions) -> dict:
+    """The optimiser's arrays for `chart`, with how a map from scratch is relaxed. The settings
+    ride in the arrays so that split chunks carry them in their problem file."""
+    arrays = chart.optimiser_arrays(
+        o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
+    )
+    arrays["scratch_precision"] = o.scratch_precision
+    arrays["scratch_refine"] = o.scratch_refine
+    return arrays
+
+
+# ----------------------------------------------------------------------
 # steps
 
 
@@ -707,15 +744,10 @@ def _first_step(
         _write_step_record(directory, record, mapper)
         return
     t = cfg.tables[0]
-    table, sera = select.apply_sera_policy(cfg.sera_policy, read_chart(t.path))
-    table, removed = select.apply(cfg.remove, table)
-    table, by_sequence = sequence_select.apply(cfg.sequence_removals, table)
-    table, dropped = select.drop_cells(cfg.drop_cells, t.table_id, table)
-    arrays = table.optimiser_arrays(
-        o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
-    )
-    arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
-    arrays["scratch_refine"] = o.scratch_refine  # likewise
+    prepared = prepare_table(cfg, t)
+    table, sera, removed = prepared.chart, prepared.sera, prepared.removed
+    by_sequence, dropped = prepared.by_sequence, prepared.dropped
+    arrays = scratch_arrays(table, o)
     seed = _step_seed(cfg, 0, [t.path])
     all_maps = mapper.make(
         runner,
@@ -788,14 +820,13 @@ def merge_all_tables(cfg: ChainConfig) -> MergedTables:
     dropped: list[dict] = []
     sera: dict[str, dict] = {}
     for t in cfg.tables:
-        table, sera[t.table_id] = select.apply_sera_policy(cfg.sera_policy, read_chart(t.path))
-        table, rule_report = select.apply(cfg.remove, table)
+        prepared = prepare_table(cfg, t)
+        sera[t.table_id] = prepared.sera
         if cfg.remove:
-            removed[t.table_id] = rule_report
-        table, by_sequence[t.table_id] = sequence_select.apply(cfg.sequence_removals, table)
-        table, cells = select.drop_cells(cfg.drop_cells, t.table_id, table)
-        dropped += cells
-        tables.append(table)
+            removed[t.table_id] = prepared.removed
+        by_sequence[t.table_id] = prepared.by_sequence
+        dropped += prepared.dropped
+        tables.append(prepared.chart)
     # The merge a fold of merge() makes, each cell merged once; its report describes the merged
     # chart (a fold's last report). ChainConfig refuses a chain without tables.
     report: MergeReport | None = None
@@ -804,11 +835,7 @@ def merge_all_tables(cfg: ChainConfig) -> MergedTables:
     else:
         merged, report = merge_many(tables, options)
     chart, adjustments = adjust.apply(cfg.column_basis_adjustments, merged)
-    arrays = chart.optimiser_arrays(
-        o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
-    )
-    arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
-    arrays["scratch_refine"] = o.scratch_refine  # likewise
+    arrays = scratch_arrays(chart, o)
     return MergedTables(
         merged, chart, adjustments, arrays, report, removed, dropped, sera, by_sequence
     )
@@ -1007,17 +1034,12 @@ def _merge_step(
     o = cfg.options
     optimiser = mapper.optimiser
     previous = read_chart(previous_path)
-    table, sera = select.apply_sera_policy(cfg.sera_policy, read_chart(table_ref.path))
-    table, removed = select.apply(cfg.remove, table)
-    table, by_sequence = sequence_select.apply(cfg.sequence_removals, table)
-    table, dropped = select.drop_cells(cfg.drop_cells, table_ref.table_id, table)
+    prepared = prepare_table(cfg, table_ref)
+    table, sera, removed = prepared.chart, prepared.sera, prepared.removed
+    by_sequence, dropped = prepared.by_sequence, prepared.dropped
     merged, report = merge(previous, table, _merge_options(cfg, index=index))
     write_chart(merged, directory / "merge.ace")
-    arrays = merged.optimiser_arrays(
-        o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
-    )
-    arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
-    arrays["scratch_refine"] = o.scratch_refine  # likewise
+    arrays = scratch_arrays(merged, o)
     seed = _step_seed(cfg, index, [previous_path, table_ref.path])
     start = merged.projections[0].layout.copy()
     start[arrays["disconnected"]] = np.nan

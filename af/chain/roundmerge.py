@@ -134,6 +134,7 @@ from af.chain.engine import (
     _threads,
     _write_step_record,
     distinct_basins,
+    scratch_arrays,
     seed_split,
     step_dir,
 )
@@ -593,11 +594,7 @@ def _round_merge_step(
         )
         write_chart(merged, directory / "merge.ace")  # the chart the relax maps
 
-    arrays = merged.optimiser_arrays(
-        o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
-    )
-    arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
-    arrays["scratch_refine"] = o.scratch_refine  # likewise
+    arrays = scratch_arrays(merged, o)
     inputs = ([previous_path] if previous_path is not None else []) + [t.path for t in cfg.sources]
     seed = _step_seed(view, index, inputs)
     start = None
