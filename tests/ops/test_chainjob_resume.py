@@ -253,3 +253,26 @@ def test_a_chain_made_by_two_releases_says_so(tmp_path, caplog) -> None:
         "new": 0,
         "releases": ["aaaa", "bbbb"],
     }
+
+
+def test_two_takers_of_one_stale_lock_never_both_hold_it(tmp_path) -> None:
+    """A and B both judge job 100's lock stale. A moves it aside and takes the area; B, late,
+    must not remove A's fresh lock (unlink-then-create let it: 00-v38's review). B's move finds
+    A's lock, not the one it judged, puts it back, and B then meets A at the create."""
+    stale = _slurm("100")
+    (tmp_path / worklock.LOCK).write_text(json.dumps(stale.__dict__))
+    a, b = _slurm("200"), _slurm("300")
+    queue = _queue({"200": "RUNNING", "300": "RUNNING"})  # 100 is gone
+    assert worklock.take(tmp_path, queue=queue, myself=a) == a
+    worklock._set_aside(tmp_path, stale, "judged before A took it", b)  # B, late
+    assert worklock.read(tmp_path) == a
+    with pytest.raises(worklock.LockError, match="in use by SLURM job 200"):
+        worklock.take(tmp_path, queue=queue, myself=b)
+    kept = sorted(p.name for p in tmp_path.glob(f"{worklock.LOCK}.stale-*"))
+    assert len(kept) == 1 and kept[0].endswith("-200")  # the record of A's takeover
+    assert json.loads((tmp_path / kept[0]).read_text())["job"] == "100"
+
+
+def test_a_stale_lock_already_moved_is_left_to_the_other_taker(tmp_path) -> None:
+    worklock._set_aside(tmp_path, _slurm("100"), "gone", _slurm("300"))  # nothing there: no-op
+    assert not list(tmp_path.iterdir())

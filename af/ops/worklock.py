@@ -155,7 +155,7 @@ def take(work: Path, *, queue: Queue = squeue_state, myself: Holder | None = Non
     """Hold ``work`` for this job, taking over a stale lock; LockError if another job holds it."""
     myself = myself or me()
     path = work / LOCK
-    for _ in range(2):
+    for _ in range(3):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         except FileExistsError:
@@ -167,8 +167,7 @@ def take(work: Path, *, queue: Queue = squeue_state, myself: Holder | None = Non
                 raise LockError(
                     f"{work} is in use by {holder.describe()}: one job at a time in a work area"
                 ) from None
-            log.warning("taking over the stale lock of %s: %s", holder.describe(), why)
-            path.unlink(missing_ok=True)
+            _set_aside(work, holder, why, myself)
             continue
         with os.fdopen(fd, "w") as f:
             json.dump(asdict(myself), f, indent=1)
@@ -176,6 +175,42 @@ def take(work: Path, *, queue: Queue = squeue_state, myself: Holder | None = Non
         log.info("LOCK %s held by %s", path, myself.describe())
         return myself
     raise LockError(f"could not take {path}: another job took it at the same moment")
+
+
+def _set_aside(work: Path, stale: Holder, why: str, myself: Holder) -> None:
+    """Move the stale lock of ``stale`` out of the way, so that only one taker can.
+
+    Unlinking it let two jobs that both judged it stale race: A unlinks and creates its own
+    lock, then B unlinks A's fresh lock and creates its own, and both run (00-v38's review).
+    A rename is atomic and moves one file: of two takers one moves the stale lock and the other
+    finds it gone, and both then meet at the exclusive create, which only one wins. A taker that
+    moved a lock other than the one it judged (a newer one, taken since) puts it back.
+    The moved lock is kept beside the live one, as the record of the takeover.
+    """
+    path = work / LOCK
+    taken = myself.job or f"{myself.host}-{myself.pid}"
+    aside = work / f"{LOCK}.stale-{datetime.datetime.now(datetime.UTC):%Y%m%dT%H%M%S%f}-{taken}"
+    try:
+        path.rename(aside)
+    except FileNotFoundError:
+        return  # another taker moved it first
+    try:
+        moved = Holder(**json.loads(aside.read_text()))
+    except (OSError, ValueError, TypeError) as error:
+        raise LockError(f"{aside}: cannot read the lock it moved aside ({error})") from error
+    if moved != stale:
+        try:
+            os.link(aside, path)  # back where it was, never over a lock taken since
+        except FileExistsError:
+            raise LockError(
+                f"{path}: a third job took the lock while two took over a stale one; the lock of "
+                f"{moved.describe()} is in {aside}: decide by hand which job holds the work area"
+            ) from None
+        aside.unlink()
+        return
+    log.warning(
+        "taking over the stale lock of %s: %s (kept as %s)", stale.describe(), why, aside.name
+    )
 
 
 def release(work: Path, myself: Holder) -> None:
