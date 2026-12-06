@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import hashlib
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -51,8 +50,10 @@ from . import aliases, dates
 from .cdc import ReadResult
 from .model import Antigen, Serum, Table
 from .passage import PassageParser
+from .reader import Book, NotATable, read_workbooks
+from .reader import file_date as reader_file_date
 from .rules import Rules
-from .sheet import Sheet, SheetError, apply_cell_fixes, load_or_error
+from .sheet import Sheet, SheetError, apply_cell_fixes
 
 LAB_ID = r"\s*NIID-ID\s*"
 COLUMNS = ("Strains", "Passage History", "Sample date")
@@ -155,33 +156,12 @@ def niid_passage(text: str, parser: PassageParser) -> str:
 
 
 def read(paths: list[Path], rules: Rules, *, lab: str) -> ReadResult:
-    result = ReadResult(tables=[], rows=0)
-    for path in paths:
-        data = path.read_bytes()
-        provenance = {
-            "file": str(path),
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "reader": "af.tables.niid",
-        }
-        sheets = load_or_error(path, result.errors)
-        if sheets is None:
-            continue
-        for sheet in sheets:
-            if not sheet.find(LAB_ID, stop=15):
-                result.skipped_tests.append(f"{sheet.where(0)}: no 'NIID-ID' header")
-                continue
-            try:
-                table = SheetReader(sheet, rules, lab).table()
-            except (SheetError, dates.DateError, LookupError, ValueError) as err:
-                result.errors.append(str(err))
-                continue
-            table.provenance = dict(provenance)
-            result.dropped.update(table.dropped)
-            result.rows += len(table.antigens)
-            if problems := table.check() or aliases.check_titres(table, rules):
-                result.errors.extend(f"{sheet.where(0)}: {p}" for p in problems)
-            result.tables.append(table)
-    return result
+    def sheet_table(book: Book, sheet: Sheet) -> Table:
+        if not sheet.find(LAB_ID, stop=15):
+            raise NotATable(f"{sheet.where(0)}: no 'NIID-ID' header")
+        return SheetReader(sheet, rules, lab).table()
+
+    return read_workbooks(paths, rules, reader="af.tables.niid", sheet_table=sheet_table)
 
 
 class SheetReader:
@@ -276,7 +256,7 @@ class SheetReader:
         if len(found) != 1:
             raise self.fail(0, None, f"expected one 'HI test date:' cell, found {len(found)}")
         r, c, text = found[0]
-        file_date = _file_date(self.s.path)
+        file_date = reader_file_date(self.s.path)
         readings = {}
         for order in dates.ORDERS:
             with contextlib.suppress(dates.DateError):
@@ -525,13 +505,3 @@ def _split_reassortant(text: str, rules: Rules, lab: str) -> tuple[str, str]:
     from .names import split_extra
 
     return split_extra(text, rules.reassortants, lab)
-
-
-def _file_date(path: Path) -> str | None:
-    m = re.search(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)", path.name)
-    if m is None:
-        return None
-    try:
-        return dt.date(int(m[1]), int(m[2]), int(m[3])).isoformat()
-    except ValueError:
-        return None

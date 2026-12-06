@@ -41,7 +41,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -55,6 +54,7 @@ from af.util.config import load_config
 from . import archive, cdc, identity, ids, warnings
 from .model import Table
 from .passage import PassageParser
+from .reader import file_date as _file_date
 from .rules import Rule, Rules
 from .store import KIND, current_tables, previous_index, publish
 
@@ -427,11 +427,6 @@ def _folder_files(
     return _held_out(files, inputs, rules, report)
 
 
-def _file_date(path: Path) -> str | None:
-    m = re.search(r"(\d{4})(\d{2})(\d{2})", path.stem)
-    return dt.date(int(m[1]), int(m[2]), int(m[3])).isoformat() if m else None
-
-
 def _dated_files(inputs: AC21Inputs | VIDRLInputs) -> tuple[list[Path], list[str]]:
     """Workbooks in the folder dated on or after ``start``; Excel lock files (~$) are not
     workbooks. A workbook whose name carries no date is an error, not silently skipped: it is
@@ -670,22 +665,13 @@ def _unnamed_originals(settings: TablesSettings, rules: Rules) -> list[str]:
             and p.resolve() not in named
             and p.name not in read_as
         ]
-        recent = [p for p in unnamed if (_safe_file_date(p) or "") >= start]
+        recent = [p for p in unnamed if (_file_date(p) or "") >= start]
         lines.append(
             f"{lab} workbooks in {root} not named by source_names: {len(unnamed)},"
             f" {len(recent)} dated on or after {start}"
         )
         lines += [f"  {p.relative_to(root)}" for p in recent]
     return lines
-
-
-def _safe_file_date(path: Path) -> str | None:
-    """A file-name date, or None when the eight digits are not a date (an original's name is
-    the lab's, not ours)."""
-    try:
-        return _file_date(path)
-    except ValueError:
-        return None
 
 
 def _check_round_trip(store: Store, tables: list[Table]) -> None:
