@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,7 +13,7 @@ from af.ops import job
 from af.store import Store
 from af.tree import gates
 
-from .jobs import write_seeded, write_spec
+from .jobs import write_scratch, write_seeded, write_spec
 
 
 def test_the_checks_pass_on_a_ready_run(weekly) -> None:
@@ -137,7 +138,7 @@ def test_a_seed_is_named_in_full_and_must_be_present(weekly) -> None:
 def test_previous_and_seed_are_exclusive(weekly) -> None:
     path = write_seeded(weekly)
     path.write_text(f'previous = "{weekly["previous"]}"\n' + path.read_text())
-    with pytest.raises(Exception, match="exactly one of previous"):
+    with pytest.raises(Exception, match="at most one of previous"):
         job.load_spec(path)
     path = write_spec(weekly)
     path.write_text('target = "new"\n' + path.read_text())
@@ -219,3 +220,42 @@ def test_a_renamed_version_directory_records_no_store_ref(weekly) -> None:
     shutil.copytree(version, renamed)
     assert store_version_of(store, renamed / "tree.nwk") is None
     assert store_version_of(store, weekly["root"] / "export" / "export.json") is None
+
+
+def test_a_tree_built_from_scratch_is_published_with_no_tree_input(weekly, monkeypatch) -> None:
+    """Sarah, Q505 (7 Dec 2026): a tree rebuilt without inheriting an earlier one's topology."""
+    _passing(monkeypatch)
+    path = write_scratch(weekly)
+    spec = job.load_spec(path)
+    assert spec.from_scratch
+    version = job.run(spec, path)
+    store = Store.open(weekly["root"] / "store")
+    built = store.current("trees", "h3/scratch")
+    assert built.version == version
+    assert store.current("trees", "h3/weekly").version == weekly["previous"]  # untouched
+    provenance = json.loads((store.version_dir(built) / "PROVENANCE.json").read_text())
+    stored = [i["store"] for i in provenance["inputs"] if i.get("store", {}).get("kind") == "trees"]
+    assert stored == []  # no tree it started from
+    shutil.rmtree(weekly["root"] / "work-next")
+    with pytest.raises(job.JobError, match=r"target is new, but .* exists \(CURRENT"):
+        job.check(job.load_spec(path))
+    job.check(job.load_spec(write_scratch(weekly, target=version)))
+
+
+def test_from_scratch_refuses_a_run_config_that_names_a_previous_tree(weekly) -> None:
+    with pytest.raises(job.JobError, match="from scratch, but the run config's previous is"):
+        job.check(job.load_spec(write_scratch(weekly, keep_previous=True)))
+
+
+def test_from_scratch_needs_a_target_and_no_trunk_pairs_on_a_starting_tree() -> None:
+    def spec(trunk: list[job.TrunkPair], **named: Any) -> job.TreeJobSpec:
+        return job.TreeJobSpec(Path("run.toml"), "h3", [], trunk, [], **named)
+
+    with pytest.raises(ValueError, match="target goes with seed or from scratch"):
+        spec([])
+    pair = job.TrunkPair(parent="P", child="C", states=["1A"], limit=0)
+    with pytest.raises(ValueError, match="trunk_previous must be empty"):
+        spec([pair], target="new")
+    assert spec([], target="new").from_scratch
+    with pytest.raises(ValueError, match="never with previous"):
+        spec([], previous="a" * 16, target="new")
