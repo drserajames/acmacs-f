@@ -149,3 +149,15 @@ def test_an_unreadable_page_still_compares_its_drawing(
     assert pagetext.page_status(row["page_checks"], "FAIL") == pagetext.STOP
     assert by[pagedraw.FILLS_NEW]["items"] == ["#0000ff x1"]
     assert row["drawing"]["extent_new"] is not None
+
+
+def test_a_subpath_that_is_only_a_moveto_is_no_shape() -> None:
+    """ae writes each egg marker as one curve and a stray moveto ("m c c h m"): one shape, as
+    the egg matplotlib draws. Lone movetos anywhere paint nothing; a rectangle is one shape."""
+    egg = [("m", 0, 0), ("c", 1, 1, 2, 1, 3, 0), ("c", 2, -1, 1, -1, 0, 0), ("h",), ("m", 1, 0)]
+    assert pagedraw.drawn_subpaths(egg) == 1
+    assert pagedraw.drawn_subpaths(egg * 3) == 3  # ae's many points in one operation
+    assert pagedraw.drawn_subpaths([("m", 0, 0), ("m", 1, 1)]) == 0
+    rect = [("m", 0, 0), ("l", 1, 0), ("l", 1, 1), ("l", 0, 1), ("h",)]
+    assert pagedraw.drawn_subpaths(rect) == 1
+    assert pagedraw.drawn_subpaths([("l", 1, 0), ("l", 1, 1)]) == 1  # no opening moveto
