@@ -273,6 +273,8 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
     step("verifying requirements, imports, linkage and the OpenMP runtime", "verify")
     verify_requirements(python, args.extras, build_env)
     verify_imports(release)
+    verify_conda_dependencies(release / "env")
+    verify_every_module(release)
     verify_linkage(release)
     verify_one_openmp(python, build_env)
     fonts = verify_fonts(release)
@@ -689,6 +691,11 @@ def clean_environment(args: argparse.Namespace) -> dict[str, str]:
         "HOME": os.environ["HOME"],
         "MAMBA_ROOT_PREFIX": str(args.mamba_root.resolve()),
         "LANG": "C.UTF-8",
+        # Never the user's own site-packages (~/.local/lib/pythonX.Y): a package pip put there
+        # was taken as installed while extending the lock, so micromamba left pdfminer.six's
+        # dependencies out of laptop release 698dbc20c06d, and every check run without -I
+        # passed on them (6 Dec 2026).
+        "PYTHONNOUSERSITE": "1",
     }
     for name in ("TMPDIR", "PIP_CACHE_DIR"):
         if name in os.environ:
@@ -772,6 +779,66 @@ def verify_imports(release: Path) -> None:
     outside = [line for line in lines if not Path(line).resolve().is_relative_to(release)]
     if len(lines) not in (2, 3) or outside:
         raise SystemExit(f"af does not import from inside {release}: {lines}")
+
+
+EVERY_MODULE_PROBE = """
+import importlib, pkgutil, sys
+import af
+failed, n = [], 0
+for info in pkgutil.walk_packages(af.__path__, "af."):
+    if info.name.rsplit(".", 1)[-1] == "__main__":  # runs a command when imported
+        continue
+    n += 1
+    try:
+        importlib.import_module(info.name)
+    except BaseException as error:  # every failure, not the first
+        failed.append(f"{info.name}: {type(error).__name__}: {error}")
+print(f"imported {n - len(failed)} of {n} af modules")
+for line in failed:
+    print("FAILED", line)
+sys.exit(1 if failed else 0)
+"""
+
+
+def verify_every_module(release: Path) -> None:
+    """Every af module must import in the release, isolated (-I: no user site, no PYTHONPATH).
+
+    The smoke imports a few entry points; a module nothing in it imports (af.report.compare's
+    PDF reading, 6 Dec 2026) could lack a dependency and still pass."""
+    env = {"PATH": "/usr/bin:/bin"}
+    with tempfile.TemporaryDirectory() as scratch:
+        result = subprocess.run(
+            [python_of(release), "-I", "-B", "-c", EVERY_MODULE_PROBE],
+            env=env, cwd=scratch, capture_output=True, text=True,
+        )  # fmt: skip
+    print(f"   {result.stdout.splitlines()[0] if result.stdout else '(no output)'}", flush=True)
+    if result.returncode != 0:
+        output = result.stdout + result.stderr
+        raise SystemExit(f"af modules that do not import in {release}:\n{output}")
+
+
+def conda_dependency_gaps(env: Path) -> list[str]:
+    """Each installed conda package's dependencies that are not installed, by name.
+
+    conda-meta/<pkg>.json lists what the package depends on; virtual packages (__osx, __glibc)
+    are the machine's, never installed."""
+    records = [json.loads(p.read_text()) for p in sorted((env / "conda-meta").glob("*.json"))]
+    installed = {r["name"] for r in records}
+    gaps = []
+    for r in records:
+        for spec in r.get("depends", []):
+            name = spec.split()[0]
+            if not name.startswith("__") and name not in installed:
+                gaps.append(f"{r['name']} {r['version']} needs {spec}")
+    return gaps
+
+
+def verify_conda_dependencies(env: Path) -> None:
+    """The environment holds every dependency of every conda package in it. An install that
+    skipped some (micromamba, extending a lock while pip packages were visible) STOPs here."""
+    gaps = conda_dependency_gaps(env)
+    if gaps:
+        raise SystemExit("conda packages without their dependencies:\n  " + "\n  ".join(gaps))
 
 
 FONTS_PROBE = """
