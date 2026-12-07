@@ -20,16 +20,15 @@ width the trim exists to remove.
 from __future__ import annotations
 
 import csv
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from af.clades.substitution import parse_token
 from af.tree.model import Node
 from af.tree.populate import PopulatedTree
 
 COLUMNS = ("subtype", "substitution", "min_tips", "reason")
-_SUBSTITUTION = re.compile(r"(?P<position>[1-9][0-9]*)(?P<to>[A-Z*-])")
 
 
 class TrimError(ValueError):
@@ -84,12 +83,12 @@ class TrimMatch:
 
 def parse_substitution(text: str) -> tuple[int, str]:
     """``223V`` -> (223, "V"). A from-state, a zero position or a lower-case residue is refused."""
-    match = _SUBSTITUTION.fullmatch(text.strip())
-    if match is None:
+    locus = parse_token(text.strip(), stop=True)
+    if locus is None:
         raise TrimError(
             f"substitution {text!r}: expected <position><residue>, e.g. 223V (any from-state)"
         )
-    return int(match["position"]), match["to"]
+    return locus.position, locus.state
 
 
 def load_trim_rules(path: Path) -> dict[str, TrimRule]:
