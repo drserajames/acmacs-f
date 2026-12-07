@@ -11,12 +11,15 @@ relabelled version.
 
 What it refuses, before anything is written:
 
-- a source that is not its dataset's CURRENT (named by id; the child's parent is exactly it);
+- a source that is not its dataset's CURRENT (named by id; the child's parent is exactly it),
+  except that a CURRENT which is itself a ``trees.relabel`` child of the source is superseded
+  (a relabel redone with corrected code; recorded as ``supersedes``). Nothing else is;
 - a store without the spec's marker, or a dataset a batch of another process holds (the store's
   publish check);
 - a clone not at ``clade_pin``, or with local changes (as af.ops.job checks a build);
 - a pin equal to the one the source was labelled at (nothing to relabel);
-- an export that is not the one the source records (af.tree.report_stage.checked_alignment).
+- an export that is not the one the source records (af.tree.report_stage.checked_alignment);
+- a source that does not name exactly one sequences version, the export's, among its inputs.
 
 Gates, on the relabelled files before publish:
 
@@ -26,10 +29,18 @@ Gates, on the relabelled files before publish:
   owns, :data:`af.tree.populate.CLADE_COUNTS`). Anything else that moved stops it.
 - the populate gate af.ops.job runs (af.tree.gates.gate_populate): leaf total, the clade pin,
   clock slope, placement against its limit, the clade review and the sibling-conflict limits;
-- the spec's trunk pairs (af.tree.gates.trunk_check) on the new labels.
+- the spec's trunk pairs (af.tree.gates.trunk_check) on the new labels;
+- the child can be report-staged: it carries a populate step record with clock settings
+  (af.tree.report_stage.source_clock_settings).
 
-PROVENANCE: step ``trees.relabel``; inputs the source version, the nomenclature at the pin and
-the export's files; parameters say which stages were reused and both clade set versions.
+What it carries over from the source: the step record (``<file>.provenance.json``) of every file
+it leaves byte-identical (``tree.nwk``), since that record still describes how the file was made;
+and the source's sequences version, as an input, so the child's leaf ids are checked against the
+sequence store as any tree's are (af.clades.from_tree.check_tree_identities).
+
+PROVENANCE: step ``trees.relabel``; inputs the source version, its sequences version, the
+nomenclature at the pin and the export's files; parameters say which stages were reused, both
+clade set versions and any version superseded.
 """
 
 from __future__ import annotations
@@ -38,6 +49,7 @@ import argparse
 import datetime
 import json
 import logging
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,8 +73,9 @@ from af.tree.populate import (
     af_clades_assigner,
     assign_clades_to,
 )
-from af.tree.report_stage import checked_alignment, pinned
+from af.tree.report_stage import ReportStageError, checked_alignment, pinned, source_clock_settings
 from af.tree.stages import CladeSource
+from af.util.artefacts import PROVENANCE_SUFFIX
 from af.util.config import load_config
 from af.util.launch import launch_record
 
@@ -252,17 +265,83 @@ def label_changes(
     return Counter((before[key], after[key]) for key in before)
 
 
-def check_source(store: Store, source: str) -> StoreRef:
-    """``source`` (dataset@version) as a verified ref, refused unless it is CURRENT."""
+def _relabel_of(store: Store, current: StoreRef, ref: StoreRef) -> bool:
+    """Is ``current`` a version this tool published from ``ref``?"""
+    provenance = json.loads((store.version_dir(current) / "PROVENANCE.json").read_text())
+    source = (provenance.get("parameters") or {}).get("relabelled_from") or {}
+    return (
+        provenance.get("step") == STEP
+        and source.get("version") == ref.version
+        and source.get("manifest_sha256") == ref.manifest_sha256
+    )
+
+
+def check_source(store: Store, source: str) -> tuple[StoreRef, StoreRef | None]:
+    """``source`` (dataset@version) as a verified ref, and the version the child supersedes.
+
+    The source must be CURRENT; or CURRENT must be a relabel of it, which the new child then
+    supersedes (returned second). Any other CURRENT is refused.
+    """
     ref = pinned(store, KIND, source)
     current = store.current(KIND, ref.dataset)
-    if current is None or current.version != ref.version:
+    if current is not None and current.version == ref.version:
+        return ref, None
+    if current is not None and _relabel_of(store, current, ref):
+        return ref, current
+    raise RelabelError(
+        f"{KIND}/{ref.dataset}@{ref.version} is not the dataset's CURRENT "
+        f"({None if current is None else current.version}), and CURRENT is not a relabel of it: "
+        "a relabel publishes the next version, so it starts from the newest one"
+    )
+
+
+def parent_sequences(version: Path, meta: dict[str, Any]) -> StoreRef:
+    """The one sequences version the source names as an input, which must be its export's."""
+    provenance = json.loads((version / "PROVENANCE.json").read_text())
+    named = [
+        StoreRef.from_json(item["store"])
+        for item in provenance.get("inputs", [])
+        if isinstance(item, dict) and item.get("store", {}).get("kind") == "sequences"
+    ]
+    if len(named) != 1:
         raise RelabelError(
-            f"{KIND}/{ref.dataset}@{ref.version} is not the dataset's CURRENT "
-            f"({None if current is None else current.version}): a relabel publishes its child, "
-            "so it must be the newest version"
+            f"{version}: the source names {len(named)} sequences inputs, not exactly one; "
+            "its relabel could not say which sequences its leaves are"
         )
-    return ref
+    recorded = (meta.get("source") or {}).get("sequences")
+    if named[0].to_json() != recorded:
+        raise RelabelError(
+            f"{version}: its sequences input {named[0].dataset}@{named[0].version} is not the "
+            f"export's ({recorded})"
+        )
+    return named[0]
+
+
+def carry_step_records(parent: Path, child: Path) -> list[str]:
+    """Copy the source's step record of each file the relabel left byte-identical.
+
+    The record says how that file was made (and, for the populate step, with which clock
+    thresholds, which the report stage reads back); for an unchanged file it is still true.
+    A changed file's record would not be, so it is not carried.
+    """
+    carried = []
+    for record in sorted(parent.glob("*" + PROVENANCE_SUFFIX)):
+        name = record.name[: -len(PROVENANCE_SUFFIX)]
+        same = (child / name).is_file() and (child / name).read_bytes() == (
+            parent / name
+        ).read_bytes()
+        if same:
+            shutil.copyfile(record, child / record.name)
+            carried.append(record.name)
+    return carried
+
+
+def write_version(
+    result: PopulatedTree, directory: Path, meta: dict[str, Any], source: Path
+) -> list[str]:
+    """The child's files in ``directory``; returns the step records carried from ``source``."""
+    i6.write(result, directory, meta["purpose"], meta.get("source"))
+    return carry_step_records(source, directory)
 
 
 def publish(
@@ -275,11 +354,12 @@ def publish(
     started: datetime.datetime,
     launch: dict[str, Any] | None,
     check: Callable[[Path], None],
+    source_dir: Path,
 ) -> StoreRef:
     """Write the relabelled version, run ``check`` on its files, and publish it as the child of
     ``ref``. If ``check`` raises, nothing is published (the store discards the build)."""
     with store.build(KIND, ref.dataset) as builder:
-        i6.write(result, builder.path, meta["purpose"], meta.get("source"))
+        write_version(result, builder.path, meta, source_dir)
         check(builder.path)
         leaves, internal = result.tree.count()
         summary = {
@@ -311,7 +391,7 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
     store = Store.open(spec.store)
     if spec.store_marker is not None and not (store.root / spec.store_marker).is_file():
         raise RelabelError(f"{store.root} has no {spec.store_marker}: not the store this is for")
-    ref = check_source(store, spec.source)
+    ref, superseded = check_source(store, spec.source)
     version = store.version_dir(ref)
     meta = i6.read_metadata(version)
     repository, old_pin = clade_repository(meta)
@@ -322,6 +402,9 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
     if failed:
         raise RelabelError("; ".join(failed))
     alignment, _ = checked_alignment(meta, spec.export)
+    sequences = parent_sequences(version, meta)
+    if superseded is not None:
+        print(f"supersedes {superseded} (a relabel of {ref.version})", flush=True)
     log.info("reading %s", ref)
     populated = i6.read(version, alignment)
     log.info("labelling %d nodes at %s", sum(1 for _ in populated.tree.preorder()), clades.version)
@@ -366,10 +449,16 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
             print(trunk.text().rstrip(), flush=True)
             if not trunk.passed:
                 problems.append(f"trunk {pair.parent} > {pair.child}: {trunk.verdict}")
+        try:
+            source_clock_settings(directory)
+            print("report-stage clock record: PASS", flush=True)
+        except ReportStageError as error:
+            print(f"report-stage clock record: FAIL ({error})", flush=True)
+            problems.append(f"no clock record for the report stage: {error}")
         if problems:
             raise RelabelError("not published:\n  " + "\n  ".join(problems))
 
-    inputs: list[StoreRef | ExternalInput] = [clades.provenance()]
+    inputs: list[StoreRef | ExternalInput] = [sequences, clades.provenance()]
     inputs += [ExternalInput.of(spec.export / name) for name in EXPORT_FILES]
     parameters = {
         "relabelled_from": ref.to_json(),
@@ -377,13 +466,16 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
         "clade_set_version": {"from": meta["clade_set_version"], "to": clades.version},
         "trunk": [vars(pair) for pair in spec.trunk],
         "leaves_relabelled": moved_leaves,
+        "supersedes": None if superseded is None else superseded.to_json(),
     }
     if dry_run:
         # Written and gated outside the store: a dry run writes nothing there, not even a build.
         with tempfile.TemporaryDirectory(prefix="af-relabel-") as scratch:
-            i6.write(result, Path(scratch), meta["purpose"], meta.get("source"))
+            carried = write_version(result, Path(scratch), meta, version)
+            print(f"step records carried: {carried}", flush=True)
             check(Path(scratch))
-        print(f"dry run: all gates pass; nothing published (would be the child of {ref})")
+        parent = ref if superseded is None else superseded
+        print(f"dry run: all gates pass; nothing published (relabels {ref}; parent {parent})")
         return None
     child = publish(
         store,
@@ -395,8 +487,12 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
         started,
         launch_record(LAUNCHER, spec_path),
         check,
+        version,
     )
-    print(f"published {child} (child of {ref.version}, labelled at {clades.version})")
+    if superseded is not None and child.version == superseded.version:
+        raise RelabelError(f"the relabel is identical to {superseded.version}: nothing superseded")
+    parent = ref if superseded is None else superseded
+    print(f"published {child} (relabels {ref.version}, parent {parent.version}, {clades.version})")
     return child
 
 
