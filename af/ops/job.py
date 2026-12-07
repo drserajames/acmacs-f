@@ -20,9 +20,17 @@ Order, each step stopping the job on failure:
 
    The tree it starts from is either ``previous``, the built dataset's own CURRENT (the
    weekly case), or a ``seed``: a named version of ANOTHER dataset, which need not be that
-   dataset's CURRENT (a shipped-leaf-set tree seeded from its round's fidelity tree). With a
-   seed, ``target`` says what the built dataset must hold: ``"new"`` (nothing at all, not
-   even a directory left by a failed publish) or the version id of its CURRENT.
+   dataset's CURRENT (a shipped-leaf-set tree seeded from its round's fidelity tree), or
+   nothing: **from scratch**, naming neither (Sarah, Q505, 7 Dec 2026: a tree rebuilt without
+   inheriting an earlier tree's topology). With a seed or from scratch, ``target`` says what
+   the built dataset must hold: ``"new"`` (nothing at all, not even a directory left by a
+   failed publish) or the version id of its CURRENT.
+
+   From scratch, the run config must name no ``previous`` tree (CMAPLE starts from none) and
+   ``trunk_previous`` must be empty: with no starting tree there is nothing to check it on,
+   so the spec says so rather than having its pairs skipped. **What a from-scratch job gives
+   up** is that check, the trunk on the tree it starts from; the trunk pairs on the new tree
+   (``trunk_new``) and the populate gate still run.
 2. ``af.tree.stages --until populate``;
 3. the populate gate and the trunk pairs on the new tree (:mod:`af.tree.gates`);
 4. ``af.tree.stages --until publish``, which records this spec in PROVENANCE.
@@ -107,18 +115,32 @@ class TreeJobSpec:
     seed: Seed | None = None
     """Or: another dataset's version to start from (see the module docstring)."""
     target: str | None = None
-    """With ``seed``: ``"new"``, or the built dataset's CURRENT version id."""
+    """With ``seed``, or from scratch (neither ``previous`` nor ``seed``): ``"new"``, or the
+    built dataset's CURRENT version id."""
     store_marker: str | None = None
     """A file the store must hold (``FIDELITY-STORE``): a fidelity job cannot write elsewhere."""
     cmaple_in_release: bool = True
     """CMAPLE must be ``bin/cmaple`` of the release running the job, so a tree is never built
     by a CMAPLE the release did not pin. Off only for tests with a stand-in."""
 
+    @property
+    def from_scratch(self) -> bool:
+        """Neither ``previous`` nor ``seed``: CMAPLE builds from no starting tree."""
+        return self.previous is None and self.seed is None
+
     def __post_init__(self) -> None:
-        if (self.previous is None) == (self.seed is None):
-            raise ValueError("name exactly one of previous (weekly) and seed")
-        if (self.seed is None) != (self.target is None):
-            raise ValueError("target goes with seed: 'new' or the built dataset's CURRENT")
+        if self.previous is not None and self.seed is not None:
+            raise ValueError("name at most one of previous (weekly) and seed")
+        if (self.previous is None) != (self.target is not None):
+            raise ValueError(
+                "target goes with seed or from scratch (no previous, no seed): 'new' or the "
+                "built dataset's CURRENT; never with previous"
+            )
+        if self.from_scratch and self.trunk_previous:
+            raise ValueError(
+                "from scratch (no previous, no seed): trunk_previous must be empty, as there "
+                "is no starting tree to check it on"
+            )
         if self.seed is not None and "/" not in self.seed.dataset:
             raise ValueError(f"seed dataset {self.seed.dataset!r}: '<subtype>/<purpose>'")
 
@@ -181,6 +203,10 @@ def check(spec: TreeJobSpec) -> None:
     start = _start(store, dataset, spec, failed)
     if start is not None:
         _check_start(store, start, inputs.previous, spec, failed)
+    if spec.from_scratch and inputs.previous is not None:
+        failed.append(f"from scratch, but the run config's previous is {inputs.previous}")
+    if spec.from_scratch:
+        log.info("from scratch: no starting tree, so no trunk check on one (trunk_new still runs)")
     for pin in spec.pins:
         actual = sha256_path(pin.path) if pin.path.is_file() else "missing"
         if actual != pin.sha256:
@@ -218,7 +244,7 @@ def _start(store: Store, dataset: str, spec: TreeJobSpec, failed: list[str]) -> 
     """The version the build starts from, after the checks on what the built dataset holds."""
     here = store.dataset_dir("trees", dataset)
     current = _current(store, dataset)
-    if spec.seed is None:
+    if spec.previous is not None:  # weekly
         if current is None or current.version != spec.previous:
             now = "none" if current is None else current.version
             failed.append(f"trees/{dataset} CURRENT is {now}, not {spec.previous}")
@@ -231,6 +257,8 @@ def _start(store: Store, dataset: str, spec: TreeJobSpec, failed: list[str]) -> 
         now = "none" if current is None else current.version
         failed.append(f"trees/{dataset} CURRENT is {now}, not the target {spec.target}")
     seed = spec.seed
+    if seed is None:  # from scratch: the target's checks above are all there is
+        return None
     if seed.dataset.split("/")[0] != spec.subtype:
         failed.append(f"seed trees/{seed.dataset} is not a {spec.subtype} tree")
         return None

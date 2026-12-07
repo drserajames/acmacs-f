@@ -243,3 +243,47 @@ def test_the_page_table_has_a_label_column_and_names_the_declared_gap() -> None:
     gated = {**pagedraw.compare_labels(48, 24)}
     _, notes = run._page_lines([{**row, "status": "FAIL", "page_checks": [gated]}])
     assert notes == [f"- page/8 / {pagedraw.LABELS}: ['new 48', 'reference 24']"]
+
+
+def _raw_pdf(path: Path, content: bytes, form: bytes | None = None) -> Path:
+    """A one-page PDF with the given content stream, two ExtGStates (/G0: fill and stroke
+    alpha 0; /G5: alpha 0.5) and, if given, a form XObject /F0 drawing ``form``."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources "
+        b"<< /ExtGState << /G0 << /ca 0 /CA 0 >> /G5 << /ca 0.5 /CA 0.5 >> >> "
+        b"/XObject << /F0 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length %d >>\nstream\n%s\n"
+        b"endstream" % (len(form or b""), form or b""),
+    ]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1, xref
+    )  # fmt: skip
+    path.write_bytes(bytes(out))
+    return path
+
+
+def test_a_fill_of_alpha_0_paints_nothing_and_a_partial_alpha_is_named(tmp_path: Path) -> None:
+    """ae paints open markers with a fill of alpha 0 and the fill colour left at black."""
+    content = (b"q /G0 gs 10 10 5 5 re f 20 10 5 5 re f Q "
+               b"q /G5 gs 1 0 0 rg 30 10 5 5 re f Q 1 0 0 rg 40 10 5 5 re f")  # fmt: skip
+    drawing = pagedraw.read_drawing(_raw_pdf(tmp_path / "a.pdf", content), 1)
+    assert dict(drawing.fills) == {"#ff0000": 1, "#ff0000 at alpha 0.50": 1}
+    assert drawing.transparent == 2
+
+
+def test_a_form_draws_in_the_state_it_is_called_in(tmp_path: Path) -> None:
+    """A form XObject inherits the caller's colour; pdfminer alone would read it as black."""
+    pdf = _raw_pdf(tmp_path / "f.pdf", b"0 0 1 rg /F0 Do", form=b"10 10 5 5 re f")
+    assert dict(pagedraw.read_drawing(pdf, 1).fills) == {"#0000ff": 1}
+    pdf = _raw_pdf(tmp_path / "g.pdf", b"/G0 gs /F0 Do 0 0 1 rg 1 0 0 RG 1 w 9 9 2 2 re B")
+    assert dict(pagedraw.read_drawing(pdf, 1).fills) == {}
