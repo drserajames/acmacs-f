@@ -63,6 +63,7 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "reflected": (FLAG, "T2"),
     "vaccine marks differ": ("antigens", "T2"),
     "colour loss": ("fraction of reference-coloured antigens", "T2"),
+    "outline widths differ": ("antigens", "T2"),  # Q456; missing until 7 Dec 2026
     "stress rel diff": ("relative stress difference", "T2"),
     "serum base differences": ("sera", "T2"),
     "p95 displ, bases agree (not gated)": (ANTIGENIC, "T2"),

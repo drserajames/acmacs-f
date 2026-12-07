@@ -1696,3 +1696,49 @@ def test_outline_widths_are_compared_and_a_missing_outline_fails() -> None:
     gated = {c["check"]: c for c in map_checks(res, MapLimits(outline_differences_max=0))}
     assert gated["outline widths differ"]["ok"] is None
     assert "no outline width" in gated["outline widths differ"]["not_tested"]
+
+
+def test_the_map_table_has_a_heading_for_every_check_and_each_cell_under_its_own(
+    tmp_path: Path,
+) -> None:
+    """7 Dec 2026: "outline widths differ" was made but not in MAP_CHECKS, so COMPARISON.md's map
+    table had one heading fewer than cells and every value from the outline check on sat one
+    column left, under the heading before it (the JSON was right). The checks are made in
+    MAP_CHECKS' order, every heading has its cell, and a row that would shift is refused."""
+    from af.report.compare.aggregate import CHECK_META
+    from af.report.compare.run import MAP_CHECKS, markdown
+
+    names = [_virus("PLACE", str(i)) for i in range(10)]
+    ref = _doc([_pt(n, (float(i), float(i % 3))) for i, n in enumerate(names)])
+    new = _doc([_pt(n, (float(i), float(i % 3))) for i, n in enumerate(names)])
+    for doc in (ref, new):
+        for p in doc["map"]["antigens"]:
+            p["outline_width"] = 1.0
+    for i in (1, 2, 3):
+        ref["map"]["antigens"][i]["outline_width"] = 6.0  # 3 outline widths differ
+    res = maps.compare(ref, new, "identity")
+    checks = map_checks(res, MapLimits())
+    assert tuple(c["check"] for c in checks) == MAP_CHECKS
+    assert "outline widths differ" in CHECK_META  # the cross-round view knows it too
+    row = {"slot": "map/x/all", "status": slot_status(checks), "checks": checks, "detail": res}
+    limits = parse_config(
+        {"adoption": {"status": "final", "adopted_by": "a reviewer",
+                      "adopted": dt.date(2026, 9, 25)}},
+        Limits, base_dir=tmp_path,
+    )  # fmt: skip
+    text = markdown({"report": "r", "built": "b"}, [row], "l.toml", "name", limits.adoption)
+    lines = text.splitlines()
+    header = next(line for line in lines if line.startswith("| Slot |"))
+    body = next(line for line in lines if line.startswith("| map/x/all |"))
+    headings = [h.strip() for h in header.strip("|").split("|")]
+    cells = [c.strip() for c in body.strip("|").split("|")]
+    assert len(cells) == len(headings)
+    by_heading = dict(zip(headings, cells, strict=True))
+    assert by_heading["outline widths differ"] == "3.000"
+    stress = next(c for c in checks if c["check"] == "stress rel diff")
+    assert by_heading["stress rel diff"] != "3.000"
+    assert by_heading["stress rel diff"] in ("n/t", "UNMEASURED", f"{stress.get('value', 0):.3f}")
+
+    row["checks"] = [c for c in checks if c["check"] != "outline widths differ"]
+    with pytest.raises(ValueError, match="wrong headings"):
+        markdown({"report": "r", "built": "b"}, [row], "l.toml", "name", limits.adoption)
