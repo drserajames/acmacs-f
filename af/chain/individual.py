@@ -405,9 +405,18 @@ def stepped(cfg: ChainConfig, version: Path) -> list[tuple[int, TableRef]]:
 def _compared(key: str, value: Any) -> Any:
     """A config entry as compared: without paths. A chain of directory tables publishes the
     directory it read, an absolute path where it ran; a copy read anywhere else is the same chain,
-    and every table is still proven by its sha256 (table_sha256, prepared_sha256)."""
+    and every table is still proven by its sha256 (table_sha256, prepared_sha256).
+
+    ``[seed_chart] source_dates_from`` is likewise the absolute path of the chart the seed's
+    layer dates were read from where the chain ran (a chain run on a site, its maps made here:
+    07, 7 Dec 2026). The version records no hash of that chart, only its path (the bridge checked
+    its layers against the seed's when the chain ran, and the seed itself is hashed in the
+    provenance), so it is compared by file name: the same chart moved is the same chain, another
+    chart is not."""
     if key == "selection" and isinstance(value, dict):
         return {k: v for k, v in value.items() if k != "directory"}
+    if key == "seed_chart" and isinstance(value, dict) and value.get("source_dates_from"):
+        return {**value, "source_dates_from": Path(value["source_dates_from"]).name}
     return value
 
 
