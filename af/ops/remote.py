@@ -25,14 +25,14 @@ the site's own clock; ``--all`` shows every one. No job list to keep up to date.
 output says ``PUBLISHED <kind>/<dataset>@<version>`` and ``JOB EXIT=0`` (submitted within
 ``--days``, or ``--all``). A version one of the ``--held-in`` stores here already holds is SKIP
 "held in <store>" (placed before, by this command or another way); they are a fact about this
-machine, not the site, so they are named on the command line, not in the site file. Every
-other version not yet staged is fetched into its own new directory, ``<into>/<kind>/<dataset>@<version>``,
-exactly as :func:`af.ops.fetch.fetch_line` does (the site hashes every file, the copy is
-re-hashed, the manifest checked, the job's own output read: :func:`af.ops.fetch.check_staging`);
-the store is the one the job's run config names. A staged directory is finished only when it
-holds ``DONE``, written after those checks: one without it (a fetch cut short) is a STOP for a
-person to look at, never fetched over or skipped. Nothing reaches a store: ``af.ops.fetch
-place`` stays its own reviewed step. A FETCHED / SKIP / STOP
+machine, not the site, so they are named on the command line, not in the site file. Every other
+version not yet staged is fetched into its own new directory,
+``<into>/<kind>/<dataset>@<version>``, exactly as :func:`af.ops.fetch.fetch_line` does (the site
+hashes every file, the copy is re-hashed, the manifest checked, the job's own output read:
+:func:`af.ops.fetch.check_staging`); the store is the one the job's run config names. A staged
+directory is finished only when it holds ``DONE``, written after those checks: one without it (a
+fetch cut short) is a STOP for a person to look at, never fetched over or skipped. Nothing
+reaches a store: ``af.ops.fetch place`` stays its own reviewed step. A FETCHED / SKIP / STOP
 table at the end; the exit status is 0 only with no STOP.
 """
 
