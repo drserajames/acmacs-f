@@ -575,12 +575,25 @@ def _grid_pages(
             lines += _span_page(cells, cols, rows, figs, rel)
         else:
             lines += _grid_table(cells, cols, width, table, row_end, figs, rel)
+        window_ends = n + 1 == len(pages) or starts[n + 1]
+        if window_ends and section.caption:
+            lines += _caption(section.caption)
         if section.landscape:
-            if n + 1 == len(pages) or starts[n + 1]:  # the window's last page
+            if window_ends:
                 lines.append(r"\end{landscape}")
         else:
             lines.append(r"\newpage")
     return lines
+
+
+def _caption(text: str) -> list[str]:
+    """The section's footer, directly under the grid, as the shipped report.tex sets it:
+    ``\\noindent {\\fontsize{7}{7} \\selectfont \\textbf{...} }``, one per paragraph."""
+    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+    return [
+        rf"\noindent {{\fontsize{{7}}{{7}} \selectfont \textbf{{{tex_escape(p)}}} }}\par"
+        for p in paragraphs
+    ]
 
 
 def _cell_image(slot: str, width: str, figs: dict[str, Resolved], rel: dict[str, str]) -> str:
