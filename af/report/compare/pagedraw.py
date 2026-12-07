@@ -25,6 +25,20 @@ right for both producers: neither changes the transform between setting a width 
 Each difference is an item (``"#cccccc x138"``), so a signed ``[[expected]]`` row can excuse
 exactly it. Text is not read here; filled and stroked glyphs are text, not drawing.
 
+**Labels drawn as outlines** are text too, painted as paths: af draws every map label that way
+(matplotlib, for the white halo), and ae drew the Sep 2026 round's map labels that way, the
+other rounds' as text. Counted as shapes, each af label read as about a dozen black shapes only
+in af (1,066 on one TC1 page). Measured on every page of TC1 and Sep, both sides (7 Dec 2026):
+each such label is two operations of 10-19 subpaths no taller than 12 pt, a white halo stroke
+and a black glyph fill; nothing else falls in that band but two coloured tree-page shapes. So
+an operation of ``LABEL_SUBPATHS`` subpaths no taller than ``LABEL_HEIGHT`` pt, inked only in
+black fill and white or black stroke, is a label, not shapes: its black fill without a stroke
+counts one label, and its halo nothing. The labels per page are compared like against like:
+when both sides draw some as outlines the counts must be equal (a label one side drew and the
+other did not); when only one side does, the other drew its labels as text, and the count is
+reported, not gated -- the declared gap, which ``pagetext`` covers by comparing the shipped
+page's words with the labels in af's own map records.
+
 The drawn extent (the box holding every painted path, leaving out unstroked white fills,
 which are page and panel backgrounds) is reported, not gated: two drawings
 of the same tree differ by fractions of a point, and no exact rule separates that from a
@@ -48,9 +62,20 @@ FILLS_REF = "fill colours only in reference"
 FILLS_NEW = "fill colours only in new"
 STROKES_REF = "stroke widths only in reference"
 STROKES_NEW = "stroke widths only in new"
+LABELS = "labels drawn as outlines differ"
 EXTENT = "drawn extent moved, pt (not gated)"
-DRAW_CHECKS = (FILLS_REF, FILLS_NEW, STROKES_REF, STROKES_NEW, EXTENT)
+DRAW_CHECKS = (FILLS_REF, FILLS_NEW, STROKES_REF, STROKES_NEW, LABELS, EXTENT)
 WHITE = "#ffffff"
+BLACK = "#000000"
+LABEL_SUBPATHS = (3, 29)
+"""Subpaths of one label drawn as outlines (its glyphs' contours): 10-19 measured."""
+LABEL_HEIGHT = 12.0
+"""pt: the tallest label drawn as outlines (6-8.5 measured); ae's many-point operations span
+the map (216 pt and up)."""
+ONE_SIDED_LABELS = (
+    "only one side draws labels as outlines (the other draws them as text): reported, not "
+    "gated; pagetext compares the shipped words with af's map records"
+)
 WIDTH_STEP = 0.01  # pt: well below any width a reader can tell apart, above float noise
 
 
@@ -61,6 +86,8 @@ class Drawing:
     fills: Counter[str]
     strokes: Counter[str]
     extent: tuple[float, float, float, float] | None
+    labels: int = 0
+    """Labels drawn as outlines (see the module): not in ``fills`` or ``strokes``."""
 
 
 def colour(value: Any) -> str | None:
@@ -101,6 +128,17 @@ def drawn_subpaths(path: Sequence[tuple[Any, ...]]) -> int:
     return count + drawing
 
 
+def _label(shapes: int, height: float, filled: str | None, stroked: str | None) -> bool:
+    """Whether one paint operation is a label drawn as outlines (see the module)."""
+    return (
+        LABEL_SUBPATHS[0] <= shapes <= LABEL_SUBPATHS[1]
+        and height <= LABEL_HEIGHT
+        and filled in (None, BLACK)
+        and stroked in (None, WHITE, BLACK)
+        and (filled, stroked) != (None, None)
+    )
+
+
 class _Recorder(PDFDevice):
     """A device that keeps painted paths only: no text layout, which is the slow part."""
 
@@ -109,6 +147,7 @@ class _Recorder(PDFDevice):
         self.fills: Counter[str] = Counter()
         self.strokes: Counter[str] = Counter()
         self.box: list[float] | None = None
+        self.labels = 0
 
     def paint_path(
         self,
@@ -131,6 +170,13 @@ class _Recorder(PDFDevice):
         if not shapes:
             return  # only movetos: nothing is painted
         filled = colour(graphicstate.ncolor) or "other" if fill else None
+        ys = [p[1] for p in points]
+        if _label(
+            shapes, max(ys) - min(ys), filled, colour(graphicstate.scolor) if stroke else None
+        ):
+            self.labels += filled == BLACK and not stroke  # the glyphs; the halo is not counted
+            self._extend(points)
+            return
         if filled is not None:
             self.fills[filled] += shapes
         if stroke:
@@ -138,6 +184,9 @@ class _Recorder(PDFDevice):
             self.strokes[f"{width:.2f}"] += shapes
         if not stroke and filled == WHITE:
             return  # a background: counted as a fill, but no part of what was drawn
+        self._extend(points)
+
+    def _extend(self, points: list[tuple[float, float]]) -> None:
         xs, ys = [p[0] for p in points], [p[1] for p in points]
         box = [min(xs), min(ys), max(xs), max(ys)]
         if self.box is None:
@@ -158,7 +207,7 @@ def read_drawing(pdf: Path, page: int) -> Drawing:
                 interpreter.process_page(pdf_page)
                 box = device.box
                 extent = None if box is None else (box[0], box[1], box[2], box[3])
-                return Drawing(device.fills, device.strokes, extent)
+                return Drawing(device.fills, device.strokes, extent, device.labels)
     raise ValueError(f"{pdf}: no page {page}")
 
 
@@ -172,7 +221,7 @@ def read_drawings(pdf: Path) -> list[Drawing]:
             PDFPageInterpreter(rsrcmgr, device).process_page(pdf_page)
             box = device.box
             extent = None if box is None else (box[0], box[1], box[2], box[3])
-            drawings.append(Drawing(device.fills, device.strokes, extent))
+            drawings.append(Drawing(device.fills, device.strokes, extent, device.labels))
     if not drawings:
         raise ValueError(f"{pdf}: no pages")
     return drawings
@@ -194,6 +243,17 @@ def extent_moved(new: Drawing, ref: Drawing) -> float:
     return max(abs(n - r) for n, r in zip(new.extent, ref.extent, strict=True))
 
 
+def compare_labels(new: int, ref: int) -> dict[str, Any]:
+    """Labels drawn as outlines, like against like: gated when both sides (or neither) draw
+    them so; reported with the declared gap when only one side does."""
+    items = [] if new == ref else [f"new {new}", f"reference {ref}"]
+    check: dict[str, Any] = {"check": LABELS, "value": float(abs(new - ref)), "limit": 0,
+                             "items": items}  # fmt: skip
+    if (new > 0) != (ref > 0):
+        return {**check, "limit": None, "ok": None, "declared": ONE_SIDED_LABELS}
+    return {**check, "ok": new == ref}
+
+
 def compare_drawings(new: Drawing, ref: Drawing) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The drawing checks for one page pair, and the detail a reader needs to see why."""
     moved = extent_moved(new, ref)
@@ -202,7 +262,9 @@ def compare_drawings(new: Drawing, ref: Drawing) -> tuple[list[dict[str, Any]], 
         _listed(FILLS_NEW, _items(new.fills - ref.fills)),
         _listed(STROKES_REF, _items(ref.strokes - new.strokes)),
         _listed(STROKES_NEW, _items(new.strokes - ref.strokes)),
+        compare_labels(new.labels, ref.labels),
         {"check": EXTENT, "value": moved, "limit": None, "ok": None},
     ]
-    detail = {"extent_new": new.extent, "extent_reference": ref.extent}
+    detail = {"extent_new": new.extent, "extent_reference": ref.extent,
+              "labels_new": new.labels, "labels_reference": ref.labels}  # fmt: skip
     return checks, detail

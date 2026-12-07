@@ -161,3 +161,85 @@ def test_a_subpath_that_is_only_a_moveto_is_no_shape() -> None:
     rect = [("m", 0, 0), ("l", 1, 0), ("l", 1, 1), ("l", 0, 1), ("h",)]
     assert pagedraw.drawn_subpaths(rect) == 1
     assert pagedraw.drawn_subpaths([("l", 1, 0), ("l", 1, 1)]) == 1  # no opening moveto
+
+
+def _labelled(path: Path, labels: list[str], outlined: bool, dots: bool = False) -> Path:
+    """A page of invented map labels: drawn as outlines with a white halo (af's map labels:
+    matplotlib path effects), or as plain text. ``dots`` adds one small coloured compound shape
+    of ten dots no taller than a label, which is drawing, not a label."""
+    import matplotlib
+
+    matplotlib.use("pdf")
+    import matplotlib.pyplot as plt
+    from matplotlib import patheffects
+    from matplotlib.patches import PathPatch
+    from matplotlib.path import Path as MPath
+
+    fig = plt.figure(figsize=(4, 4), dpi=72)
+    fig.text(0.05, 0.95, "Panel of invented labels")
+    effects = [patheffects.withStroke(linewidth=1.0, foreground="white")] if outlined else None
+    for k, text in enumerate(labels):
+        fig.text(0.1, 0.8 - 0.1 * k, text, fontsize=7, path_effects=effects)
+    if dots:
+        ax = fig.add_axes((0, 0, 1, 1))
+        ax.set_xlim(0, 288)
+        ax.set_ylim(0, 288)
+        ax.axis("off")
+        compound = MPath.make_compound_path(*[MPath.circle((40 + 5 * i, 20), 2) for i in range(10)])
+        ax.add_patch(PathPatch(compound, facecolor="#00aaff", edgecolor="none"))
+    with matplotlib.rc_context({"pdf.fonttype": 42}):
+        fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
+LABELS = ["Invented/21-egg", "Madeup/22-cell", "Nowhere/23-egg"]
+
+
+def test_labels_drawn_as_outlines_are_labels_not_shapes(tmp_path: Path) -> None:
+    """Each outlined label is a white halo and a black glyph fill: one label, no black shapes."""
+    drawing = pagedraw.read_drawing(_labelled(tmp_path / "o.pdf", LABELS, outlined=True), 1)
+    assert drawing.labels == 3
+    assert drawing.fills.get(pagedraw.BLACK, 0) == 0 and not drawing.strokes
+    text = pagedraw.read_drawing(_labelled(tmp_path / "t.pdf", LABELS, outlined=False), 1)
+    assert text.labels == 0
+
+
+def test_a_small_coloured_compound_shape_is_drawing_not_a_label(tmp_path: Path) -> None:
+    """Size alone is no rule: shipped tree pages paint small compound shapes in colour."""
+    drawing = pagedraw.read_drawing(_labelled(tmp_path / "d.pdf", [], outlined=True, dots=True), 1)
+    assert drawing.labels == 0 and drawing.fills["#00aaff"] == 10
+
+
+def test_labels_are_gated_like_against_like_and_declared_otherwise(tmp_path: Path) -> None:
+    three = pagedraw.read_drawing(_labelled(tmp_path / "3.pdf", LABELS, outlined=True), 1)
+    two = pagedraw.read_drawing(_labelled(tmp_path / "2.pdf", LABELS[:2], outlined=True), 1)
+    text = pagedraw.read_drawing(_labelled(tmp_path / "t.pdf", LABELS, outlined=False), 1)
+
+    def labels(new: pagedraw.Drawing, ref: pagedraw.Drawing) -> dict[str, Any]:
+        checks, _ = pagedraw.compare_drawings(new, ref)
+        return next(c for c in checks if c["check"] == pagedraw.LABELS)
+
+    assert labels(three, three)["ok"] is True
+    both = labels(three, two)  # both draw outlines: a label one side lacks fails
+    assert both["ok"] is False and both["items"] == ["new 3", "reference 2"]
+    one = labels(three, text)  # af outlines, the shipped page text: reported, not gated
+    assert one["ok"] is None and one["declared"] == pagedraw.ONE_SIDED_LABELS
+    assert one["items"] == ["new 3", "reference 0"]
+    checks, _ = pagedraw.compare_drawings(three, text)
+    assert all(c["ok"] is not False for c in checks)  # no black glyph shapes left to fail
+
+
+def test_the_page_table_has_a_label_column_and_names_the_declared_gap() -> None:
+    from af.report.compare import run
+
+    declared = pagedraw.compare_labels(43, 0)
+    row = {"slot": "page/8", "reference_page": 8, "new_page": 8, "heading": "Panel",
+           "status": "OK", "page_checks": [declared], "detail": {}}  # fmt: skip
+    lines, notes = run._page_lines([row])
+    assert pagedraw.LABELS in lines[2]
+    assert notes == [f"- page/8 / {pagedraw.LABELS}: ['new 43', 'reference 0'], "
+                     f"{pagedraw.ONE_SIDED_LABELS}"]  # fmt: skip
+    gated = {**pagedraw.compare_labels(48, 24)}
+    _, notes = run._page_lines([{**row, "status": "FAIL", "page_checks": [gated]}])
+    assert notes == [f"- page/8 / {pagedraw.LABELS}: ['new 48', 'reference 24']"]
