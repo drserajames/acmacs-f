@@ -142,7 +142,7 @@ def normalise(raw: str, subtype: str | None = None, *, collected: int | None = N
     # Collapse after replacing: "X - Y" must become "X Y", not "X  Y", or a second pass
     # would give a different answer (normalise must be idempotent).
     location = " ".join(location.replace("-", " ").split())
-    isolate = _strip_padding(isolate)
+    isolate = strip_padding(isolate)
 
     if paren:
         extra = f"{extra} ({paren})".strip()
@@ -177,7 +177,7 @@ def loose_key(text: str) -> str:
     return "".join(c for c in decomposed if c.isalnum() and not unicodedata.combining(c))
 
 
-def _strip_padding(isolate: str) -> str:
+def strip_padding(isolate: str) -> str:
     """Drop leading zeros from every all-digit part of an isolate.
 
     Labs pad isolate numbers, so ``02`` and ``2`` are one virus and must give one
@@ -185,6 +185,10 @@ def _strip_padding(isolate: str) -> str:
     plain one, and leaving it there would reintroduce exactly the duplicate the rule
     exists to prevent. A part that is not all digits is left alone: its zeros may be
     part of a code.
+
+    Public because a table's abbreviated serum is matched to the table's antigens by isolate
+    (:func:`af.tables.abbrev.match_readings`), and the antigen's isolate has been through this:
+    the serum's must be too, or a padded inner part ("12-0034") never meets its antigen.
     """
     parts = [(part.lstrip("0") or "0") if part.isdigit() else part for part in isolate.split("-")]
     return "-".join(parts)
