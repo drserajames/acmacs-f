@@ -23,6 +23,25 @@ from pathlib import Path
 from af.chart.model import Chart, Serum
 
 FERRET_ONLY = "The antigenic maps should be ferret sera only. (Sarah, 1 Oct 2026)"
+
+#: What a map does when the markers say a serum is not ferret. Sarah, Q463 (6 Dec 2026):
+#: "Exclude non-ferret animal sera from track N, include in track V". The two tracks differ in
+#: what their charts are, not in what is wanted, so this is per map by config and never a code
+#: default:
+#:
+#: * ``REPORT`` — count it in the map's record and build anyway. What a chart pinned to reproduce
+#:   an AD map needs: AD drew those sera, so filtering or refusing would move the map off the
+#:   chart it is pinned to. Declared, not silently kept.
+#: * ``REFUSE`` — raise :class:`SeraPolicyError` and build no map. What af's own data needs: the
+#:   chains exclude non-ferret sera at table read, so one reaching a map means the exclusion
+#:   failed upstream, and a map that should be ferret-only is not.
+#:
+#: Neither value filters a chart here. Dropping a serum is the chains' job, where the titre table
+#: is still being assembled; by this point the map's column bases are set.
+REPORT = "report"
+REFUSE = "refuse"
+NON_FERRET_POLICIES = (REPORT, REFUSE)
+
 FIELDS = ("name", "serum_id")
 COLUMNS = ("field", "pattern", "kind", "reason", "evidence")
 
@@ -109,6 +128,31 @@ class SeraReport:
             "(species not recorded, no marker matched). That this map is ferret sera only is an "
             "assumption, not a verified fact: the rule catches only what a recorded non-ferret "
             "species or a marker reveals."
+        )
+
+    def enforce(self, policy: str, where: str) -> None:
+        """Apply the map's ``non_ferret_sera`` policy (Sarah, Q463). ``REFUSE`` raises and names
+        every serum, so the message says which upstream exclusion to fix; ``REPORT`` does nothing
+        here, because the serum is already in :meth:`to_json` and the map declares it.
+
+        An unknown policy is an error, not a fall-back to building: a map asked to enforce a rule
+        nobody recognises must not quietly draw a serum the rule would have caught (design rule 4).
+        """
+        if policy not in NON_FERRET_POLICIES:
+            raise SeraPolicyError(
+                f"{where}: non_ferret_sera {policy!r}: expected one of "
+                + ", ".join(NON_FERRET_POLICIES)
+            )
+        if policy == REPORT or not self.non_ferret:
+            return
+        named = "; ".join(f"{d} (caught by {why})" for _, d, why in self.non_ferret)
+        raise SeraPolicyError(
+            f"{where}: non_ferret_sera = {REFUSE} and {len(self.non_ferret)} of "
+            f"{len(self.non_ferret) + self.ferret_recorded + self.ferret_by_default} sera are not "
+            f"ferret: {named}. {FERRET_ONLY} These sera are excluded when the tables are read, so "
+            "one reaching a map means that exclusion did not happen: fix the chain's inputs rather "
+            f"than this map. To build the map as it is, with the sera counted and declared, set "
+            f"non_ferret_sera = {REPORT!r} for it (what a pinned AD chart needs)."
         )
 
 

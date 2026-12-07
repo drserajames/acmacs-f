@@ -3,7 +3,15 @@
 import pytest
 
 from af.chart.model import Chart, Serum, Titres, empty_table
-from af.chart.sera import Marker, SeraPolicyError, classify, non_ferret, read_markers
+from af.chart.sera import (
+    REFUSE,
+    REPORT,
+    Marker,
+    SeraPolicyError,
+    classify,
+    non_ferret,
+    read_markers,
+)
 
 MARKERS = [
     Marker("name", "TESTPOOL", "pooled", "synthetic", "test"),
@@ -62,3 +70,59 @@ def test_the_verification_statement_is_honest_about_the_blind_spot():
         {}, [], [Serum("TEST-1", serum_id="F1", species="FERRET")], Titres(empty_table(0, 1))
     )
     assert non_ferret(recorded, MARKERS).verification().startswith("VERIFIED: all 1")
+
+
+def _chart_with_a_mouse():
+    sera = [
+        Serum("TEST-1", serum_id="F1", species="FERRET"),
+        Serum("TEST-2", serum_id="M1", species="MOUSE"),
+    ]
+    return Chart({}, [], sera, Titres(empty_table(0, 2)))
+
+
+def test_refuse_names_every_serum_and_says_where_to_fix_it():
+    """Q463: on af's own data a non-ferret serum means the table-read exclusion did not happen,
+    so the message has to send the reader upstream rather than to the map."""
+    r = non_ferret(_chart_with_a_mouse(), MARKERS)
+    with pytest.raises(SeraPolicyError) as exc:
+        r.enforce(REFUSE, "map 'test-map'")
+    message = str(exc.value)
+    assert "map 'test-map'" in message
+    assert "TEST-2 M1 (caught by species MOUSE)" in message
+    assert "1 of 2 sera are not ferret" in message
+    assert "fix the chain's inputs" in message
+    assert REPORT in message  # and how to build it anyway
+
+
+def test_report_builds_and_refuse_is_silent_with_nothing_to_catch():
+    """report never raises, and refuse raises only on a chart that actually has one: a clean
+    chart must build under either policy."""
+    dirty = non_ferret(_chart_with_a_mouse(), MARKERS)
+    dirty.enforce(REPORT, "map 'pinned-map'")  # the pinned route keeps AD's own sera
+    clean = non_ferret(
+        Chart(
+            {}, [], [Serum("TEST-1", serum_id="F1", species="FERRET")], Titres(empty_table(0, 1))
+        ),
+        MARKERS,
+    )
+    clean.enforce(REFUSE, "map 'test-map'")
+    clean.enforce(REPORT, "map 'test-map'")
+
+
+def test_an_unknown_policy_refuses_rather_than_building():
+    """A map asked to apply a rule nobody recognises must not quietly draw the serum the rule
+    would have caught (design rule 4) -- and that holds even when there is nothing to catch."""
+    for report in (
+        non_ferret(_chart_with_a_mouse(), MARKERS),
+        non_ferret(
+            Chart(
+                {},
+                [],
+                [Serum("TEST-1", serum_id="F1", species="FERRET")],
+                Titres(empty_table(0, 1)),
+            ),
+            MARKERS,
+        ),
+    ):
+        with pytest.raises(SeraPolicyError, match="expected one of"):
+            report.enforce("exclude", "map 'test-map'")

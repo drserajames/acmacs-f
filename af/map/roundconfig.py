@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from af.chart.sera import REPORT
 from af.clades.snapshot import REPLACED, source_from_toml
 from af.map.config import (
     BlockOffsetConfig,
@@ -153,6 +154,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             "label_abbreviations",
             "new_antigen_outlines",
             "new_antigen_outline_greys",
+            "non_ferret_sera",
             "pins",
         },
         str(path),
@@ -247,6 +249,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             if "vaccine_defaults" in data
             else None,
             colouring=_colouring(data.get("colouring"), base),
+            non_ferret_sera=data.get("non_ferret_sera", REPORT),
             af_data=_path(data["af_data"], base) if "af_data" in data else None,
             figures=_path(data["figures"], base),
             titles=_titles(data["titles"]),
@@ -449,6 +452,7 @@ def _map(
             "layout_stand_in",
             "pinned",
             "colouring",
+            "non_ferret_sera",
             "clade_tables",
             "title",
             "column_bases",
@@ -720,6 +724,7 @@ def _map(
         vaccine_disable=tuple(disable),
         vaccine_choose=tuple(choose),
         colouring=m.get("colouring"),
+        non_ferret_sera=m.get("non_ferret_sera"),
         clade_tables=(
             source_from_toml(m["clade_tables"], base, where) if "clade_tables" in m else None
         ),

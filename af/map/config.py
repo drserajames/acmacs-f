@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from af.chart.sera import NON_FERRET_POLICIES, REPORT
 from af.clades.snapshot import CladeTablesSource
 from af.map.new_antigens import SUPPRESS_GREYS, NewAntigenTier, OutlineGreys
 from af.map.pins import PinnedChart
@@ -461,6 +462,11 @@ class MapConfig:
     # one at a time, each once its loss against the round's colours is within the agreed limit
     # (Sarah, 29 Sep: "map by map now").
     colouring: str | None = None
+    # What this map does with a serum the markers say is not ferret (af.chart.sera), overriding
+    # the round's non_ferret_sera. Per map because one round draws both af's own charts, where a
+    # non-ferret serum means an upstream exclusion failed, and charts pinned to reproduce an AD
+    # map, where AD's own sera must stay (Sarah, Q463).
+    non_ferret_sera: str | None = None
     # This map's own clade-tables snapshot, overriding the round's [colouring] clade_tables: for
     # a past round whose shipped maps were styled from two acmacs-data commits (00-v34, 5 Dec;
     # opt-in by config, never a default). Store-coloured maps only; the report must declare it.
@@ -501,6 +507,11 @@ class MapConfig:
             raise ValueError(
                 f"map {self.folder!r}: colouring {self.colouring!r}: expected one of "
                 + ", ".join(COLOUR_SOURCES)
+            )
+        if self.non_ferret_sera is not None and self.non_ferret_sera not in NON_FERRET_POLICIES:
+            raise ValueError(
+                f"map {self.folder!r}: non_ferret_sera {self.non_ferret_sera!r}: expected one of "
+                + ", ".join(NON_FERRET_POLICIES)
             )
 
 
@@ -646,6 +657,11 @@ class MapsConfig:
     # matcher's rule tables for store colouring, the non-ferret sera markers). Required by the
     # round config loader; None only for a config built in code that reads nothing from it.
     af_data: Path | None = None
+    # The round's default for what a map does with a serum the markers say is not ferret
+    # (af.chart.sera): "report" counts it and builds, "refuse" builds no map. A map's own
+    # non_ferret_sera overrides it. The default is "report", which is what every round built
+    # before Q463 did, so loading an existing round's config changes nothing it produces.
+    non_ferret_sera: str = REPORT
     # The round's figures.toml (af.util.fonts): the font files every figure is drawn in.
     # Required by the round config loader; None only for a config built in code, which then
     # draws in matplotlib's own default font.
@@ -665,6 +681,11 @@ class MapsConfig:
     new_antigen_outline_greys: OutlineGreys = SUPPRESS_GREYS
 
     def __post_init__(self) -> None:
+        if self.non_ferret_sera not in NON_FERRET_POLICIES:
+            raise ValueError(
+                f"non_ferret_sera {self.non_ferret_sera!r}: expected one of "
+                + ", ".join(NON_FERRET_POLICIES)
+            )
         store = [m for m in self.maps if self.colour_source(m) == "store"]
         if store and (missing := self.colouring.missing_for_store()):
             raise ValueError(
@@ -687,6 +708,10 @@ class MapsConfig:
     def colour_source(self, m: MapConfig) -> str:
         """The map's own colouring if it sets one, else the round's default."""
         return m.colouring or self.colouring.source
+
+    def non_ferret_policy(self, m: MapConfig) -> str:
+        """The map's own ``non_ferret_sera`` if it sets one, else the round's (Sarah, Q463)."""
+        return m.non_ferret_sera or self.non_ferret_sera
 
     def frame_size(self, subtype: str, assay: str) -> float:
         """Most specific frame rule wins: subtype+assay (a merged assay through its parts, see
