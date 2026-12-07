@@ -230,3 +230,34 @@ def test_a_copy_of_a_directory_chains_tables_maps_the_same_version(tmp_path):
     assert doc["counts"]["individual"] == {"made": 2}
     with pytest.raises(individual.IndividualError, match=r"\['selection'\]"):
         individual.check_config(chosen_from(tmp_path / "elsewhere", date_to="2021-01-31"), version)
+
+
+def test_a_moved_seed_dates_chart_is_the_same_chain_and_another_is_not(tmp_path):
+    """``[seed_chart] source_dates_from`` is published as the absolute path where the chain ran
+    (a site); the chain file here names the same chart elsewhere. No hash of it is recorded, so
+    it is compared by file name (07, 7 Dec 2026)."""
+    from af.chain.config import SeedChart, config_to_json
+    from af.chain.engine import CHAIN_RECORD
+
+    make_tables(tmp_path / "tables", GROUP, n_tables=2)
+
+    def with_dates(path: str):
+        return dataclasses.replace(
+            config(tmp_path / "tables"),
+            first_map=tmp_path / "seeds" / "invented-chain-map.ace",
+            seed_chart=SeedChart(bridge=True, source_dates_from=Path(path)),
+        )
+
+    version = tmp_path / "version"
+    version.mkdir()
+    ran = with_dates("/site/ops/job/seeds/invented-chain-map.raw.ace")
+    (version / CHAIN_RECORD).write_text(json.dumps({"config": config_to_json(ran)}))
+    individual.check_config(
+        with_dates(str(tmp_path / "seeds" / "invented-chain-map.raw.ace")), version
+    )
+    with pytest.raises(individual.IndividualError, match=r"\['seed_chart'\]"):
+        individual.check_config(with_dates(str(tmp_path / "seeds" / "another.raw.ace")), version)
+    other = dataclasses.replace(ran, seed_chart=SeedChart(bridge=True, projection=1,
+                                source_dates_from=ran.seed_chart.source_dates_from))  # fmt: skip
+    with pytest.raises(individual.IndividualError, match=r"\['seed_chart'\]"):
+        individual.check_config(other, version)
