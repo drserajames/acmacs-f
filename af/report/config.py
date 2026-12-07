@@ -94,9 +94,13 @@ class Section:
     group: str = ""  # e.g. a subtype: consecutive sections of one group sit under its heading
     # An intro page before the figures (geo, trees and maps): the report's words; facts are
     # placeholders filled from recorded artefacts (af.report.text). Paragraphs: blank lines.
-    # Maps: the round's own words for what a map draws differently, e.g. how the viruses added
-    # since an earlier meeting are outlined, which differs from round to round.
+    # Maps may take one too, as its own page; the shipped reports put the outline sentence in
+    # the caption below instead.
     intro: str = ""
+    # maps: a footer under the grid on the LAST page of each window, as the shipped reports print
+    # which viruses are outlined and since when (one or two tiers; the wording changes from round
+    # to round, so it is the round's text). Paragraphs: blank lines; printed as written.
+    caption: str = ""
     # geo: the subtype in the geo build's clade key (<figures>/geo/clade-key.json) whose colours
     # the intro page lists, as the delivered report does; the key comes with the figures.
     clade_key: str = ""
@@ -281,6 +285,22 @@ def _intro_problems(where: str, section: Section) -> list[str]:
     return _placeholder_problems(f"{where}.intro", section.intro, section.kind, "section")
 
 
+def _caption_problems(where: str, section: Section) -> list[str]:
+    """A caption is the round's words, printed as written: maps only, and no placeholders, which
+    nothing on a map page would fill."""
+    from af.report.text import placeholders
+
+    if section.kind != "maps":
+        return [f"{where}.caption: only for maps sections"]
+    try:
+        names = placeholders(section.caption)
+    except ValueError as err:
+        return [f"{where}.caption: {err}"]
+    if names:
+        return [f"{where}.caption: takes no placeholders, found {names} (printed as written)"]
+    return []
+
+
 def _about_problems(about: About) -> list[str]:
     problems = [f"report.about.{key}: empty" for key in ("title", "text")
                 if not getattr(about, key).strip()]  # fmt: skip
@@ -363,6 +383,8 @@ def load(path: Path) -> ReportConfig:
             problems += _span_problems(where, section)
         if section.intro:
             problems += _intro_problems(where, section)
+        if section.caption:
+            problems += _caption_problems(where, section)
         if section.clade_key and (section.kind != "geo" or not section.intro):
             problems.append(f"{where}.clade_key: only for a geo section with an intro page")
         problems += _key_class_problems(where, section)
