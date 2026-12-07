@@ -316,6 +316,17 @@ def _listed(name: str, items: list[str]) -> dict[str, Any]:
             "items": items}  # fmt: skip
 
 
+def _side_counts(
+    check: dict[str, Any], diff: Counter[str], new: Counter[str], ref: Counter[str]
+) -> dict[str, Any]:
+    """``check`` with both pages' whole counts for each key that differs: an item is only the
+    excess ("#cccccc x138 only in reference" can be 18,631 against 18,493, not a colour one
+    page lacks), so a reader sees what it measures. The items stay as they are: a signed
+    ``[[expected]]`` row matches them."""
+    check["counts"] = {key: {"reference": ref[key], "new": new[key]} for key in sorted(diff)}
+    return check
+
+
 def extent_moved(new: Drawing, ref: Drawing) -> float:
     """The furthest any edge of the drawn extent moved, in pt; NaN when one side paints nothing."""
     if new.extent is None or ref.extent is None:
@@ -338,10 +349,15 @@ def compare_drawings(new: Drawing, ref: Drawing) -> tuple[list[dict[str, Any]], 
     """The drawing checks for one page pair, and the detail a reader needs to see why."""
     moved = extent_moved(new, ref)
     checks = [
-        _listed(FILLS_REF, _items(ref.fills - new.fills)),
-        _listed(FILLS_NEW, _items(new.fills - ref.fills)),
-        _listed(STROKES_REF, _items(ref.strokes - new.strokes)),
-        _listed(STROKES_NEW, _items(new.strokes - ref.strokes)),
+        *(
+            _side_counts(_listed(name, _items(diff)), diff, a, b)
+            for name, diff, a, b in (
+                (FILLS_REF, ref.fills - new.fills, new.fills, ref.fills),
+                (FILLS_NEW, new.fills - ref.fills, new.fills, ref.fills),
+                (STROKES_REF, ref.strokes - new.strokes, new.strokes, ref.strokes),
+                (STROKES_NEW, new.strokes - ref.strokes, new.strokes, ref.strokes),
+            )
+        ),
         compare_labels(new.labels, ref.labels),
         {"check": EXTENT, "value": moved, "limit": None, "ok": None},
     ]
