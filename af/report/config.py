@@ -92,8 +92,10 @@ class Section:
     grid: list[int] = field(default_factory=lambda: [2, 2])  # columns, rows per page
     landscape: bool = False
     group: str = ""  # e.g. a subtype: consecutive sections of one group sit under its heading
-    # An intro page before the figures (geo and trees): the report's words; facts are
+    # An intro page before the figures (geo, trees and maps): the report's words; facts are
     # placeholders filled from recorded artefacts (af.report.text). Paragraphs: blank lines.
+    # Maps: the round's own words for what a map draws differently, e.g. how the viruses added
+    # since an earlier meeting are outlined, which differs from round to round.
     intro: str = ""
     # geo: the subtype in the geo build's clade key (<figures>/geo/clade-key.json) whose colours
     # the intro page lists, as the delivered report does; the key comes with the figures.
@@ -274,8 +276,8 @@ def _placeholders(section: Section) -> list[str]:
 
 
 def _intro_problems(where: str, section: Section) -> list[str]:
-    if section.kind not in ("geo", "trees"):
-        return [f"{where}.intro: only for geo and trees sections"]
+    if section.kind not in ("geo", "trees", "maps"):
+        return [f"{where}.intro: only for geo, trees and maps sections"]
     return _placeholder_problems(f"{where}.intro", section.intro, section.kind, "section")
 
 
