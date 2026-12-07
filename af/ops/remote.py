@@ -1,6 +1,7 @@
 """Standing commands for a remote site, reviewed once and then run whenever needed.
 
     python -m af.ops.remote --site SITE status [--days N] [--all] [--out DIR]
+    python -m af.ops.remote --site SITE fetch --into DIR [--days N] [--all] [--list]
 
 af.ops.line and af.ops.batch print a new command for every job, so every use is a new review.
 The commands here are the same every time: what varies is only what they find on the site, and
@@ -18,12 +19,25 @@ never a short table.
 
 Shown by default: jobs queued or running, and jobs submitted within ``--days`` (default 3) by
 the site's own clock; ``--all`` shows every one. No job list to keep up to date.
+
+``fetch`` is read-only on the site and only creates here. The same probe finds every job whose
+output says ``PUBLISHED <kind>/<dataset>@<version>`` and ``JOB EXIT=0`` (submitted within
+``--days``, or ``--all``), and fetches each version not yet staged into its own new directory,
+``<into>/<kind>/<dataset>@<version>``, exactly as :func:`af.ops.fetch.fetch_line` does (the site
+hashes every file, the copy is re-hashed, the manifest checked, the job's own output read:
+:func:`af.ops.fetch.check_staging`); the store is the one the job's run config names. A staged
+directory is finished only when it holds ``DONE``, written after those checks: one without it
+(a fetch cut short) is a STOP for a person to look at, never fetched over or skipped. Nothing
+reaches a store: ``af.ops.fetch place`` stays its own reviewed step. A FETCHED / SKIP / STOP
+table at the end; the exit status is 0 only with no STOP.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
+import re
 import shlex
 import subprocess
 import sys
@@ -31,6 +45,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from af.ops.fetch import FetchError, check_staging, fetch_line
 from af.ops.line import Site, load_site
 from af.ops.scheduler import STATE_FIELDS, scheduler_for
 
@@ -61,6 +76,8 @@ for d in "$R"/ops/*/; do
   elif [ -n "$w" ]; then
     printf 'W\t%s\t%s\t-\n' "$n" "$w"
   fi
+  st=$(sed -n 's/^store *= *"\([^"]*\)".*/\1/p' "$d/run.toml" 2>/dev/null | head -1)
+  [ -z "$st" ] || printf 'T\t%s\t%s\n' "$n" "$st"
 done
 @OUR_QUEUE@ | while IFS= read -r line; do printf 'Q\t%s\n' "$line"; done
 echo '@END@'
@@ -82,6 +99,8 @@ class Job:
     log: list[str] = field(default_factory=list)
     work: str = ""
     steps: str = ""
+    store: str = ""
+    """The store the job's run config names (where it publishes)."""
 
 
 @dataclass
@@ -132,6 +151,8 @@ def parse(text: str) -> Status:
             jobs[parts[0]].log.append(rest.partition("\t")[2])
         elif kind == "W":
             jobs[parts[0]].work, jobs[parts[0]].steps = parts[1], parts[2]
+        elif kind == "T":
+            jobs[parts[0]].store = parts[1]
         elif kind == "Q":
             queue.append(tuple((parts + [""] * 4)[:4]))  # type: ignore[arg-type]
         else:
@@ -193,6 +214,109 @@ def status(site: Site, site_name: str, runner: Runner, days: float = 3,
     return render(result, shown(result, days, show_all), site_name), done.stdout, result
 
 
+PUBLISHED_LINE = re.compile(r"^PUBLISHED ([a-z]+)/(\S+)@([0-9a-f]{16})$")
+DONE = "DONE"
+"""Written into a staged directory after every check passed: a directory without it was cut
+short."""
+
+Executor = Callable[[str], "subprocess.CompletedProcess[str]"]
+"""Runs one printed fetch command here (bash), with this user's ssh."""
+
+
+def bash_executor(line: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", "-c", line], capture_output=True, text=True, check=False)
+
+
+def publication(job: Job) -> tuple[str, str, str] | None:
+    """(kind, dataset, version) of what the job published, when its output says so and that it
+    exited 0; the last PUBLISHED line wins (a job publishes once)."""
+    if "JOB EXIT=0" not in job.log:
+        return None
+    found = [m for line in job.log if (m := PUBLISHED_LINE.match(line))]
+    if not found:
+        return None
+    kind, dataset, version = found[-1].groups()
+    return kind, dataset, version
+
+
+@dataclass
+class Fetched:
+    job: str
+    what: str
+    outcome: str
+    """FETCHED, SKIP, WOULD FETCH or STOP."""
+    note: str = ""
+
+
+def fetch(
+    site: Site,
+    site_path: Path,
+    runner: Runner,
+    into: Path,
+    *,
+    days: float = 3,
+    show_all: bool = False,
+    list_only: bool = False,
+    execute: Executor = bash_executor,
+) -> list[Fetched]:
+    """Every published version of a recent job, staged once into ``into``; see the module."""
+    done = runner(probe(site), site.root)
+    if done.returncode != 0:
+        raise RemoteError(f"the probe exited {done.returncode}: {done.stderr.strip()}")
+    found = parse(done.stdout)
+    rows: list[Fetched] = []
+    for job in sorted(found.jobs, key=lambda j: (j.submitted, j.name)):
+        what = publication(job)
+        if what is None or not (show_all or found.now - job.submitted <= days * 86400):
+            continue
+        kind, dataset, version = what
+        label = f"{kind}/{dataset}@{version}"
+        dest = into / kind / f"{dataset}@{version}"
+        if dest.exists():
+            if (dest / DONE).is_file():
+                rows.append(Fetched(job.name, label, "SKIP", "staged before"))
+            else:
+                rows.append(Fetched(job.name, label, "STOP", f"{dest} has no {DONE}: a fetch "
+                                    "cut short; look, rename it .partial, run again"))  # fmt: skip
+            continue
+        if not job.store.startswith("/"):
+            rows.append(Fetched(job.name, label, "STOP", "its run config names no store"))
+            continue
+        if list_only:
+            rows.append(Fetched(job.name, label, "WOULD FETCH", f"from {job.store}"))
+            continue
+        line = fetch_line(site_path, job.store, kind, dataset, version, dest, job=job.name)
+        ran = execute(line.rstrip("\n").rsplit("\n", 1)[-1])
+        if ran.returncode != 0:
+            said = (ran.stdout + ran.stderr).strip().splitlines()
+            rows.append(
+                Fetched(job.name, label, "STOP", said[-1] if said else f"exit {ran.returncode}")
+            )
+            continue
+        try:
+            check_staging(dest)
+        except (FetchError, OSError, ValueError) as error:
+            rows.append(Fetched(job.name, label, "STOP", str(error)))
+            continue
+        (dest / DONE).write_text(json.dumps({"job": job.name, "version": label}) + "\n")
+        rows.append(Fetched(job.name, label, "FETCHED", str(dest)))
+    return rows
+
+
+def render_fetched(rows: list[Fetched], site_name: str) -> str:
+    counts = {
+        o: sum(r.outcome == o for r in rows) for o in ("FETCHED", "WOULD FETCH", "SKIP", "STOP")
+    }
+    head = (
+        f"{site_name}: " + ", ".join(f"{n} {o}" for o, n in counts.items() if n)
+        if rows
+        else (f"{site_name}: no published job in range")
+    )
+    width = max((len(r.what) for r in rows), default=0)
+    return "\n".join([head, *(f"{r.outcome:11}  {r.what.ljust(width)}  {r.job}  {r.note}"
+                               for r in rows)]) + "\n"  # fmt: skip
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--site", type=Path, required=True, help="the site file")
@@ -201,8 +325,22 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--days", type=float, default=3, help="also show jobs submitted this recently")
     st.add_argument("--all", action="store_true", help="every job, however old")
     st.add_argument("--out", type=Path, help="keep the table and the raw probe output here")
+    fe = sub.add_parser("fetch", help="stage every newly published version; read-only there")
+    fe.add_argument("--into", type=Path, required=True, help="the staging root (created here)")
+    fe.add_argument("--days", type=float, default=3, help="jobs submitted this recently")
+    fe.add_argument("--all", action="store_true", help="every published job, however old")
+    fe.add_argument("--list", action="store_true", help="say what would be fetched; fetch nothing")
     args = parser.parse_args(argv)
     site = load_site(args.site)
+    if args.command == "fetch":
+        try:
+            rows = fetch(site, args.site, ssh_runner(site), args.into.resolve(), days=args.days,
+                         show_all=args.all, list_only=args.list)  # fmt: skip
+        except RemoteError as error:
+            print(f"STOP: {error}")
+            return 1
+        print(render_fetched(rows, args.site.stem), end="")
+        return 1 if any(r.outcome == "STOP" for r in rows) else 0
     try:
         table, raw, found = status(site, args.site.stem, ssh_runner(site), args.days, args.all)
     except RemoteError as error:
