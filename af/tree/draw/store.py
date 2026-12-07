@@ -7,9 +7,10 @@ directory, so the hierarchy always matches the clade set that labelled the nodes
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+
+from af.util.artefacts import sha256_path
 
 from .model import DrawTree
 
@@ -39,10 +40,6 @@ class StoreTree:
             known = sorted({lab for labs in self.titrated_by.values() for lab in labs})
             raise StoreInputError(f"no leaf titrated by {centre!r}; centres present: {known}")
         return ids
-
-
-def _sha256(path: Path) -> str:
-    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def load_version(directory: Path) -> StoreTree:
@@ -76,8 +73,8 @@ def load_version(directory: Path) -> StoreTree:
 
     titrated, flags = per_leaf("titrated_by"), per_leaf("flags")
     inputs = {
-        "tree_nodes": _sha256(directory / "nodes.parquet"),
-        "tree_metadata": _sha256(directory / "tree.json"),
+        "tree_nodes": "sha256:" + sha256_path(directory / "nodes.parquet"),
+        "tree_metadata": "sha256:" + sha256_path(directory / "tree.json"),
     }
     return StoreTree(
         tree,

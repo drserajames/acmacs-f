@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from af.clades.groups import GroupSet
     from af.clades.nomenclature import CladeSet
     from af.clades.sequence import AlignedSequence
+    from af.clades.snapshot import CladeTables
     from af.map.vaccine_colours import StrainRecord, VaccineColour
     from af.seq.passage_match import PassageMatcher
     from af.serology.outputs import AlignedSequences, SubtypeColouring
@@ -99,7 +100,13 @@ def groups_sha256(groups: GroupSet) -> str:
 def scheme_sha256(scheme: CladeColourScheme) -> str:
     """A content hash of a scheme's rows (order, key, legend, colour, group or clade), so a
     figure coloured by a scheme with no file of its own still says exactly what coloured it."""
-    rows = [[e.order, e.key, e.legend, e.colour, e.is_group] for e in scheme.entries]
+    # a kept dead row (opt-in) is marked, so a scheme with it never hashes as one without it;
+    # a scheme with none hashes exactly as before
+    rows = [
+        [e.order, e.key, e.legend, e.colour, e.is_group]
+        + (["matches nothing"] if e.matches_nothing else [])
+        for e in scheme.entries
+    ]
     text = json.dumps({"subtype": scheme.subtype, "name": scheme.name, "rows": rows})
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -334,6 +341,8 @@ class StoreColours:
     store_read: dict[str, Any] | None = None  # the guarded read, set by the constructor
     pins: Pins = Pins()  # the caller's pinned versions (none: everything read from CURRENT)
     _join: ChartJoin | None = None  # the chart-names join, when the config names a table
+    _keep_dead_rows: bool = False  # ColouringConfig.keep_dead_rows (opt-in), set by _read
+    _paint_clade: str = "evidence"  # ColouringConfig.paint_clade (Q455), set by _read
 
     def __init__(
         self,
@@ -378,7 +387,7 @@ class StoreColours:
         from af.serology.joins import link_from_store, preparation_sequences
         from af.serology.outputs import aligned_sequences, labelled_rows, read_clade_tables
 
-        assert cfg.nomenclature and cfg.acmacs_data  # checked by the config
+        assert cfg.nomenclature and cfg.clade_tables  # checked by the config
         self._store = store
         self._clones = cfg.nomenclature
         self.rules = rules
@@ -407,13 +416,42 @@ class StoreColours:
             except ChartJoinError as exc:
                 raise MapColouringError(str(exc)) from exc
         self._aligned = aligned_sequences(store, con, self.links)
+        self._rows = labelled_rows()  # the subtype rows the user's tables are read for
+        self._keep_dead_rows = cfg.keep_dead_rows
+        self._paint_clade = cfg.paint_clade
         self._user = read_clade_tables(
-            store, cfg.nomenclature, cfg.acmacs_data, labelled_rows(), self._clade_refs
+            store,
+            cfg.nomenclature,
+            cfg.clade_tables.resolve(),
+            self._rows,
+            self._clade_refs,
+            keep_dead_rows=cfg.keep_dead_rows,
         )
         self._colourings: dict[tuple[str, str], SubtypeColouring] = {}
         self._sets: dict[str, tuple[CladeSet, GroupSet | None]] = {}
         # sequence dataset -> name key -> (epi_isl, accession, passage), read on first need
         self._strains: dict[str, dict[tuple[str, str, str], list[tuple[str, str, str]]]] = {}
+
+    def with_clade_tables(self, tables: CladeTables) -> StoreColours:
+        """These colours with another clade-tables snapshot: a map's own ``clade_tables``
+        (opt-in by config, for a past round styled from two commits). The store join is shared;
+        only the user's schemes and groups are read again, from ``tables``."""
+        import copy
+
+        from af.serology.outputs import read_clade_tables
+
+        other = copy.copy(self)
+        other._user = read_clade_tables(
+            self._store,
+            self._clones,
+            tables,
+            self._rows,
+            self._clade_refs,
+            keep_dead_rows=self._keep_dead_rows,
+        )
+        other._colourings = {}
+        other._sets = {}
+        return other
 
     def _colouring(self, row: str, scheme_name: str) -> SubtypeColouring:
         from af.serology.outputs import subtype_colouring
@@ -479,7 +517,11 @@ class StoreColours:
         # The user's tables are an input only if a row names one of THEIR groups.
         uses_groups = groups is None and any(entry.is_group for entry in checked.entries)
         return SubtypeColouring(
-            checked, clade_set, group_set, self._user.inputs if uses_groups else ()
+            checked,
+            clade_set,
+            group_set,
+            self._user.inputs if uses_groups else (),
+            source=self._user.source if uses_groups else "",
         )
 
     def _clade_sets(self, row: str) -> tuple[CladeSet, GroupSet | None]:
@@ -592,6 +634,7 @@ class StoreColours:
             colouring.scheme,
             colouring.clade_set,
             colouring.group_set,
+            paint_clade=self._paint_clade,
         )
         legend_keys = key_for_legend(colouring.scheme)
         labels, sequenced, basis, styles = [], [], [], []
@@ -611,6 +654,9 @@ class StoreColours:
             "source": "store",
             "scheme": rows.name,
             "user_tables": {str(i.path): i.sha256 for i in colouring.inputs},
+            # the acmacs-data commit the scheme came from (Q435); None: the clade tables were
+            # not read (the caller's own scheme, and none of the user's groups)
+            "clade_tables": colouring.source or None,
             "matching_rules": self.rules.provenance(),
             "store_read": self.store_read,
             "coloured": dict(counts.coloured),
@@ -621,6 +667,15 @@ class StoreColours:
             "doubtful": dict(counts.doubtful),
             "rows": dict(counts.rows),
             "shadowed_rows": [str(s) for s in shadowed],
+            **(
+                {
+                    "kept_dead_rows": [
+                        e.key for e in colouring.scheme.in_order() if e.matches_nothing
+                    ]
+                }
+                if self._keep_dead_rows
+                else {}
+            ),
             # clade tables labelled from another sequences version than the join read: dataset
             # -> [the version they labelled, the version read]. Empty when they agree.
             "clades_behind": {
@@ -651,6 +706,16 @@ class StoreColours:
             "unpainted_clades": dict(sorted(counts.unpainted_clades.items())),
             # tree clades painted by placement alone, flagged (Q183 b): preparations
             "placement_clades": dict(sorted(counts.placement_clades.items())),
+            # paint_clade = "placement" (opt-in, Q455): the evidence states painted over by the
+            # tree's clade (preparations); absent under the default, which records what it did
+            **(
+                {
+                    "paint_clade": self._paint_clade,
+                    "evidence_painted_over": dict(sorted(counts.evidence_overridden.items())),
+                }
+                if self._paint_clade != "evidence"
+                else {}
+            ),
             "coloured_without_clade": [
                 f"ag{i}" for i, b in enumerate(basis) if b == BASIS_GROUP_NO_CLADE
             ],
@@ -741,6 +806,7 @@ class StoreColours:
                     colouring.scheme,
                     colouring.clade_set,
                     colouring.group_set,
+                    paint_clade=self._paint_clade,
                 )
                 styled = [(r, style_of(_record_key(i))) for i, r in enumerate(chosen)]
                 style, why = resolve(styled)
@@ -826,7 +892,7 @@ class StoreColours:
                 }  # fmt: skip
                 style_of, _ = dot_styles(
                     fake, aligned.get_pair, colouring.scheme, colouring.clade_set,
-                    colouring.group_set,
+                    colouring.group_set, paint_clade=self._paint_clade,
                 )  # fmt: skip
                 labels = labels_for(
                     style_of(_record_key(0)).label, key_for_legend(colouring.scheme)
@@ -1086,7 +1152,9 @@ def chart_row(chart: Chart) -> str:
 
 def _strain_key(name: str) -> tuple[str, str, str] | None:
     """A strain's location/isolate/year key, the same for a table's antigen name and a sequence
-    record's name (af.seq.names normalises both as the matcher does)."""
+    record's name (af.seq.names normalises both as the matcher does). A chart's name may come from
+    ae or AD, or from an af table stored before table names went through the same normaliser, so
+    it is normalised here rather than trusted."""
     from af.seq.matching import name_key
     from af.seq.names import normalise
 
@@ -1113,24 +1181,25 @@ class SerumStrain:
 
 
 def serum_record_rank(serum_passage: str, record_passage: str, passages: PassageMatcher) -> int:
-    """How far a sequence record's passage is from a serum's, as ae ranks seqdb records
-    (SeqdbSelected::filter_name): 0 the same passage, 10 the same last step, 20 the same last
-    step name, 50 both egg or both not, 90 otherwise or when either has none. Passages are
-    compared written canonically (:class:`af.seq.passage_match.PassageMatcher`)."""
+    """How far a sequence record's passage is from a serum's, as ae ranks seqdb records: ae's
+    ladder, :func:`af.seq.matching.ae_rank_ladder`, which antigen ties use too. Here the passages
+    are compared written canonically (:class:`af.seq.passage_match.PassageMatcher`), and the egg
+    test is the last step's, as ae's; a passage that is not canonical ranks 90. Antigen ties
+    read passages differently, on purpose and after measurement: see ``ae_rank_ladder``."""
     from af.chart.serum_circles import last_step_is_egg
+    from af.seq.matching import ae_rank_ladder
 
     mine = _canonical_passage(serum_passage, passages)
     theirs = _canonical_passage(record_passage, passages)
     if not mine or not theirs:
         return 90
-    if mine == theirs:
-        return 0
     a, b = _STEPS.findall(mine), _STEPS.findall(theirs)
-    if a and b and a[-1] == b[-1]:
-        return 10
-    if a and b and a[-1][0] == b[-1][0]:
-        return 20
-    return 50 if last_step_is_egg(mine) == last_step_is_egg(theirs) else 90
+    return ae_rank_ladder(
+        mine == theirs,
+        a[-1] if a else None,
+        b[-1] if b else None,
+        last_step_is_egg(mine) == last_step_is_egg(theirs),
+    )
 
 
 def _canonical_passage(text: str, passages: PassageMatcher) -> str | None:

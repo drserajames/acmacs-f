@@ -74,6 +74,10 @@ def test_pixel_box_holds_every_differing_pixel_and_is_none_when_none_differ() ->
     d = pixels.compare_arrays(a, b)
     assert d.box == (5, 10, 24, 32)
     assert d.differing == 1 + 3 * 5
+    assert d.blobs == 2  # the dot and the block: two places, however many pixels each
+    b[11, 6] = 0  # touching the dot diagonally: still one place
+    assert pixels.compare_arrays(a, b).blobs == 2
+    assert pixels.compare_arrays(a, a).blobs == 0
     wide = np.full((50, 60, 3), 255, dtype=np.uint8)  # padding white adds no difference
     assert pixels.compare_arrays(a, wide).box is None
 

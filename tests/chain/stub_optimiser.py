@@ -1,19 +1,22 @@
 """A pure-Python stand-in for the optimiser core (workstream 6), for the engine's plumbing.
 
 It takes the interface I1 arrays and returns projections in I1's shape, so replacing it
-with the compiled core (`af.map.optimise`) is a one-line change in `backend.py`. The stress
+with the compiled core (`af.map.optimise`) changes nothing else in a test. The stress
 and gradient copy
 ae `cc/chart/v3/stress.cc` (regular: (d-D)^2; `<`: (d-D+1)^2 * sigmoid(10(d-D+1)); `>`
 ignored; table distance cb - log - avidity, clipped at 0). The minimiser is
 a plain gradient descent with Barzilai-Borwein steps (no scipy), so basins differ from
-ae; it is for tests and for running without the compiled core, not for replay comparisons.
+ae; it is for tests only, never for maps: af ships no stand-in, so a missing core is an error.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
+
+from af.chain.backend import DEFAULT_MOVE_LOWER_RULE, map_order
 
 SIGMOID_MULTIPLIER = 10.0
 
@@ -252,3 +255,66 @@ def grid_test(layout: np.ndarray, arrays: dict, step: float = 0.25) -> list[dict
                 }
             )
     return out
+
+
+class StubOptimiser:
+    """Numpy stand-in for the core, for tests only: af ships no fallback (backend.BACKENDS)."""
+
+    name = "stub-numpy-gradient-descent"
+    key = "stub"
+    numerics: str | None = None  # numpy on whatever machine: it names no arithmetic
+    refine_best: int | None = None  # every start is relaxed once
+
+    def move_lower_rule(self, name: str = DEFAULT_MOVE_LOWER_RULE) -> dict[str, Any] | None:
+        return None  # it has no trapped-point loop
+
+    def optimise(
+        self,
+        arrays,
+        n_starts,
+        dim,
+        seed,
+        start_layout,
+        move_groups=False,
+        resolve_best=1,
+        move_lower=False,
+        move_lower_rule=DEFAULT_MOVE_LOWER_RULE,
+    ):
+        if move_lower:
+            raise ValueError("the stand-in optimiser has no move-lower rule: that needs the core")
+        return self.relax_chunk(arrays, 0, n_starts, dim, seed, start_layout)
+
+    def relax_chunk(self, arrays, first_start, n_starts, dim, seed, start_layout):
+        return optimise(
+            arrays,
+            n_starts=n_starts,
+            dim=dim,
+            seed=seed,
+            start_layout=start_layout,
+            keep=n_starts,
+            first_start=first_start,
+        )
+
+    def combine(
+        self,
+        arrays,
+        chunks,
+        incremental,
+        move_groups=False,
+        resolve_best=1,
+        move_lower=False,
+        move_lower_rule=DEFAULT_MOVE_LOWER_RULE,
+    ):
+        if move_lower:
+            raise ValueError("the stand-in optimiser has no move-lower rule: that needs the core")
+        return sorted(chunks, key=map_order)
+
+    def finish(self, arrays, layout, rule, recorded_stress):
+        raise ValueError("the stand-in optimiser cannot finish a map: finishing needs the core")
+
+    def adopt(self, arrays, layout, source_stress, move_groups=False, move_lower=False,
+              move_lower_rule=DEFAULT_MOVE_LOWER_RULE):  # fmt: skip
+        raise ValueError("the stand-in optimiser cannot adopt a layout: adopting needs the core")
+
+    def grid_test(self, layout, arrays):
+        return grid_test(layout, arrays)

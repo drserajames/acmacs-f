@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from af.chain.backend import StubOptimiser
 from af.chain.config import ChainConfigError, config_to_json
 from af.chain.engine import run_chain
 from af.chain.select import SelectError, Selection
@@ -28,6 +27,7 @@ from af.chain.sequence_select import (
 )
 from af.chart.ace import read_chart
 
+from .stub_optimiser import StubOptimiser
 from .test_engine import config, reused, run, tables  # noqa: F401  (tables is a fixture)
 
 RULE = dict(what="both", tables_until="2021-01-31", deletion=[3, 4], unsequenced="remove",
@@ -302,3 +302,29 @@ def test_an_unread_ranked_candidate_follows_unsequenced(tables):  # noqa: F811
         r = rule(tables_until=until, ties="closest-passage", unsequenced=unsequenced, optional=True)
         [d] = [d for d in decide([r], inputs, seq) if d.designation.startswith(name + " ")]
         assert d.ranked == ("E1", "A1") and d.ranked_deleted is None and d.removed is removed
+
+
+def test_a_removal_in_a_later_table_keys_only_that_tables_step(tables, tmp_path):  # noqa: F811
+    """Per step, not per chain: a decision about a point of a table appended later must not
+    change the keys of the steps before it, or extending a chain would remake all of it."""
+    from af.chain.engine import Mapper, chain_steps
+    from af.chain.sequence_select import Decision, antigen_key
+
+    cfg, removals = _removals(tables)
+    last = cfg.tables[-1]
+    only_last = {antigen_key(a) for a in read_chart(last.path).antigens} - {
+        antigen_key(a) for t in cfg.tables[:-1] for a in read_chart(t.path).antigens
+    }
+    point = next(a for a in read_chart(last.path).antigens if antigen_key(a) in only_last)
+    extra = Decision("antigen", antigen_key(point), point.designation(), last.table_id, "t", True)
+    more = dataclasses.replace(removals, decisions=(*removals.decisions, extra))
+
+    def keys(r: SequenceRemovals) -> list[dict]:
+        on = dataclasses.replace(cfg, sequence_removals=r)
+        steps = chain_steps(on, tmp_path / "x", Mapper(StubOptimiser(), None))
+        return [dict(s.parameters) for s in steps]
+
+    before, after = keys(removals), keys(more)
+    assert before[:-1] == after[:-1]
+    assert before[-1] != after[-1]
+    assert point.designation() in str(after[-1]["select_remove_by_sequence"]["removed"])

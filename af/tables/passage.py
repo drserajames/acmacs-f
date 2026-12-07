@@ -18,6 +18,46 @@ from dataclasses import dataclass, field
 from .rules import RuleTable
 
 CLASSES = ("egg", "cell", "original")  # in precedence order; anything else is "unknown"
+_DATED = re.compile(r"(.*?)\s*\((\d{4}-\d{2}-\d{2})\)\s*")
+# The older pipeline wrote a harvest date M/D/Y on one of its two CDC routes, where af writes ISO on
+# both (DECISIONS 25 Sep 2026). The order is FIXED as month/day/year, never guessed per value: it is
+# one lab's one output format, not a locale. The data agrees -- of the 10 such dates in the four
+# validation rounds' shipped charts, 5 can only be month-first (a second field above 12) and none
+# can only be day-first. An impossible date does not match at all, so the text comes back unchanged.
+_DATED_MDY = re.compile(r"(.*?)\s*\((0[1-9]|1[0-2])/(0[1-9]|[12]\d|3[01])/((?:19|20)\d\d)\)\s*")
+ISO_DATE = "iso"  # as af writes it: MDCK1 (2020-01-31)
+MDY_DATE = "month-day-year"  # as the older pipeline wrote it on one CDC route: MDCK1 (01/31/2020)
+DATE_SPELLINGS = (ISO_DATE, MDY_DATE)
+
+
+def split_passage_date(
+    text: str, spellings: tuple[str, ...] = (ISO_DATE,)
+) -> tuple[str, str | None]:
+    """A passage without the harvest date written after it, and that date as ISO; the text
+    unchanged and None when it does not end in one.
+
+    The one reading of a passage's date (ae's importer, chart joins, vaccine choice, chain
+    bridging and map designations all use it). Only a date in brackets at the END is a harvest
+    date; whitespace around it is dropped. GISAID's own spellings are read in
+    :mod:`af.seq.passage_match`.
+
+    `spellings` is ISO-only by default, so every caller that reads what af itself wrote is
+    unaffected. A caller that pairs against charts the older pipeline wrote passes `MDY_DATE`
+    too -- only `af.chain.reference` does, because only it pairs against historical charts.
+    It is opt-in rather than the default because admitting a second spelling everywhere would
+    silently change what the importer, chart joins and vaccine choice accept. Measured: reading
+    ISO only in the reference pairing loses one antigen pair of 304,746 over 84 chart pairs, and
+    moves another between pairing stages in three rounds, so the opt-in is not cosmetic
+    (notes/chains/DEDUP-PAIRING-SURVEY.md §8). The date is returned ISO whichever spelling read it.
+    """
+    unknown = [s for s in spellings if s not in DATE_SPELLINGS]
+    if unknown or not spellings:
+        raise ValueError(f"passage date spellings {spellings!r}: expected some of {DATE_SPELLINGS}")
+    if ISO_DATE in spellings and (m := _DATED.fullmatch(text)):
+        return (m[1], m[2])
+    if MDY_DATE in spellings and (m := _DATED_MDY.fullmatch(text)):
+        return (m[1], f"{m[4]}-{m[2]}-{m[3]}")
+    return (text, None)
 
 
 def class_of(classes: list[str]) -> str:

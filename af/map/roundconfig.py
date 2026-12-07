@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from af.clades.snapshot import REPLACED, source_from_toml
 from af.map.config import (
     BlockOffsetConfig,
     ChainUntilConfig,
@@ -40,7 +41,7 @@ from af.map.config import (
     VaccineDisableConfig,
     WindowConfig,
 )
-from af.map.new_antigens import NewAntigenTier
+from af.map.new_antigens import NewAntigenTier, OutlineGreys
 from af.map.pins import PinError, PinnedChart, PinsConfig, pinned_chart, read_table
 
 
@@ -78,7 +79,11 @@ def _path(value: str, base: Path) -> Path:
 
 
 def _new_antigen_tier(t: Any, base: Path, where: str) -> NewAntigenTier:
-    _known(t, {"name", "since", "outline_width", "reason", "colour", "previous_maps"}, where)
+    _known(
+        t,
+        {"name", "since", "outline_width", "reason", "colour", "previous_maps", "stored_new"},
+        where,
+    )
     previous = t.get("previous_maps", {})
     if not isinstance(previous, Mapping):
         raise ConfigError(f"{where}: previous_maps must be a table of map folder = dataset@version")
@@ -90,9 +95,40 @@ def _new_antigen_tier(t: Any, base: Path, where: str) -> NewAntigenTier:
             reason=str(t["reason"]),
             previous_maps={str(k): str(v) for k, v in previous.items()},
             colour=str(t.get("colour", "black")),
+            stored_new=_stored_new(t.get("stored_new"), where),
         )
     except ValueError as exc:
         raise ConfigError(f"{where}: {exc}") from exc
+
+
+def _stored_new(value: Any, where: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(
+            f"{where}: stored_new must be an integer (ae's T.new value), not {value!r}"
+        )
+    return value
+
+
+_GREY_RULES = {"suppress": True, "outline": False}
+
+
+def _outline_greys(t: Any, where: str) -> OutlineGreys:
+    """``[new_antigen_outline_greys]``: per kind of grey point, "suppress" (no outline; Sarah,
+    26 Oct 2026) or "outline" (as ae's TC reports drew it). Both keys required when the table is
+    given, so the choice is written out (Q456a)."""
+    if not isinstance(t, dict):
+        raise ConfigError(f"{where} must be a table")
+    _known(t, {"window_grey", "unpainted", "reason"}, where)
+    rules = {}
+    for key in ("window_grey", "unpainted"):
+        if key not in t:
+            raise ConfigError(f"{where}: {key} is required (suppress or outline)")
+        if t[key] not in _GREY_RULES:
+            raise ConfigError(f"{where}: {key} must be suppress or outline, not {t[key]!r}")
+        rules[key] = _GREY_RULES[t[key]]
+    return OutlineGreys(**rules)
 
 
 def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
@@ -116,6 +152,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             "legends",
             "label_abbreviations",
             "new_antigen_outlines",
+            "new_antigen_outline_greys",
             "pins",
         },
         str(path),
@@ -221,13 +258,29 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
                 _new_antigen_tier(t, base, f"{path} new_antigen_outlines[{k}]")
                 for k, t in enumerate(data.get("new_antigen_outlines", ()))
             ),
+            **(
+                {
+                    "new_antigen_outline_greys": _outline_greys(
+                        data["new_antigen_outline_greys"], f"{path} [new_antigen_outline_greys]"
+                    )
+                }
+                if "new_antigen_outline_greys" in data
+                else {}
+            ),
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
     return config, _path(data["vaccine_list"], base)
 
 
-_COLOURING_PATHS = ("acmacs_data", "nomenclature", "sequence_pin", "chart_names")
+_COLOURING_PATHS = ("nomenclature", "sequence_pin", "chart_names")
+
+
+def _versions(v: Any) -> tuple[tuple[str, str], ...]:
+    """``[colouring] versions``: a table of ``"kind/dataset" = "version"``, kept sorted."""
+    if not isinstance(v, dict) or not all(isinstance(x, str) for x in v.values()):
+        raise ConfigError('colouring.versions: a table of "kind/dataset" = "version" strings')
+    return tuple(sorted(v.items()))
 
 
 def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
@@ -239,12 +292,39 @@ def _colouring(c: dict[str, Any] | None, base: Path) -> ColouringConfig:
         raise ConfigError(
             "colouring.af_data has moved to the top-level af_data: one root for acmacs-f-data"
         )
-    _known(c, {"source", "chart_names_sha256", *_COLOURING_PATHS}, "colouring")
+    if "acmacs_data" in c:
+        raise ConfigError(f"colouring.acmacs_data: {REPLACED}")
+    _known(
+        c,
+        {
+            "source",
+            "chart_names_sha256",
+            "clade_tables",
+            "keep_dead_rows",
+            "vaccine_layer_fills",
+            "paint_clade",
+            "versions",
+            *_COLOURING_PATHS,
+        },
+        "colouring",
+    )
     if "source" not in c:
         raise ConfigError("colouring: source is required (stand-in or store)")
     paths = {k: _path(c[k], base) for k in _COLOURING_PATHS if k in c}
     try:
-        return ColouringConfig(c["source"], **paths, chart_names_sha256=c.get("chart_names_sha256"))
+        tables = (
+            source_from_toml(c["clade_tables"], base, "colouring") if "clade_tables" in c else None
+        )
+        return ColouringConfig(
+            c["source"],
+            tables,
+            **paths,
+            chart_names_sha256=c.get("chart_names_sha256"),
+            keep_dead_rows=c.get("keep_dead_rows", False),
+            vaccine_layer_fills=c.get("vaccine_layer_fills", False),
+            paint_clade=c.get("paint_clade", "evidence"),
+            versions=_versions(c.get("versions", {})),
+        )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
 
@@ -369,6 +449,7 @@ def _map(
             "layout_stand_in",
             "pinned",
             "colouring",
+            "clade_tables",
             "title",
             "column_bases",
             "table_only_bases",
@@ -639,6 +720,9 @@ def _map(
         vaccine_disable=tuple(disable),
         vaccine_choose=tuple(choose),
         colouring=m.get("colouring"),
+        clade_tables=(
+            source_from_toml(m["clade_tables"], base, where) if "clade_tables" in m else None
+        ),
         hand_labels=_path(m["hand_labels"], base) if "hand_labels" in m else None,
         note=note,
     )

@@ -25,7 +25,9 @@ from af.tree.asr.base import (
     check_gap_capability,
     translate,
 )
-from af.tree.asr.iqtree import IqTreeBackend
+
+# DORMANT (5 Dec 2026): IQ-TREE and raxml-ng backends, never selected by any config.
+# from af.tree.asr.iqtree import IqTreeBackend
 from af.tree.asr.matching import (
     MatchError,
     match_states_by_clade,
@@ -33,16 +35,17 @@ from af.tree.asr.matching import (
     unmatched_ids,
 )
 from af.tree.asr.parsimony import ParsimonyBackend
-from af.tree.asr.raxml import RaxmlBackend
+
+# from af.tree.asr.raxml import RaxmlBackend
 from af.tree.asr.treetime import TreeTimeBackend
 
 DEFAULT_BACKEND = "treetime"
 
 _BACKENDS: dict[str, type] = {
     "treetime": TreeTimeBackend,
-    "iqtree": IqTreeBackend,
+    # "iqtree": IqTreeBackend,  # DORMANT (5 Dec 2026)
     "parsimony": ParsimonyBackend,
-    "raxml": RaxmlBackend,
+    # "raxml": RaxmlBackend,  # DORMANT (5 Dec 2026)
 }
 
 
@@ -81,10 +84,10 @@ __all__ = [
     "Backend",
     "BackendUnavailable",
     "GapCapabilityError",
-    "IqTreeBackend",
+    # "IqTreeBackend",  # DORMANT (5 Dec 2026)
     "MatchError",
     "ParsimonyBackend",
-    "RaxmlBackend",
+    # "RaxmlBackend",  # DORMANT (5 Dec 2026)
     "Substitution",
     "TreeTimeBackend",
     "available_backends",

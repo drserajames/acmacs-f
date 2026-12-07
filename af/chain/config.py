@@ -81,11 +81,20 @@ class MapOptions:
     # merge_type "simple", 10,000 optimisations); Sarah, 1 Oct 2026: all 18 maps from scratch
     # until chains' composition and selection issues are settled. Set scratch_starts with it.
     merge_all: bool = False
-    # How a map from scratch is relaxed. "rough": every start rough, then the best 5 fine, as AD's
-    # chart-relax-grid (and af's incremental maps) do; 2.8x cheaper per start on a 7,094-point H1
-    # merge with the same best (06-optimiser). "fine": every start fine, af's method before
-    # 2 Oct 2026. Sarah, 2 Oct 2026: "Yes, match AD".
+    # How a map from scratch is relaxed. "rough": every start rough, then the best
+    # `scratch_refine` fine; 2.8x cheaper per start on a 7,094-point H1 merge with the same best
+    # (06-optimiser). "fine": every start fine, af's method before 2 Oct 2026. Sarah, 2 Oct 2026:
+    # "Yes, match AD".
     scratch_precision: str = "rough"
+    # With scratch_precision = "rough": how many of the best rough scratch starts are minimised
+    # again at fine precision (1 to 5). AD's chart-relax-grid refines ONE (every start rough, then
+    # projection 0 fine: acmacs-chart-2 cc/chart-relax-grid.cc); af refined 5 from 2 Oct (Q336 a,
+    # declared). Sarah, Q458, 6 Dec 2026: "5 starts was an intentional change, but maybe
+    # unnecessary, leave it as option but make the chains going forward have a single". The
+    # default stays 5, the value every chain before it was made with, so nothing published moves;
+    # each new chain config says scratch_refine = 1. A search setting: the problem is unchanged.
+    # (Incremental maps refine their best 5 as ae relax_incremental does: INCREMENTAL_REFINED.)
+    scratch_refine: int = 5
     # How many of a map's best refined layouts the trapped-point loop resolves; the lowest is
     # kept. 1 (the default) resolves only the best, as every chain before 12 Oct 2026. A layout
     # that refines worse can resolve far lower (06-optimiser, gp-cnic: the best refined layout
@@ -123,6 +132,23 @@ class MapOptions:
             )
         if not 1 <= self.resolve_best <= 5:
             raise ChainConfigError(f"resolve_best must be 1 to 5: {self.resolve_best!r}")
+        if not 1 <= self.scratch_refine <= 5:
+            raise ChainConfigError(f"scratch_refine must be 1 to 5: {self.scratch_refine!r}")
+        refine_unchanged = self.scratch_refine == LATER_OPTIONS["scratch_refine"]
+        if self.scratch_precision == "fine" and not refine_unchanged:
+            # every start is fine already: the count would change no map, yet enter the step
+            # parameters (rerunning steps) and read as a search difference that searched nothing
+            raise ChainConfigError(
+                f'scratch_refine = {self.scratch_refine} needs scratch_precision = "rough":'
+                " with every start fine there is nothing to refine"
+            )
+        if self.scratch_precision == "rough" and self.resolve_best > self.scratch_refine:
+            # the trapped-point loop would run on rough layouts the refine stage never finished,
+            # and a rough layout's stress is not comparable with a refined one's
+            raise ChainConfigError(
+                f"resolve_best = {self.resolve_best} needs scratch_refine >= it: the scratch arm"
+                f" refines only its best {self.scratch_refine}, so the rest are rough layouts"
+            )
         if self.move_lower_rule not in MOVE_LOWER_RULES:
             raise ChainConfigError(
                 f"move_lower_rule must be one of {sorted(MOVE_LOWER_RULES)}:"
@@ -143,6 +169,7 @@ LATER_OPTIONS = {
     "merge_all": False,
     "scratch_precision": "fine",
     "resolve_best": 1,
+    "scratch_refine": 5,
     "move_lower": False,
     "move_lower_rule": DEFAULT_MOVE_LOWER_RULE,
     "step_choice": "lower-stress",
@@ -524,6 +551,18 @@ def load_chain_config(
     raise ChainConfigError(f"{path}: [tables] needs either dataset or directory + group")
 
 
+def selected_table_ids(chain_path: Path, store_root: Path | None) -> list[str]:
+    """The table ids a chain selects (``len`` of this is a chain job's ``sources``), read
+    without running it. The loader writes a chart per store table into its inputs directory,
+    so that is a throwaway one here: reading a selection leaves the work area and the store as
+    they were (tested), which is what lets a job's checks run before the work area exists."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as scratch:
+        cfg = load_chain_config(chain_path, Path(scratch), tables_store=store_root)
+        return [t.table_id for t in cfg.tables]
+
+
 def _data_root(chain_path: Path) -> Path | None:
     """The data repo a chain file lives in: the directory holding chains/."""
     return next((d.parent for d in chain_path.resolve().parents if d.name == "chains"), None)
@@ -616,7 +655,7 @@ def _append_order(
 
     from af.chain.__main__ import dataset_from_path
     from af.chain.append import Published, append_order, table_changes
-    from af.store.ref import StoreError, StoreRef
+    from af.store.ref import DatasetRetired, NoSuchDataset, StoreRef
     from af.store.store import Store
     from af.tables.model import Table
 
@@ -624,8 +663,10 @@ def _append_order(
     store = Store.open(store_root)
     try:
         current = store.current("chains", dataset)
-    except StoreError:
+    except NoSuchDataset:
         current = None  # the first version
+    except DatasetRetired:
+        current = None  # a re-run of a retired chain starts its order afresh (af.store.retire)
     today_dir = store.resolve(ref)
     today_doc = json.loads((today_dir / "index.json").read_text())
     today_sha = {x.table_id: sha256_path(x.path) for x in tables}  # what keys each step

@@ -172,6 +172,16 @@ def test_a_recorded_orientation_draws_the_chart_as_the_round_drew_it() -> None:
         orientation_for(chart, layout, with_rotation, _maps_config("recorded"), "clades")
 
 
+def test_recorded_orientation_refuses_a_chart_that_records_none() -> None:
+    """An af-built chart stores no transformation: "recorded" there would silently mean the
+    optimiser's frame, not a round's hand orientation, so the build refuses it (rule 4)."""
+    chart = _chart(TRUE)
+    assert chart.projections[0].transformation is None
+    cfg = MapConfig("example-lab", "clades", layout_stand_in=Path("unused.ace"))
+    with pytest.raises(BuildError, match="stores no transformation"):
+        orientation_for(chart, chart.projections[0].layout, cfg, _maps_config("recorded"), "clades")
+
+
 def test_a_chart_with_no_transformation_is_drawn_y_up_from_its_layout() -> None:
     ori = recorded(None, "x", {})
     np.testing.assert_allclose(ori.matrix, np.diag([1.0, -1.0]))

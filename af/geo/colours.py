@@ -65,6 +65,17 @@ BASIS_SUPPORTED_CLADE = "supported clade, tree clade contradicted"
 #: lineage (the hierarchy's root), the tree's clade by placement alone, flagged with a warning
 #: (Sarah, Q183 b, 14 Oct 2026). A dot painted so is never silent: see placement_warning().
 BASIS_PLACEMENT = "tree placement only, no clade supported by its sequence"
+#: ... or, with ``paint_clade = "placement"`` (opt-in per round, Q455), the tree's clade by
+#: placement although its own loci are contradicted or unobserved: painted as the tree pages draw
+#: it, the evidence recorded and counted (ColourCounts.evidence_overridden), never acted on.
+BASIS_PLACEMENT_BY_CONFIG = "tree placement, clade evidence recorded only"
+
+#: What decides a tree-labelled record's colour (``[colouring] paint_clade``). ``evidence`` (the
+#: default, Sarah 8 Oct 2026, Q124/Q124c): unobserved -> unsequenced, contradicted -> the deepest
+#: supported clade. ``placement`` (opt-in per round, Q455): the tree's clade, as the tree pages
+#: draw it; the evidence is still recorded and counted.
+PAINT_EVIDENCE, PAINT_PLACEMENT = "evidence", "placement"
+CLADE_PAINTS = (PAINT_EVIDENCE, PAINT_PLACEMENT)
 
 # Why an uncoloured dot is uncoloured, beyond "no sequence" (states carried on the DotStyle so
 # the maps can act on them; reasons counted in ColourCounts.uncoloured). Tree-derived clades
@@ -151,6 +162,9 @@ class ColourCounts:
     unpainted_clades: Counter[str] = field(default_factory=Counter)
     # tree clade -> preparations painted by tree placement alone, flagged (Q183 b)
     placement_clades: Counter[str] = field(default_factory=Counter)
+    # paint_clade = "placement" (Q455): evidence state -> records painted by their tree clade
+    # although that evidence would have changed their colour under the default
+    evidence_overridden: Counter[str] = field(default_factory=Counter)
 
 
 def dot_styles(
@@ -161,6 +175,7 @@ def dot_styles(
     group_set: GroupSet | None = None,
     *,
     use_proxies: bool = True,
+    paint_clade: str = PAINT_EVIDENCE,
 ) -> tuple[Callable[[Preparation | PreparationKey], DotStyle], ColourCounts]:
     """A function giving each preparation its style, and the counts it keeps as it goes.
 
@@ -169,7 +184,12 @@ def dot_styles(
 
     ``aligned(epi_isl, accession)`` returns the sequence the groups are tested against
     (from the sequence store); None means the sequence store has no aligned sequence.
+
+    ``paint_clade`` (:data:`CLADE_PAINTS`): whether a tree-labelled record's clade evidence
+    decides its colour (the default) or is only recorded (``placement``, Q455).
     """
+    if paint_clade not in CLADE_PAINTS:
+        raise ValueError(f"paint_clade {paint_clade!r}: expected one of {', '.join(CLADE_PAINTS)}")
     counts = ColourCounts()
     cache: dict[PreparationKey, DotStyle] = {}
 
@@ -183,6 +203,8 @@ def dot_styles(
                 counts.evidence[evidence] += 1
             if cache[key].state in SCHEME_GAP_STATES:  # both paths name the clade they lack
                 counts.unpainted_clades[cache[key].clade] += 1
+            if cache[key].basis == BASIS_PLACEMENT_BY_CONFIG and evidence:
+                counts.evidence_overridden[evidence] += 1
             if cache[key].basis == BASIS_PLACEMENT:
                 counts.placement_clades[cache[key].tree_clade] += 1
             if reason:
@@ -258,10 +280,13 @@ def dot_styles(
         The evidence is 04-clades' and is read, never recomputed here."""
         epi_isl, accession, clade = record.epi_isl, record.accession, record.clade
         assert epi_isl is not None and accession is not None
-        basis, tree_clade = BASIS_CLADE, ""
-        if record.clade_evidence == "unobserved":
+        basis, tree_clade, evidence = BASIS_CLADE, "", record.clade_evidence
+        if paint_clade == PAINT_PLACEMENT and evidence in ("unobserved", "contradicted") and clade:
+            # the tree placed it: paint that clade; the evidence is counted, not acted on
+            basis, evidence = BASIS_PLACEMENT_BY_CONFIG, None
+        if evidence == "unobserved":
             return DotStyle("", None, state=STATE_UNOBSERVED), STATE_UNOBSERVED
-        if record.clade_evidence == "contradicted":
+        if evidence == "contradicted":
             if not record.supported_clade:
                 if not clade:  # nothing placed it either
                     return DotStyle("", None, state=STATE_NO_SUPPORTED), STATE_NO_SUPPORTED

@@ -47,7 +47,6 @@ from af.geo.colours import (
     dot_styles,
 )
 from af.geo.records import DotRule, Month, geo_counts, to_i7
-from af.geo.render import render_geo
 from af.seq import locations
 from af.seq.matching_rules import MatchingRules
 from af.serology import query
@@ -67,6 +66,7 @@ from af.util.artefacts import sha256_path
 from af.util.subtypes import Subtype, SubtypeError, subtypes
 
 if TYPE_CHECKING:
+    from af.clades.snapshot import CladeTables
     from af.map.colouring import StoreColours
 
 
@@ -78,15 +78,15 @@ class SubtypeColouring:
     clade_set: CladeSet
     group_set: GroupSet | None = None
     inputs: tuple[ExternalInput, ...] = ()  # the user's tables the scheme was read from
+    source: str = ""  # "acmacs-data@<commit>": the clade-tables snapshot the scheme came from
 
 
 @dataclass
 class OutputsReport:
     serology: StoreRef
     files: list[Path] = field(default_factory=list)
-    geo_drawn: dict[str, dict[str, int]] = field(default_factory=dict)  # subtype -> month -> dots
-    # table subtype -> its I7 geo document (af.geo.records.to_i7): what the PDFs drew, for a
-    # caller that files each month as a report figure (af.geo.figures)
+    # table subtype -> its I7 geo document (af.geo.records.to_i7), for the caller that draws
+    # each month as a report figure (af.geo.figures); nothing is drawn here
     geo_docs: dict[str, dict[str, Any]] = field(default_factory=dict)
     # subtype row -> the provenance StoreColours.for_preparations gave (store colouring only)
     colour_provenance: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -97,7 +97,6 @@ class OutputsReport:
     geo_merged_preparations: dict[str, int] = field(default_factory=dict)  # subtype -> preps
     # where each location was drawn (the sequence workstream's lookup), for the same caller
     coordinates: Callable[[str], tuple[float, float] | None] | None = None
-    geo_unplaced: dict[str, int] = field(default_factory=dict)  # location -> dots not drawn
     geo_not_counted: dict[str, Any] = field(default_factory=dict)  # undated / no location
     stat_unknown_region: dict[str, int] = field(default_factory=dict)
     lookup: dict[str, object] = field(default_factory=dict)
@@ -119,7 +118,6 @@ class OutputsReport:
 def make_geo_and_stat(
     store: Store,
     location_tables: Path,
-    coastline: Path,
     first: Month,
     last: Month,
     out_dir: Path,
@@ -134,7 +132,9 @@ def make_geo_and_stat(
     schemes: Mapping[str, str] | None = None,
     empty_subtypes: Collection[str] = (),
 ) -> OutputsReport:
-    """Write ``geo/<st>-records.json``, ``geo/<st>-YYYY-MM.pdf`` and ``stat/`` for a window.
+    """Write ``geo/<st>-records.json`` and ``stat/`` for a window, and return each subtype's geo
+    document for :mod:`af.geo.build` to draw. The pages are drawn there only, once, with the
+    slot's look and fonts (:func:`af.geo.figures.write_geo_figures`).
 
     ``empty_subtypes``: table subtypes drawn even when the window has no dots for them (blank
     maps, as ae drew an empty month), for a caller that expects a page whatever the data; any
@@ -187,12 +187,8 @@ def make_geo_and_stat(
         report.geo_docs[subtype] = doc
         records = geo_dir / f"{prefix}-records.json"
         records.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        drawn = render_geo(doc, lookup.coordinates, coastline, geo_dir, prefix)
         report.coordinates = lookup.coordinates
-        report.files += [records, *drawn.files]
-        report.geo_drawn[subtype] = drawn.drawn
-        for name, n in drawn.no_coordinates.items():
-            report.geo_unplaced[name] = report.geo_unplaced.get(name, 0) + n
+        report.files.append(records)
     report.geo_not_counted = {
         "undated": dict(geo.undated),
         "no_location": len(geo.no_location),
@@ -466,7 +462,7 @@ def labelled_rows() -> tuple[str, ...]:
 def clade_colouring(
     store: Store,
     clones: Path,
-    acmacs_data: Path,
+    tables: CladeTables,
     schemes: Mapping[str, str],
 ) -> dict[str, SubtypeColouring]:
     """Per subtype row, the clade colouring geo uses (Sarah, Q46: by clade for now).
@@ -474,37 +470,41 @@ def clade_colouring(
     ``schemes`` names the scheme per subtype row (``af/subtypes.toml`` key: ``{"h3":
     "clades-v10", "bvic": "clades-v2"}``). A row without clade labels (B/Yam) is an error
     naming the reason, never an empty scheme. The user's schemes and groups are read once, from
-    ``acmacs_data``, on this run (:func:`af.clades.importer.read_user_clades`), the same path
-    the antigenic maps use, so geo and maps cannot colour a clade differently; see
+    the clade-tables snapshot ``tables``, on this run (:func:`af.clades.importer.read_user_clades`),
+    the same path the antigenic maps use, so geo and maps cannot colour a clade differently; see
     :func:`subtype_colouring`.
 
     This is the seam for other colourings later (the antigenic maps' extra colouring):
     anything that yields a :class:`SubtypeColouring`.
     """
-    user = read_clade_tables(store, clones, acmacs_data, list(schemes))
+    user = read_clade_tables(store, clones, tables, list(schemes))
     return {row: subtype_colouring(store, clones, user, row, name) for row, name in schemes.items()}
 
 
 def read_clade_tables(
     store: Store,
     clones: Path,
-    acmacs_data: Path,
+    tables: CladeTables,
     rows: Sequence[str],
     clade_refs: Mapping[str, StoreRef] | None = None,
+    *,
+    keep_dead_rows: bool = False,
 ) -> UserClades:
     """The user's schemes and groups, read once, for the clade sets of these subtype rows.
 
     Read once per run and handed to :func:`subtype_colouring` for every figure (geo per
     subtype, maps per map), so every figure of a run is coloured from the same read.
     ``clade_refs`` (row -> clades version) are the versions to judge by, e.g. the ones a join
-    read; a row without one reads CURRENT.
+    read; a row without one reads CURRENT. ``keep_dead_rows``: see
+    :func:`af.clades.importer.read_user_clades` (opt-in; maps only, by their config).
     """
     from af.clades.importer import read_user_clades
 
     refs = clade_refs or {}
     return read_user_clades(
-        acmacs_data,
+        tables,
         {_labelled(row).name: clade_set_of(store, clones, row, refs.get(row)) for row in rows},
+        keep_dead_rows=keep_dead_rows,
     )
 
 
@@ -529,6 +529,7 @@ def subtype_colouring(
         clade_set_of(store, clones, row, clade_ref),
         user.group_set(name),
         inputs=user.inputs,
+        source=user.source,
     )
 
 

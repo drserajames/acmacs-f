@@ -218,11 +218,13 @@ def _match_rows(
 def _match_name(raw: str) -> str:
     """The antigen's name as the sequence store spells it, for the matcher's key.
 
-    Sequence names are stored through :func:`af.seq.names.normalise`; table names are not, and
-    keep what it strips, a zero-padded part of a joined isolate ("ABC-01" is "ABC-1" in the
-    store). Keyed raw, such an antigen finds no sequence although its sequence is there. Only
-    a name normalise parses cleanly is used: one it reports a problem with is matched as
-    written, so the join never guesses at a name's shape.
+    Table names are now read through :func:`af.seq.names.normalise` too
+    (:func:`af.tables.names.parse`), so for a table stored since then this changes nothing.
+    It stays for the table versions stored before (5 Dec 2026), whose names keep a zero-padded
+    part of a joined isolate ("ABC-01" where the sequence store has "ABC-1"): keyed raw, such
+    an antigen finds no sequence although its sequence is there. Only a name normalise parses
+    cleanly is used: one it reports a problem with is matched as written, so the join never
+    guesses at a name's shape.
     """
     normalised = normalise(raw)
     return normalised.name if normalised.ok else raw

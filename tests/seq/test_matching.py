@@ -622,6 +622,15 @@ def test_location_forms_key_keeps_the_number_and_year() -> None:
     assert M.location_forms_key(("Cote Divoire", "948", "2020")) == ("COTEDIVOIRE", "948", "2020")
 
 
+def test_location_forms_key_keeps_non_ascii_letters() -> None:
+    """Two places written only in Chinese must not become one empty key (invented strings)."""
+    one, two = (
+        M.location_forms_key(("甲乙", "1", "2024")),
+        M.location_forms_key(("丙丁", "1", "2024")),
+    )
+    assert one != two and one[0] == "甲乙"
+
+
 class TestCellAntigenEggSequence:
     """A cell antigen with only egg sequences: the mirror of an egg antigen with none."""
 

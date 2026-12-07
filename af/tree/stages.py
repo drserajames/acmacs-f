@@ -46,7 +46,6 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
-import hashlib
 import json
 import logging
 import os
@@ -64,8 +63,9 @@ from af.pipeline.config import RunnerSettings, make_runner
 from af.run import Job, LocalRunner, Runner
 from af.run.job import run_main
 from af.store import Store, StoreRef
+from af.store.manifest import MANIFEST, Manifest
 from af.store.ref import ExternalInput
-from af.store.store import Provenance
+from af.store.store import VERSIONS, Provenance
 from af.store.work import PathsConfig, Work
 from af.tree.asr import get_backend
 from af.tree.asr.base import AncestralStates
@@ -86,7 +86,7 @@ from af.tree.placement import PlacementError, check_placement, limit_for, load_p
 from af.tree.populate import LeafRecord, af_clades_assigner, leaf_key, populate
 from af.tree.prebuild import ExclusionPlan, ExclusionRule
 from af.tree.prebuild import plan as prebuild_plan
-from af.util.artefacts import Artefact
+from af.util.artefacts import Artefact, sha256_path
 from af.util.config import load_config
 from af.util.launch import launch_record
 
@@ -661,9 +661,7 @@ def _cut_after_build(
     newick.dump(built, full_path, precision=12)
     keep = read_keep_list(keep_list)
     tree = newick.load(full_path)
-    record = cut_to_keep_list(
-        tree, keep, outgroup, hashlib.sha256(keep_list.read_bytes()).hexdigest()
-    )
+    record = cut_to_keep_list(tree, keep, outgroup, sha256_path(keep_list))
     newick.dump(tree, layout.tree, precision=12)
     check = check_restriction(newick.load(full_path), newick.load(layout.tree))
     return {**record.to_json(), "restriction_check": check.to_json()}
@@ -836,6 +834,75 @@ def build_record(meta: Mapping[str, Any]) -> dict[str, Any]:
     return record
 
 
+PREVIOUS_AS_START = "starting_tree"
+PREVIOUS_FOR_LONG_BRANCHES = "long_branches"
+
+
+def previous_used_for(meta: Mapping[str, Any]) -> list[str]:
+    """What a build used the previous tree for, read from its build.json.
+
+    CMAPLE started from it when build.json has a ``starting_tree``. The long-branch rule was
+    measured on it when ``prebuild_not_applied`` is present and null: every other case of
+    :func:`_prebuild` names a reason instead.
+    """
+    used = []
+    if meta.get("starting_tree"):
+        used.append(PREVIOUS_AS_START)
+    if "prebuild_not_applied" in meta and meta["prebuild_not_applied"] is None:
+        used.append(PREVIOUS_FOR_LONG_BRANCHES)
+    return used
+
+
+def store_version_of(store: Store, tree: Path | None) -> StoreRef | None:
+    """The store version a previous tree is the ``tree.nwk`` of, or None if it is not one.
+
+    A build seeded from a published tree records that version as a store input, so its parent
+    is in PROVENANCE even when it is another dataset's (HISTORY's parent is the built dataset's
+    own previous version, None for a first version)."""
+    if tree is None:
+        return None
+    try:
+        parts = tree.resolve().relative_to((store.root / KIND).resolve()).parts
+    except ValueError:
+        return None
+    if len(parts) < 4 or parts[-3] != VERSIONS or parts[-1] != "tree.nwk":
+        return None
+    manifest = tree.resolve().parent / MANIFEST
+    if not manifest.is_file():
+        return None
+    sha = Manifest.from_bytes(manifest.read_bytes()).sha256()
+    if parts[-2] != sha[:16]:  # a copied or renamed directory: its name is not its id
+        return None
+    return StoreRef(KIND, "/".join(parts[:-3]), parts[-2], sha)
+
+
+def previous_input(
+    meta: Mapping[str, Any], previous: Path | None
+) -> tuple[ExternalInput | None, list[str]]:
+    """The previous tree as a declared input of the published version, and what it was used for.
+
+    A weekly or incremental tree grows from the last one, so a reader must be able to see from
+    the version alone which file it grew from (00, 5 Dec 2026): HISTORY's parent names a version,
+    not the file the build read. Declared only when the build used it. The file declared is the
+    previous tree as given: with ``incremental`` CMAPLE starts from it pruned to this build's
+    leaves (``starting.nwk``), which is what the tree grew from, not a separate input.
+
+    Hashed at publish, from the file the run config names. That is the file the build read: it
+    is a declared input of the build step, so the pipeline re-runs the build when it changes,
+    and publish runs only after an up-to-date build. build.json is left as it was: it is an
+    input of every file's provenance record, so a new key there would change the version id.
+    """
+    used = previous_used_for(meta)
+    if not used:
+        return None, []
+    if previous is None:
+        raise StageError(
+            f"build.json says the build used a previous tree ({', '.join(used)}), "
+            "but the run config names no previous tree"
+        )
+    return ExternalInput.of(previous), used
+
+
 def _populate_step(
     subtype: str,
     sub: SubtypeSettings,
@@ -957,6 +1024,15 @@ def _publish_step(
             provenance_inputs.append(sequences)
         if clades is not None:
             provenance_inputs.append(clades.provenance())
+        parameters: dict[str, Any] = {"subtype": subtype, "purpose": inputs.purpose}
+        # PROVENANCE only, outside the manifest: a version id does not change (STORES-PLAN §2.2).
+        previous, used = previous_input(json.loads(layout.build_meta.read_text()), inputs.previous)
+        if previous is not None:
+            provenance_inputs.append(previous)
+            parameters["previous_used_for"] = used
+            seed = store_version_of(store, inputs.previous)
+            if seed is not None:  # the chain, readable from the store alone (05, 6 Dec 2026)
+                provenance_inputs.append(seed)
         with store.build(KIND, f"{subtype}/{inputs.purpose}") as builder:
             builder.copy(layout.i6, ".")  # from the work area: copy, never link (store.link)
             meta = i6.read_metadata(layout.i6)
@@ -970,7 +1046,7 @@ def _publish_step(
             provenance = Provenance(
                 step=f"{KIND}.{PUBLISH}",
                 inputs=tuple(provenance_inputs),
-                parameters={"subtype": subtype, "purpose": inputs.purpose},
+                parameters=parameters,
                 started=started,
                 finished=datetime.datetime.now(datetime.UTC),
                 launch=launch

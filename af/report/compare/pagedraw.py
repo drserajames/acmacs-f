@@ -1,0 +1,186 @@
+"""The printed page compared as drawing: what was painted, in which colours and line widths.
+
+The text checks (``pagetext``) see captions, legends and counts. They cannot see a geographic
+map's dot colours, a new antigen's bold outline, or a tree drawn wider than the shipped one.
+Those are differences in the page's drawing instructions, so this module reads the drawing:
+pdfminer.six interprets each page (graphics-state stack, transforms, embedded form XObjects,
+which is how matplotlib draws every map marker) and reports every painted path. Q471 (Sarah,
+6 Dec 2026) chose pdfminer.six for this.
+
+Two checks fail on any difference, without tolerance, as the text checks do:
+
+- **Fill colours**: per colour (as 8-bit RGB), how many shapes were filled with it. A clade
+  drawn in another colour, or 138 more grey points, is a difference on both or one side.
+- **Stroke widths**: per width as drawn on the page (to 0.01 pt), how many shapes were stroked
+  with it. New-antigen outlines show as a width only one side draws.
+
+A shape is a subpath: ae paints many points in one fill operation, matplotlib one per
+operation, so counting operations would compare the producers rather than the pages. pdfminer
+already scales a line width by the transform current when it is set (``do_w``), which is
+right for both producers: neither changes the transform between setting a width and stroking.
+
+Each difference is an item (``"#cccccc x138"``), so a signed ``[[expected]]`` row can excuse
+exactly it. Text is not read here; filled and stroked glyphs are text, not drawing.
+
+The drawn extent (the box holding every painted path, leaving out unstroked white fills,
+which are page and panel backgrounds) is reported, not gated: two drawings
+of the same tree differ by fractions of a point, and no exact rule separates that from a
+wrong layout. The extent gives the whitespace and a long branch as numbers.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pdfminer.pdfdevice import PDFDevice
+from pdfminer.pdfinterp import PDFGraphicState, PDFPageInterpreter, PDFResourceManager
+from pdfminer.pdfpage import PDFPage
+
+FILLS_REF = "fill colours only in reference"
+FILLS_NEW = "fill colours only in new"
+STROKES_REF = "stroke widths only in reference"
+STROKES_NEW = "stroke widths only in new"
+EXTENT = "drawn extent moved, pt (not gated)"
+DRAW_CHECKS = (FILLS_REF, FILLS_NEW, STROKES_REF, STROKES_NEW, EXTENT)
+WHITE = "#ffffff"
+WIDTH_STEP = 0.01  # pt: well below any width a reader can tell apart, above float noise
+
+
+@dataclass
+class Drawing:
+    """What one page paints: shapes per fill colour, paths per stroke width, and the extent."""
+
+    fills: Counter[str]
+    strokes: Counter[str]
+    extent: tuple[float, float, float, float] | None
+
+
+def colour(value: Any) -> str | None:
+    """A paint colour as ``#rrggbb``; None for a pattern or a colour space this cannot place.
+
+    Grey, RGB and CMYK all arrive as numbers in [0, 1]. Rounding to 8 bits makes ae's
+    six-digit and matplotlib's ten-digit writing of the same colour equal."""
+    if isinstance(value, (int, float)):
+        value = (value,)
+    if not isinstance(value, (tuple, list)) or not all(isinstance(v, (int, float)) for v in value):
+        return None
+    if len(value) == 1:
+        rgb = (value[0],) * 3
+    elif len(value) == 3:
+        rgb = tuple(value)
+    elif len(value) == 4:
+        c, m, y, k = value
+        rgb = ((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k))
+    else:
+        return None
+    return "#" + "".join(f"{round(min(max(v, 0.0), 1.0) * 255):02x}" for v in rgb)
+
+
+class _Recorder(PDFDevice):
+    """A device that keeps painted paths only: no text layout, which is the slow part."""
+
+    def __init__(self, rsrcmgr: PDFResourceManager) -> None:
+        super().__init__(rsrcmgr)
+        self.fills: Counter[str] = Counter()
+        self.strokes: Counter[str] = Counter()
+        self.box: list[float] | None = None
+
+    def paint_path(
+        self,
+        graphicstate: PDFGraphicState,
+        stroke: bool,
+        fill: bool,
+        evenodd: bool,
+        path: Sequence[tuple[Any, ...]],
+    ) -> None:
+        assert self.ctm is not None, "pdfminer sets the transform before painting"
+        a, b, c, d, e, f = self.ctm
+        points = [
+            (a * x + c * y + e, b * x + d * y + f)
+            for segment in path
+            for x, y in zip(segment[1::2], segment[2::2], strict=False)
+        ]
+        if not points:
+            return
+        shapes = max(1, sum(1 for segment in path if segment[0] == "m"))
+        filled = colour(graphicstate.ncolor) or "other" if fill else None
+        if filled is not None:
+            self.fills[filled] += shapes
+        if stroke:
+            width = round(graphicstate.linewidth / WIDTH_STEP) * WIDTH_STEP
+            self.strokes[f"{width:.2f}"] += shapes
+        if not stroke and filled == WHITE:
+            return  # a background: counted as a fill, but no part of what was drawn
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        box = [min(xs), min(ys), max(xs), max(ys)]
+        if self.box is None:
+            self.box = box
+        else:
+            self.box = [min(self.box[0], box[0]), min(self.box[1], box[1]),
+                        max(self.box[2], box[2]), max(self.box[3], box[3])]  # fmt: skip
+
+
+def read_drawing(pdf: Path, page: int) -> Drawing:
+    """Everything page ``page`` (1-based) of ``pdf`` paints, through pdfminer's interpreter."""
+    rsrcmgr = PDFResourceManager()
+    device = _Recorder(rsrcmgr)
+    interpreter = PDFPageInterpreter(rsrcmgr, device)
+    with pdf.open("rb") as handle:
+        for n, pdf_page in enumerate(PDFPage.get_pages(handle), start=1):
+            if n == page:
+                interpreter.process_page(pdf_page)
+                box = device.box
+                extent = None if box is None else (box[0], box[1], box[2], box[3])
+                return Drawing(device.fills, device.strokes, extent)
+    raise ValueError(f"{pdf}: no page {page}")
+
+
+def read_drawings(pdf: Path) -> list[Drawing]:
+    """Every page's drawing, reading the file once (page order, first page first)."""
+    rsrcmgr = PDFResourceManager()
+    drawings: list[Drawing] = []
+    with pdf.open("rb") as handle:
+        for pdf_page in PDFPage.get_pages(handle):
+            device = _Recorder(rsrcmgr)
+            PDFPageInterpreter(rsrcmgr, device).process_page(pdf_page)
+            box = device.box
+            extent = None if box is None else (box[0], box[1], box[2], box[3])
+            drawings.append(Drawing(device.fills, device.strokes, extent))
+    if not drawings:
+        raise ValueError(f"{pdf}: no pages")
+    return drawings
+
+
+def _items(diff: Counter[str]) -> list[str]:
+    return [f"{key} x{count}" for key, count in sorted(diff.items())]
+
+
+def _listed(name: str, items: list[str]) -> dict[str, Any]:
+    return {"check": name, "value": float(len(items)), "limit": 0, "ok": not items,
+            "items": items}  # fmt: skip
+
+
+def extent_moved(new: Drawing, ref: Drawing) -> float:
+    """The furthest any edge of the drawn extent moved, in pt; NaN when one side paints nothing."""
+    if new.extent is None or ref.extent is None:
+        return math.nan if new.extent is not ref.extent else 0.0
+    return max(abs(n - r) for n, r in zip(new.extent, ref.extent, strict=True))
+
+
+def compare_drawings(new: Drawing, ref: Drawing) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The drawing checks for one page pair, and the detail a reader needs to see why."""
+    moved = extent_moved(new, ref)
+    checks = [
+        _listed(FILLS_REF, _items(ref.fills - new.fills)),
+        _listed(FILLS_NEW, _items(new.fills - ref.fills)),
+        _listed(STROKES_REF, _items(ref.strokes - new.strokes)),
+        _listed(STROKES_NEW, _items(new.strokes - ref.strokes)),
+        {"check": EXTENT, "value": moved, "limit": None, "ok": None},
+    ]
+    detail = {"extent_new": new.extent, "extent_reference": ref.extent}
+    return checks, detail

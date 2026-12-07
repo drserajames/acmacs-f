@@ -73,6 +73,7 @@ from pathlib import Path
 
 import duckdb
 
+from af.seq.names import loose_key
 from af.seq.round_pin import RoundPin
 from af.store import Store, StoreRef
 
@@ -155,8 +156,9 @@ def location_forms_key(key: tuple[str, str, str]) -> tuple[str, str, str]:
 
 
 def _location_form(location: str) -> str:
-    """A location with its spaces and punctuation dropped: one place however it is spaced."""
-    return re.sub(r"[^A-Z0-9]", "", location.upper())
+    """A location with its spaces and punctuation dropped: one place however it is spaced.
+    Letters of every script are kept (:func:`af.seq.names.loose_key`)."""
+    return loose_key(location)
 
 
 @dataclass(frozen=True)
@@ -439,25 +441,51 @@ def passage_steps(text: str) -> tuple[tuple[str, str], ...]:
     return tuple((name, count or "") for name, count in _STEP.findall(text.upper()))
 
 
-def ae_passage_rank(antigen: str, antigen_class: str, candidate: Candidate) -> int:
-    """ae's passage similarity (``SeqdbSelected::filter_name``): lower is closer.
+def ae_rank_ladder(
+    identical: bool,
+    mine_last: tuple[str, str] | None,
+    theirs_last: tuple[str, str] | None,
+    same_egg: bool,
+) -> int:
+    """ae's passage similarity ladder (``SeqdbSelected::filter_name``), lower is closer.
 
-    Identical 0; either unknown 90; same last step (name and count) 10; same last step name 20;
-    same egg/non-egg class 50; otherwise 90. The egg test uses af's classes, so a GISAID "C1"
-    and a table's "MDCK1" rank as same-class (50) where ae, knowing C is MDCK, ranks them 10.
+    Identical 0; the same last step (name and count) 10; the same last step name 20; both egg or
+    both not 50; otherwise 90. The one copy of the ladder. Each caller reads the two passages its
+    own way and ranks one it cannot read 90 before asking: antigen ties read raw steps and af's
+    classes (:func:`ae_passage_rank`), sera read canonical passages and the last step's egg
+    (``af.map.colouring.serum_record_rank``).
+
+    The two readings differ ON PURPOSE: this is not an oversight. Reading antigen ties
+    canonically, as sera are read, was measured in Dec 2026 over every table of the four
+    validation rounds. It changed 150 of 495 distinct name-tie picks, 134 of them to a different
+    sequence. Only 7 changed the clade field: 4 moved to a record with no clade (losing their
+    colour) and 2 switched clade. That costs output for tidiness, so the coordinator kept both
+    readings. Measure again before unifying them.
+    """
+    if identical:
+        return 0
+    if mine_last and theirs_last:
+        if mine_last == theirs_last:
+            return 10
+        if mine_last[0] == theirs_last[0]:
+            return 20
+    return 50 if same_egg else 90
+
+
+def ae_passage_rank(antigen: str, antigen_class: str, candidate: Candidate) -> int:
+    """ae's passage similarity (:func:`ae_rank_ladder`) of a candidate to an antigen tie.
+
+    The passages are read loosely as raw steps (:func:`passage_steps`), and the egg test uses af's
+    whole-history classes, so a GISAID "C1" and a table's "MDCK1" rank as same-class (50) where
+    ae, knowing C is MDCK, ranks them 10. Either passage with no steps ranks 90. Not to be
+    confused with :meth:`af.seq.passage_match.PassageMatcher.score`, Sarah's passage-matched
+    record (Q81), a different rule.
     """
     mine, theirs = passage_steps(antigen), passage_steps(candidate.passage)
-    if mine and mine == theirs:
-        return 0
     if not mine or not theirs:
         return 90
-    if mine[-1] == theirs[-1]:
-        return 10
-    if mine[-1][0] == theirs[-1][0]:
-        return 20
-    if (antigen_class == EGG) == (candidate.passage_class == EGG):
-        return 50
-    return 90
+    same_egg = (antigen_class == EGG) == (candidate.passage_class == EGG)
+    return ae_rank_ladder(mine == theirs, mine[-1], theirs[-1], same_egg)
 
 
 def _from_exact_passage(

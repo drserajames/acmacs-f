@@ -11,7 +11,6 @@ store and match its manifest hash. Every problem is reported, not just the first
 from __future__ import annotations
 
 import datetime
-import hashlib
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -21,6 +20,9 @@ import af
 from af.store.ref import StoreError, StoreRef
 from af.store.store import Store
 from af.util.running import running_af
+
+# DORMANT (5 Dec 2026): only write_snapshot (commented out below) needs it.
+# import hashlib
 
 SNAPSHOTS = "snapshots"
 
@@ -43,29 +45,31 @@ def refs_document(refs: Sequence[StoreRef], description: str) -> dict[str, Any]:
     }
 
 
-def write_snapshot(store: Store, refs: Sequence[StoreRef], description: str) -> str:
-    """Check every ref resolves, then write ``snapshots/<id>.json``; return the id.
-
-    The id hashes the refs only (not the time or description), so snapshotting the
-    same versions twice gives the same id and the first file is kept.
-    """
-    problems = check_refs(store, refs, deep=False)
-    if problems:
-        raise StoreError("cannot snapshot:\n  " + "\n  ".join(problems))
-    document = refs_document(refs, description)
-    refs_json = json.dumps(document["refs"], sort_keys=True).encode()
-    snapshot_id = hashlib.sha256(refs_json).hexdigest()[:16]
-    path = store.root / SNAPSHOTS / f"{snapshot_id}.json"
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.tmp")
-        temporary.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
-        temporary.replace(path)
-    return snapshot_id
-
-
-def read_snapshot(store: Store, snapshot_id: str) -> list[StoreRef]:
-    return read_manifest(store.root / SNAPSHOTS / f"{snapshot_id}.json")
+# DORMANT (commented out 5 Dec 2026): store snapshots (snapshots/<id>.json). Never switched on:
+# nothing in af writes or reads one; reports write their manifest with refs_document.
+# def write_snapshot(store: Store, refs: Sequence[StoreRef], description: str) -> str:
+#     """Check every ref resolves, then write ``snapshots/<id>.json``; return the id.
+#
+#     The id hashes the refs only (not the time or description), so snapshotting the
+#     same versions twice gives the same id and the first file is kept.
+#     """
+#     problems = check_refs(store, refs, deep=False)
+#     if problems:
+#         raise StoreError("cannot snapshot:\n  " + "\n  ".join(problems))
+#     document = refs_document(refs, description)
+#     refs_json = json.dumps(document["refs"], sort_keys=True).encode()
+#     snapshot_id = hashlib.sha256(refs_json).hexdigest()[:16]
+#     path = store.root / SNAPSHOTS / f"{snapshot_id}.json"
+#     if not path.exists():
+#         path.parent.mkdir(parents=True, exist_ok=True)
+#         temporary = path.with_name(f".{path.name}.tmp")
+#         temporary.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+#         temporary.replace(path)
+#     return snapshot_id
+#
+#
+# def read_snapshot(store: Store, snapshot_id: str) -> list[StoreRef]:
+#     return read_manifest(store.root / SNAPSHOTS / f"{snapshot_id}.json")
 
 
 def write_manifest(path: Path, refs: Sequence[StoreRef], description: str) -> Path:

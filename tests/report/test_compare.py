@@ -743,7 +743,7 @@ def test_clades_config_reads_nomenclature_from_paths(tmp_path: Path) -> None:
     from af.util.config import ConfigError
 
     body = (
-        'local = "l.tsv"\nclades_json = "c.json"\n'
+        'local = "l.tsv"\nclade_tables = "t"\n'
         '[subtypes]\nx = "X"\n[paths]\nstore = "s"\nwork = "w"\n'
     )
     (tmp_path / "bare.toml").write_text(body)
@@ -751,6 +751,19 @@ def test_clades_config_reads_nomenclature_from_paths(tmp_path: Path) -> None:
         load_clades(tmp_path / "bare.toml")
     (tmp_path / "ok.toml").write_text(body + 'nomenclature = "n"\n')
     assert load_clades(tmp_path / "ok.toml").paths.nomenclature is not None
+
+
+def test_a_clades_config_naming_acmacs_data_is_refused(tmp_path: Path) -> None:
+    """Q435: the round names a clade-tables snapshot, never acmacs-data's working tree."""
+    from af.report.compare.run import load_clades
+    from af.util.config import ConfigError
+
+    (tmp_path / "old.toml").write_text(
+        'local = "l.tsv"\nclades_json = "c.json"\n[subtypes]\nx = "X"\n'
+        '[paths]\nstore = "s"\nwork = "w"\nnomenclature = "n"\n'
+    )
+    with pytest.raises(ConfigError, match="clades_json: af no longer reads acmacs-data"):
+        load_clades(tmp_path / "old.toml")
 
 
 def _with_depths(doc: dict[str, Any], depths: list[float]) -> dict[str, Any]:
@@ -1641,3 +1654,45 @@ def test_every_map_check_has_a_unit_and_tier() -> None:
     missing = [name for name in MAP_CHECKS if name not in CHECK_META]
     assert not missing, f"give these a unit and tier in aggregate.CHECK_META: {missing}"
     assert CHECK_META["median displacement (not gated)"] == CHECK_META["p95 displacement"]
+
+
+def test_outline_widths_are_compared_and_a_missing_outline_fails() -> None:
+    """Q456: the interim reports outline the new antigens (ae -new-1, width 6). af once drew none
+    and passed every check, because no I7 recorded an outline. A map with its outlines dropped
+    must FAIL; vaccines (their own mark) and points outside the frame are not compared; an I7
+    with no width reads unmeasured, never a pass."""
+    from af.report.compare.run import MapLimits, map_checks
+
+    names = [_virus("PLACE", str(i)) for i in range(10)]
+    ref = _doc([_pt(n, (float(i), float(i % 3))) for i, n in enumerate(names)])
+    new = _doc([_pt(n, (float(i), float(i % 3))) for i, n in enumerate(names)])
+    for doc in (ref, new):
+        for p in doc["map"]["antigens"]:
+            p["outline_width"] = 1.0
+    for i in (1, 2, 3):
+        ref["map"]["antigens"][i]["outline_width"] = 6.0  # the reference outlines three
+    ref["map"]["antigens"][4]["outline_width"] = 3.0
+    new["map"]["antigens"][4]["outline_width"] = 3.0  # one af outlines alike
+    ref["map"]["antigens"][7]["vaccine"] = True  # a vaccine keeps its own mark's outline
+    ref["map"]["antigens"][7]["outline_width"] = 2.0
+    res = maps.compare(ref, new, "identity")
+    outline = res["antigens"]["outline"]
+    assert (outline["compared"], outline["differ"]) == (9, 3)
+    assert (outline["ref_outlined"], outline["new_outlined"]) == (4, 1)
+    assert outline["widths"] == ["6 -> 1: 3"]
+    assert len(res["antigens"]["outline_differ_keys"]) == 3
+    assert res["antigens"]["outline_differ_keys"][0].endswith("(6 -> 1)")
+    gated = {c["check"]: c for c in map_checks(res, MapLimits(outline_differences_max=0))}
+    assert gated["outline widths differ"]["ok"] is False  # the perturbation fails
+    for i in (1, 2, 3):
+        new["map"]["antigens"][i]["outline_width"] = 6.0
+    res = maps.compare(ref, new, "identity")
+    gated = {c["check"]: c for c in map_checks(res, MapLimits(outline_differences_max=0))}
+    assert gated["outline widths differ"]["ok"] is True
+    for p in ref["map"]["antigens"]:  # a reference extracted before the field existed
+        del p["outline_width"]
+    res = maps.compare(ref, new, "identity")
+    assert res["antigens"]["outline"] is None
+    gated = {c["check"]: c for c in map_checks(res, MapLimits(outline_differences_max=0))}
+    assert gated["outline widths differ"]["ok"] is None
+    assert "no outline width" in gated["outline widths differ"]["not_tested"]

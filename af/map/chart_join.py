@@ -40,8 +40,8 @@ from typing import Any
 
 from af.chart.model import Chart
 from af.serology.joins import PreparationKey, preparation_key
-from af.tables.ace_import import ANNOTATION_SEP, DATED_PASSAGE, antigen_fields, parse_passage
-from af.tables.passage import PassageParser
+from af.tables.ace_import import ANNOTATION_SEP, antigen_fields, parse_passage
+from af.tables.passage import PassageParser, split_passage_date
 from af.tables.rules import Rules
 
 #: The stages, in the order they are tried (a point's ``stage``); "" for a point none answers.
@@ -161,11 +161,6 @@ class ChartResolution:
         return self.keys[index] or preparation_key(chart, "antigen", index)
 
 
-def _strip_date(passage: str) -> tuple[str, str | None]:
-    m = DATED_PASSAGE.fullmatch(passage)
-    return (m[1], m[2]) if m else (passage, None)
-
-
 def chart_lab(chart: Chart, lab_codes: Iterable[str]) -> str:
     """The lab code of a chart, from its own "l" (ae writes e.g. "Crick", a merge "CRICK+Crick"),
     matched to af's lab codes case-insensitively. A chart of no lab or of several is refused:
@@ -204,7 +199,7 @@ class ChartJoin:
         self._undated: dict[tuple[Any, ...], list[PreparationKey]] = defaultdict(list)
         self._passages: dict[tuple[str, str], set[str]] = defaultdict(set)
         for k in self._af:
-            self._undated[(*k[:4], _strip_date(k[4])[0])].append(k)
+            self._undated[(*k[:4], split_passage_date(k[4])[0])].append(k)
             self._passages[(k[0], k[1])].add(k[4])
         self._parsers: dict[str, PassageParser] = {}
         self.used: Counter[int] = Counter()  # table line -> points it answered, this run
@@ -309,7 +304,7 @@ class ChartJoin:
             return None, ""
         # af keys equal but for the date: at most one of them has none (it is the whole key)
         found = self._undated.get((*key[:4], fields.passage), [])
-        if (undated := [k for k in found if _strip_date(k[4])[1] is None]) != []:
+        if (undated := [k for k in found if split_passage_date(k[4])[1] is None]) != []:
             return undated[0], DATE
         if found:
             counts["date: refused, af dates differ"] += 1

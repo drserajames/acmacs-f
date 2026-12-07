@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from af.clades.importer import (
     write_groups,
 )
 from af.clades.nomenclature import CladeSet
+from af.clades.snapshot import CladeTables
 
 from .synthetic import build_clone, load_synthetic
 
@@ -194,13 +196,19 @@ def test_a_group_set_refuses_two_groups_of_one_name(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- run-time reader
 
 
-def acmacs_data(tmp_path: Path, module: str = MODULE) -> Path:
-    """A stand-in acmacs-data directory: the module plus a clades.json naming P.9 locally."""
-    directory = tmp_path / "acmacs-data"
-    directory.mkdir(exist_ok=True)
-    (directory / "semantic_clades.py").write_text(module)
-    (directory / "clades.json").write_text('{"A(H3N2)": [{"N": "P.9", "aa": "20V"}]}')
-    return directory
+def acmacs_data(tmp_path: Path, module: str = MODULE) -> CladeTables:
+    """A synthetic clade-tables snapshot: the module plus a clades.json naming P.9 locally.
+
+    Its invented commit is derived from the module, so two modules give two snapshots."""
+    from af.clades.snapshot import write
+
+    commit = hashlib.sha1(module.encode()).hexdigest()
+    contents = {
+        "semantic_clades.py": module.encode(),
+        "clades.json": b'{"A(H3N2)": [{"N": "P.9", "aa": "20V"}]}',
+        "semantic_vaccines.py": b"# synthetic vaccine list\n",
+    }
+    return write(tmp_path / "clade-tables" / commit[:12], contents, commit, "2026-01-02T03:04:05Z")
 
 
 def test_reads_schemes_and_groups_at_run_time(tmp_path: Path) -> None:
@@ -218,11 +226,13 @@ def test_inputs_carry_both_files_content_hashes(tmp_path: Path) -> None:
     from af.clades.importer import read_user_clades
     from af.util.artefacts import sha256_path
 
-    directory = acmacs_data(tmp_path)
-    user = read_user_clades(directory, synthetic(tmp_path))
-    assert [(item.path.name, item.sha256) for item in user.inputs] == [
-        (name, sha256_path(directory / name)) for name in ("semantic_clades.py", "clades.json")
+    tables = acmacs_data(tmp_path)
+    user = read_user_clades(tables, synthetic(tmp_path))
+    assert [(item.path.name, item.sha256, item.version) for item in user.inputs] == [
+        (name, sha256_path(tables.directory / name), f"acmacs-data@{tables.commit}")
+        for name in ("semantic_clades.py", "clades.json")
     ]
+    assert user.source == f"acmacs-data@{tables.commit}"
 
 
 def test_an_edit_is_seen_on_the_next_read(tmp_path: Path) -> None:
@@ -251,17 +261,14 @@ def test_an_unknown_scheme_or_subtype_is_an_error(tmp_path: Path) -> None:
         user.group_set("B/Yam")
 
 
-@pytest.mark.parametrize("missing", ["directory", "semantic_clades.py", "clades.json"])
+@pytest.mark.parametrize("missing", ["semantic_clades.py", "clades.json"])
 def test_missing_inputs_are_fatal(tmp_path: Path, missing: str) -> None:
     from af.clades.importer import UserCladesError, read_user_clades
 
-    directory = acmacs_data(tmp_path)
-    if missing == "directory":
-        directory = tmp_path / "absent"
-    else:
-        (directory / missing).unlink()
-    with pytest.raises(UserCladesError, match="not found"):
-        read_user_clades(directory, synthetic(tmp_path))
+    tables = acmacs_data(tmp_path)
+    (tables.directory / missing).unlink()
+    with pytest.raises(UserCladesError, match=f"{missing} missing"):
+        read_user_clades(tables, synthetic(tmp_path))
 
 
 def test_a_malformed_scheme_row_is_an_error(tmp_path: Path) -> None:
@@ -277,17 +284,17 @@ def test_a_malformed_scheme_row_is_an_error(tmp_path: Path) -> None:
 def test_a_file_edited_mid_read_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import af.clades.importer as importer
 
-    directory = acmacs_data(tmp_path)
+    tables = acmacs_data(tmp_path)
     original = importer.import_semantic_clades
 
     def edit_while_reading(*args: Any, **kwargs: Any) -> importer.ImportReport:
         report = original(*args, **kwargs)
-        (directory / "clades.json").write_text("{}")
+        (tables.directory / "clades.json").write_text("{}")
         return report
 
     monkeypatch.setattr(importer, "import_semantic_clades", edit_while_reading)
-    with pytest.raises(importer.UserCladesError, match="changed while being read: clades.json"):
-        importer.read_user_clades(directory, synthetic(tmp_path))
+    with pytest.raises(importer.UserCladesError, match="changed while being read: .*clades.json"):
+        importer.read_user_clades(tables, synthetic(tmp_path))
 
 
 # ---------------------------------------------------------------- upstream's old names
@@ -347,3 +354,53 @@ def test_a_name_upstream_has_aliased_resolves_by_its_path(tmp_path: Path) -> Non
     assert not report.dead
     _resolve("X.2.7", {}, clades, report, SUBTYPE, 1, "row")
     assert len(report.dead) == 1
+
+
+#: MODULE with a colour row between P.1 and P.1 20V that names nothing anywhere: not a clade,
+#: not an attribute row, not in clades.json. A dead row.
+DEAD_COLOUR = MODULE.replace(
+    "| P.1 20V | P.1 20V | #445566 |",
+    "| 31Y 32Z | 31Y 32Z | #abcdef |\n| P.1 20V | P.1 20V | #445566 |",
+)
+
+
+def test_a_dead_colour_row_is_left_out_by_default(tmp_path: Path) -> None:
+    from af.clades.importer import read_user_clades
+
+    user = read_user_clades(acmacs_data(tmp_path, DEAD_COLOUR), synthetic(tmp_path))
+    assert user.scheme(SUBTYPE, "clades-v1").keys == ("P.1", "P.1 20V")
+    dead = [row for row in user.report.dead if row.table == "clades-v1"]
+    assert [(row.row, row.name) for row in dead] == [(2, "31Y 32Z")]
+    # recorded as written, at hand for a caller that keeps it
+    assert user.report.dead_colour_rows == {
+        (SUBTYPE, "clades-v1"): [
+            {"order": "2", "key": "31Y 32Z", "legend": "31Y 32Z", "colour": "#abcdef"}
+        ]
+    }
+
+
+def test_keep_dead_rows_keeps_it_in_its_place_matching_nothing(tmp_path: Path) -> None:
+    from af.clades.importer import read_user_clades
+
+    sets = synthetic(tmp_path)
+    user = read_user_clades(acmacs_data(tmp_path, DEAD_COLOUR), sets, keep_dead_rows=True)
+    scheme = user.scheme(SUBTYPE, "clades-v1")
+    assert scheme.keys == ("P.1", "31Y 32Z", "P.1 20V")
+    assert [(e.order, e.matches_nothing) for e in scheme.in_order()] == [
+        (1, False),
+        (2, True),
+        (3, False),
+    ]
+    assert scheme.legend()[1] == ("31Y 32Z", "#abcdef")
+    # still a dead row, reported as such; a row needing a local definition is not kept
+    assert "31Y 32Z" in {row.name for row in user.report.dead}
+    assert "P.9" not in scheme.keys
+
+
+def test_without_dead_rows_keeping_them_changes_nothing(tmp_path: Path) -> None:
+    from af.clades.importer import read_user_clades
+
+    sets = synthetic(tmp_path)
+    plain = read_user_clades(acmacs_data(tmp_path), sets)
+    kept = read_user_clades(acmacs_data(tmp_path), sets, keep_dead_rows=True)
+    assert kept.scheme(SUBTYPE, "clades-v1") == plain.scheme(SUBTYPE, "clades-v1")

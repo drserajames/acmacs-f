@@ -648,3 +648,75 @@ def test_the_published_tree_names_its_run_config_and_launcher(tmp_path: Path) ->
     assert launch["run_config"]["path"] == str(config.resolve())
     assert launch["run_config"]["text"] == config.read_text()
     assert launch["run_config"]["sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()
+
+
+def with_previous(config: Path, *, incremental: bool) -> Path:
+    """The run config names a previous tree (the fixture tree itself), as a weekly config does."""
+    previous = config.parent / "previous.nwk"
+    previous.write_text(NEWICK + "\n")
+    lines = f'previous = "previous.nwk"\nincremental = {"true" if incremental else "false"}\n'
+    config.write_text(config.read_text() + lines)
+    return previous
+
+
+def provenance_of(root: Path) -> dict:
+    store = Store.open(root / "store")
+    ref = store.current("trees", f"h3/{FIXTURE_PURPOSE}")
+    return json.loads((store.version_dir(ref) / "PROVENANCE.json").read_text())
+
+
+def test_an_incremental_tree_declares_the_tree_it_grew_from(tmp_path: Path) -> None:
+    """00, 5 Dec 2026: a reader sees from the version alone which file af grew the tree from."""
+    config = make_project(tmp_path / "p")
+    previous = with_previous(config, incremental=True)
+    statuses(config)
+    digest = hashlib.sha256(previous.read_bytes()).hexdigest()
+    provenance = provenance_of(tmp_path / "p")
+    declared = [i["external"] for i in provenance["inputs"] if "external" in i]
+    found = [d for d in declared if d["sha256"] == digest]
+    assert len(found) == 1 and Path(found[0]["path"]).resolve() == previous.resolve()
+    assert provenance["parameters"]["previous_used_for"] == [stages.PREVIOUS_AS_START]
+    # build.json is unchanged: it is an input of every file's provenance record in the manifest.
+    assert "previous" not in json.loads((tmp_path / "p/work/trees/h3/build/build.json").read_text())
+
+
+def test_a_changed_previous_tree_re_runs_the_build(tmp_path: Path) -> None:
+    """Why hashing the previous tree at publish is sound: publish follows an up-to-date build."""
+    config = make_project(tmp_path / "p")
+    previous = with_previous(config, incremental=True)
+    statuses(config)
+    previous.write_text(NEWICK.replace(":0.3)", ":0.31)") + "\n")
+    assert statuses(config)["build"] == "ran"
+
+
+def test_a_first_build_declares_no_previous_tree(tmp_path: Path) -> None:
+    config = make_project(tmp_path / "p")
+    statuses(config)
+    provenance = provenance_of(tmp_path / "p")
+    assert provenance["parameters"] == {"subtype": "h3", "purpose": FIXTURE_PURPOSE}
+    assert len(provenance["inputs"]) == 2  # the alignment and the leaves, as before
+
+
+def test_a_previous_tree_the_build_did_not_use_is_not_declared(tmp_path: Path) -> None:
+    """Given, but neither a starting tree nor measured for long branches (no rule here)."""
+    config = make_project(tmp_path / "p")
+    with_previous(config, incremental=False)
+    statuses(config)
+    provenance = provenance_of(tmp_path / "p")
+    assert "previous_used_for" not in provenance["parameters"]
+    assert len(provenance["inputs"]) == 2
+
+
+def test_a_used_previous_tree_the_config_no_longer_names_is_an_error(tmp_path: Path) -> None:
+    used = {"starting_tree": {"leaves": 5}, "prebuild_not_applied": "no long-branch rule"}
+    with pytest.raises(stages.StageError, match="names no previous tree"):
+        stages.previous_input(used, None)
+    first = {"starting_tree": None, "prebuild_not_applied": "no previous tree to measure"}
+    assert stages.previous_input(first, None) == (None, [])
+
+
+def test_the_long_branch_measurement_counts_as_a_use_of_the_previous_tree() -> None:
+    assert stages.previous_used_for({"starting_tree": None, "prebuild_not_applied": None}) == [
+        stages.PREVIOUS_FOR_LONG_BRANCHES
+    ]
+    assert stages.previous_used_for({"starting_tree": None}) == []  # an old record: say nothing

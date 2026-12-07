@@ -270,12 +270,164 @@ def test_a_lock_is_never_replayed_on_another_platform(mr: ModuleType, releases: 
     assert "first release on linux-aarch64" in first.reason
 
 
-def test_changed_environment_yml_or_resolve_solves_afresh(mr: ModuleType, releases: Path) -> None:
-    changed = mr.choose_lock(releases, b"e2", "osx-arm64", resolve=False)
-    assert changed.replay is None and changed.previous.name == "bbb"
-    assert "environment.yml changed since bbb" in changed.reason
+def test_changed_environment_yml_stops_unless_resolve_solves_afresh(
+    mr: ModuleType, releases: Path
+) -> None:
+    """A change that is not an addition would move packages: only --resolve may do that."""
+    with pytest.raises(SystemExit, match="since bbb other than by adding.*--resolve"):
+        mr.choose_lock(releases, b"e2", "osx-arm64", resolve=False)
+    forced = mr.choose_lock(releases, b"e2", "osx-arm64", resolve=True)
+    assert forced.replay is None and forced.previous.name == "bbb" and "--resolve" in forced.reason
     forced = mr.choose_lock(releases, b"e1", "osx-arm64", resolve=True)
     assert forced.replay is None and forced.previous.name == "bbb" and "--resolve" in forced.reason
+
+
+# environment.yml in the shape the repo's has: channels, then dependencies with comments.
+ENV_YML = """# a comment
+name: af-test
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - python >=3.11
+  - numpy >=2      # arrays
+  # a comment line inside the list
+  - nextclade >=3.23
+"""
+ADDED = ENV_YML + "  - pdfminer.six >=20251107  # report compare\n"
+
+
+@pytest.mark.parametrize(
+    ("new", "added"),
+    [
+        (ADDED, ["pdfminer.six >=20251107"]),
+        (ENV_YML.replace("# arrays", "# arrays, reworded").replace("  - numpy", "  -   numpy"), []),
+        (ENV_YML.replace("numpy >=2", "numpy >=2.1"), None),  # a changed bound
+        (ENV_YML.replace("  - nextclade >=3.23\n", ""), None),  # a removal
+        (ADDED.replace("  - bioconda\n", ""), None),  # a channel gone
+        (ADDED.replace("name: af-test", "name: other"), None),
+        (ADDED + "  - pip:\n    - somepkg\n", None),  # nested: not understood
+    ],
+)
+def test_only_pure_additions_to_environment_yml_are_extensions(
+    mr: ModuleType, new: str, added: list[str] | None
+) -> None:
+    assert mr.added_dependencies(ENV_YML, new)[0] == added
+
+
+def test_this_commits_environment_yml_is_one_the_reader_understands(mr: ModuleType) -> None:
+    real = (REPO_ROOT / "environment.yml").read_text()
+    deps = mr.yaml_list(real, "dependencies")
+    assert deps and "python >=3.11" in deps
+    assert mr.added_dependencies(real, real + "  - extra-pkg >=1\n") == (["extra-pkg >=1"], "")
+    assert "nodefaults" in (mr.yaml_list(real, "channels") or [])
+
+
+@pytest.fixture
+def yml_releases(tmp_path: Path) -> Path:
+    for name, finished in (
+        ("aaa", "2026-10-01T10:00:00+00:00"),
+        ("bbb", "2026-10-02T09:00:00+00:00"),
+    ):
+        make_release(
+            tmp_path,
+            name,
+            platform_name="linux-64",
+            env_yml=ENV_YML,
+            finished=finished,
+            packages=PKGS,
+        )
+    return tmp_path
+
+
+def test_an_added_dependency_extends_the_newest_lock(mr: ModuleType, yml_releases: Path) -> None:
+    choice = mr.choose_lock(yml_releases, ADDED.encode(), "linux-64", resolve=False)
+    assert (choice.replay.name, choice.previous.name) == ("bbb", "bbb")
+    assert choice.extend == ("pdfminer.six >=20251107",)
+    assert choice.channels == ("conda-forge", "bioconda")  # nodefaults is not a channel
+    assert "extended the lock of bbb (linux-64): environment.yml adds pdfminer.six" in choice.reason
+    command = mr.extend_command(Path("/mm"), Path("/r/env"), choice)
+    assert command[:7] == [
+        "/mm",
+        "install",
+        "--yes",
+        "--quiet",
+        "--prefix",
+        "/r/env",
+        "--freeze-installed",
+    ]
+    assert command[7:] == [
+        "--override-channels", "-c", "conda-forge", "-c", "bioconda", "pdfminer.six >=20251107",
+    ]  # fmt: skip
+    layout = ENV_YML.replace("# arrays", "# arrays!")
+    same = mr.choose_lock(yml_releases, layout.encode(), "linux-64", resolve=False)
+    assert (same.replay.name, same.extend) == ("bbb", ())
+    assert "comments or layout only" in same.reason
+
+
+def test_an_extension_keeps_every_locked_package_and_adds_only(
+    mr: ModuleType, yml_releases: Path
+) -> None:
+    bbb = yml_releases / "bbb"
+    added = {**PKGS, "pdfminer.six": "20260107-pyhd8ed1ab_0", "cffi": "2.1.1-py312h0_0"}
+    lock = lock_text("linux-64", added)
+    # numbered md5s shift with the sorted order: give the kept packages their old lines back
+    lock = "".join(
+        line + "\n"
+        for line in sorted(
+            {*lock_text("linux-64", PKGS).splitlines()}
+            | {line for line in lock.splitlines() if "pdfminer" in line or "cffi" in line}
+        )
+    )
+    pip = FREEZE + "pdfminer.six==20260107\n"
+    assert mr.check_extension(bbb, lock, pip) == [
+        "cffi 2.1.1 py312h0_0", "pdfminer.six 20260107 pyhd8ed1ab_0",
+    ]  # fmt: skip
+    with pytest.raises(SystemExit, match="moved or removed bbb's packages: nextclade 3.23.0"):
+        mr.check_extension(bbb, lock.replace("nextclade-3.23.0", "nextclade-3.24.0"), pip)
+    with pytest.raises(SystemExit, match="moved or removed.*- sqlite"):
+        mr.check_extension(
+            bbb, "".join(line + "\n" for line in lock.splitlines() if "sqlite" not in line), pip
+        )
+    with pytest.raises(SystemExit, match="added no conda package"):
+        mr.check_extension(bbb, lock_text("linux-64", PKGS), FREEZE)
+    with pytest.raises(SystemExit, match="pip-freeze.txt lost or changed"):
+        mr.check_extension(bbb, lock, pip.replace("ruff==0.16.0", "ruff==0.16.1"))
+
+
+def fake_distribution(root: Path, name: str, version: str, requires: list[str]) -> Path:
+    info = root / f"{name.replace('-', '_')}-{version}.dist-info"
+    info.mkdir(parents=True)
+    lines = ["Metadata-Version: 2.1", f"Name: {name}", f"Version: {version}"]
+    lines += [f"Requires-Dist: {req}" for req in requires]
+    (info / "METADATA").write_text("\n".join(lines) + "\n")
+    return root
+
+
+def test_a_requirement_absent_from_the_env_stops_the_release(
+    mr: ModuleType, tmp_path: Path
+) -> None:
+    """00-v36: a dependency in pyproject.toml alone is not installed by a replay (--no-deps)."""
+    root = fake_distribution(tmp_path, "made-up-af", "1.0", [
+        "pytest>=1",  # installed in the test env
+        "made-up-absent>=1",
+        "made-up-dev-only>=1; extra == 'dev'",
+        "made-up-geo-only>=1; extra == 'geo'",
+    ])  # fmt: skip
+    fake_distribution(root, "made-up-geo-only", "0.5", [])
+    env = dict(os.environ)
+    with pytest.raises(SystemExit, match=r"made-up-absent \(not installed\)") as stop:
+        mr.verify_requirements(sys.executable, "", env, dist="made-up-af", search=[str(root)])
+    assert "made-up-dev-only" not in str(stop.value)  # not asked for: dev not installed
+    with pytest.raises(SystemExit, match=r"made-up-geo-only 0.5 \(wants >=1\)") as stop:
+        mr.verify_requirements(sys.executable, "geo", env, dist="made-up-af", search=[str(root)])
+    assert "made-up-dev-only" not in str(stop.value)
+
+
+def test_the_installed_afs_own_requirements_pass(mr: ModuleType) -> None:
+    """The check run on this test env's af: every core requirement is there."""
+    mr.verify_requirements(sys.executable, "", dict(os.environ))
 
 
 def test_package_section_is_generated_from_the_two_locks(mr: ModuleType) -> None:
@@ -862,3 +1014,57 @@ def test_pins_come_from_the_wheels_alone_when_given(
     assert "--no-index" in from_wheels and from_wheels[-2:] == ["pytest==9.0.0", "ruff==0.16.0"]
     assert "--no-index" not in from_index and "--find-links" not in from_index
     assert mr.pip_source(None) == []
+
+
+def test_the_build_never_sees_the_users_own_site_packages(mr: ModuleType, tmp_path: Path) -> None:
+    args = argparse.Namespace(mamba_root=tmp_path, cxx=None)
+    assert mr.clean_environment(args)["PYTHONNOUSERSITE"] == "1"
+
+
+def _conda_meta(env: Path, name: str, version: str, depends: list[str]) -> None:
+    meta = env / "conda-meta"
+    meta.mkdir(parents=True, exist_ok=True)
+    record = {"name": name, "version": version, "build": "0", "depends": depends}
+    (meta / f"{name}-{version}-0.json").write_text(json.dumps(record))
+
+
+def test_a_conda_package_without_a_dependency_is_found(mr: ModuleType, tmp_path: Path) -> None:
+    _conda_meta(tmp_path, "python", "3.12", ["__osx >=11"])  # a virtual package: the machine's
+    _conda_meta(tmp_path, "pdfreader", "1.0", ["python >=3.10", "charsetlib >=2", "cryptolib"])
+    _conda_meta(tmp_path, "cryptolib", "51", ["python"])
+    assert mr.conda_dependency_gaps(tmp_path) == ["pdfreader 1.0 needs charsetlib >=2"]
+    with pytest.raises(SystemExit, match="pdfreader 1.0 needs charsetlib"):
+        mr.verify_conda_dependencies(tmp_path)
+
+
+def test_an_environment_with_every_dependency_passes(mr: ModuleType, tmp_path: Path) -> None:
+    _conda_meta(tmp_path, "python", "3.12", ["__glibc >=2.17"])
+    _conda_meta(tmp_path, "charsetlib", "3", ["python >=3.9"])
+    mr.verify_conda_dependencies(tmp_path)
+
+
+def _fake_release(tmp_path: Path, script: str) -> Path:
+    python = tmp_path / "env" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f"#!/bin/sh\n{script}\n")
+    python.chmod(0o755)
+    return tmp_path
+
+
+def test_a_module_that_does_not_import_stops_the_release(mr: ModuleType, tmp_path: Path) -> None:
+    release = _fake_release(
+        tmp_path,
+        "echo 'imported 2 of 3 af modules'; echo 'FAILED af.x.y: ModuleNotFoundError'; exit 1",
+    )
+    with pytest.raises(SystemExit, match="FAILED af.x.y"):
+        mr.verify_every_module(release)
+
+
+def test_every_module_probe_imports_this_environments_af(mr: ModuleType) -> None:
+    """The probe itself, on the af under test: every module imports here, isolated."""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", mr.EVERY_MODULE_PROBE],
+        capture_output=True, text=True, env={**os.environ, "PYTHONNOUSERSITE": "1"},
+    )  # fmt: skip
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.match(r"imported (\d+) of \1 af modules", result.stdout)

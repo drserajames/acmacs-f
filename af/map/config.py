@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from af.map.new_antigens import NewAntigenTier
+from af.clades.snapshot import CladeTablesSource
+from af.map.new_antigens import SUPPRESS_GREYS, NewAntigenTier, OutlineGreys
 from af.map.pins import PinnedChart
 
 
@@ -106,8 +107,14 @@ TARGET_SHIPPED = "shipped"
 
 @dataclass(frozen=True)
 class MoveToConfig:
-    """Move named antigens to GIVEN positions, then optionally relax (Sarah, Q354, 24 Nov 2026:
+    """Move named points to GIVEN positions, then optionally relax (Sarah, Q354, 24 Nov 2026:
     "need to implement ability to move to a given position").
+
+    Movers may be antigens or SERA (Sarah, Q477, 6 Dec 2026: "af should be able to move sera,
+    implement if not currently possible"). A stranded serum cannot be settled by moving antigens:
+    where a serum and its own antigens sit apart together, moving the antigens alone is undone by
+    the relax, which the sera hold. Sera are named as antigens are, with the serum id added where
+    several sera share a designation (af.map.build.point_designations).
 
     Why a sibling of :class:`MoveConfig` rather than an option on it: a legend-row median is the
     only target ``moves`` can express, and it is often not the position that was decided. And the
@@ -454,6 +461,10 @@ class MapConfig:
     # one at a time, each once its loss against the round's colours is within the agreed limit
     # (Sarah, 29 Sep: "map by map now").
     colouring: str | None = None
+    # This map's own clade-tables snapshot, overriding the round's [colouring] clade_tables: for
+    # a past round whose shipped maps were styled from two acmacs-data commits (00-v34, 5 Dec;
+    # opt-in by config, never a default). Store-coloured maps only; the report must declare it.
+    clade_tables: CladeTablesSource | None = None
     # The map's labels placed by hand (af.map.hand): one file per map, beside the config. Named
     # means it must exist; a file of comments only has no rows.
     hand_labels: Path | None = None
@@ -480,6 +491,11 @@ class MapConfig:
             raise ValueError(
                 f"map {self.folder!r}: table_only_bases needs a chain (it relaxes from the chain's"
                 " layout)"
+            )
+        if self.clade_tables is not None and self.clade_tables.snapshot is None:
+            raise ValueError(
+                f"map {self.folder!r}: its own clade_tables names a snapshot (a past commit); the "
+                "live form is the round's"
             )
         if self.colouring is not None and self.colouring not in COLOUR_SOURCES:
             raise ValueError(
@@ -529,9 +545,10 @@ class ColouringConfig:
 
     ``"store"``: the shared clade colouring geo uses (Sarah, Q46). Each antigen is matched to
     its sequence, takes the store's clade, and is coloured by the user's scheme from
-    ``acmacs_data``; which entry wins is decided by the shared rule (the scheme's row order,
-    Sarah, Q80), not by the map. The join's rule tables come from the config's top-level
-    ``af_data`` (one root for acmacs-f-data, used by everything that reads it).
+    ``clade_tables`` (a snapshot of one acmacs-data commit, Q435); which entry wins is decided
+    by the shared rule (the scheme's row order, Sarah, Q80), not by the map. The join's rule
+    tables come from the config's top-level ``af_data`` (one root for acmacs-f-data, used by
+    everything that reads it).
 
     ``source`` is the default for every map; a map's own ``colouring`` overrides it, so maps can
     switch one at a time (Sarah, 29 Sep). A mixed round can draw one virus in two colours on
@@ -539,7 +556,7 @@ class ColouringConfig:
     """
 
     source: str
-    acmacs_data: Path | None = None
+    clade_tables: CladeTablesSource | None = None
     nomenclature: Path | None = None  # the influenza-clade-nomenclature clones
     # A past round's sequence pin manifest (af.seq.round_pin): store colouring uses only the
     # sequence records the round held. None: every stored record is a candidate.
@@ -549,6 +566,27 @@ class ColouringConfig:
     # so the file read is the one reviewed (Sarah, Q417). None: charts are joined as written.
     chart_names: Path | None = None
     chart_names_sha256: str | None = None
+    # Keep the user's dead colour rows (rows naming nothing) in the legend with a count of 0,
+    # as ae's legends show them, instead of leaving them out. A fidelity setting, opt-in per
+    # round (Sarah: fidelity fixes are opt-in by config, never a default); store colouring only.
+    keep_dead_rows: bool = False
+    # Paint each vaccine the stand-in chart's own vaccine layer fills explicitly (the
+    # ``-vaccines*`` style ae draws last) as the scheme row of that colour, instead of the row its
+    # clade labels select: ae draws the layer's fill, and the two can differ (an egg vaccine
+    # whose labels carry an extra substitution). A fidelity setting, opt-in per round; stand-in
+    # coloured maps only (:func:`af.map.build.vaccine_layer_fills`).
+    vaccine_layer_fills: bool = False
+    # What decides a tree-labelled virus's colour (Q455): "evidence" (the default, Sarah 8 Oct
+    # 2026: an unobserved clade is drawn unsequenced, a contradicted one as its deepest supported
+    # ancestor) or "placement" (the tree's clade, as the tree pages draw it; the evidence is
+    # recorded and counted only). Opt-in per round; store colouring only.
+    paint_clade: str = "evidence"
+    # Store versions store colouring reads instead of CURRENT, ``(("clades/h1", version), ...)``:
+    # a past round's rebuild pins the sequences and clades its figures were coloured from, so a
+    # later sequence pull or relabel (a new nomenclature commit) does not recolour it. The
+    # nomenclature commit follows from the clades versions (af.clades.store.clade_set_for).
+    # Sequences and clades only, each all or none (af.map.colouring.pinned_refs); empty: CURRENT.
+    versions: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.source not in COLOUR_SOURCES:
@@ -560,10 +598,26 @@ class ColouringConfig:
         sha = self.chart_names_sha256
         if sha is not None and not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
             raise ValueError("colouring.chart_names_sha256: a sha256, 64 lower-case hex digits")
+        if not isinstance(self.keep_dead_rows, bool):
+            raise ValueError("colouring.keep_dead_rows: true or false")
+        if not isinstance(self.vaccine_layer_fills, bool):
+            raise ValueError("colouring.vaccine_layer_fills: true or false")
+        for key, version in self.versions:
+            kind = key.partition("/")[0]
+            if kind not in ("sequences", "clades"):
+                raise ValueError(
+                    f"colouring.versions {key!r}: only sequences/* and clades/* are pinned here"
+                )
+            if not (isinstance(version, str) and re.fullmatch(r"[0-9a-f]{16}", version)):
+                raise ValueError(f"colouring.versions {key!r}: a store version, 16 hex digits")
+        if self.paint_clade not in ("evidence", "placement"):
+            raise ValueError(
+                f"colouring.paint_clade {self.paint_clade!r}: expected evidence or placement"
+            )
 
     def missing_for_store(self) -> list[str]:
         """The inputs store colouring needs that are not configured."""
-        return [k for k in ("acmacs_data", "nomenclature") if getattr(self, k) is None]
+        return [k for k in ("clade_tables", "nomenclature") if getattr(self, k) is None]
 
 
 @dataclass(frozen=True)
@@ -606,6 +660,9 @@ class MapsConfig:
     # The interim reports' outlines for antigens newly titrated since cut-offs
     # (af.map.new_antigens); none: no map marks new antigens.
     new_antigen_outlines: tuple[NewAntigenTier, ...] = ()
+    # Which grey points keep no new-antigen outline (af.map.new_antigens.OutlineGreys): by default
+    # Sarah's rule of 26 Oct 2026, only what is drawn in a clade colour; ae outlined all (Q456a).
+    new_antigen_outline_greys: OutlineGreys = SUPPRESS_GREYS
 
     def __post_init__(self) -> None:
         store = [m for m in self.maps if self.colour_source(m) == "store"]
@@ -613,6 +670,12 @@ class MapsConfig:
             raise ValueError(
                 f"store colouring ({', '.join(m.folder for m in store)}) needs colouring."
                 + ", colouring.".join(missing)
+            )
+        own = [m.folder for m in self.maps if m.clade_tables and self.colour_source(m) != "store"]
+        if own:
+            raise ValueError(
+                "these maps set their own clade_tables but are not coloured from the store: "
+                + ", ".join(own)
             )
         both = [m.folder for m in store if m.scheme_stand_in is not None]
         if both:

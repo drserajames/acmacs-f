@@ -11,6 +11,7 @@ from af.chain import backend
 from af.chain.config import ChainConfigError, MapOptions, config_to_json, option_parameters
 from af.chain.engine import ChainError, run_chain
 
+from .stub_optimiser import StubOptimiser
 from .test_engine import config, reused, run, tables  # noqa: F401  (tables is a fixture)
 
 
@@ -26,7 +27,7 @@ def test_the_stand_in_refuses_it(tables, tmp_path):  # noqa: F811
     with pytest.raises(ChainError, match="move_lower needs an optimiser with the rule"):
         run(on, tmp_path / "s")
     with pytest.raises(ValueError, match="no move-lower rule"):
-        backend.StubOptimiser().optimise({}, 1, 2, 0, None, move_lower=True)
+        StubOptimiser().optimise({}, 1, 2, 0, None, move_lower=True)
 
 
 def test_the_rule_is_recorded_with_its_round_cap():
@@ -158,7 +159,7 @@ def test_ad_last_round_is_recorded_with_one_round():
     rule = backend.move_lower_rule(AD)
     assert rule["name"] == AD and rule["max_rounds"] == 1 and rule["one_at_a_time"] is False
     assert backend.CoreOptimiser().move_lower_rule(AD) == rule
-    assert backend.StubOptimiser().move_lower_rule(AD) is None
+    assert StubOptimiser().move_lower_rule(AD) is None
     with pytest.raises(ValueError, match="unknown move-lower rule"):
         backend.move_lower_rule("move-lower-2")
 
@@ -183,7 +184,12 @@ def test_the_rule_is_a_search_setting_in_continuity():
         {"seed": 3, "options": {"move_lower": True, "move_lower_rule": AD}}
     )
     assert rest == {"seed": 3}
-    assert search == {"resolve_best": 1, "move_lower": True, "move_lower_rule": AD}
+    assert search == {
+        "resolve_best": 1,
+        "scratch_refine": 5,  # absent: the value every chain had before it was an option
+        "move_lower": True,
+        "move_lower_rule": AD,
+    }
     _, old = _search_apart({"options": {}})
     assert old["move_lower_rule"] == backend.DEFAULT_MOVE_LOWER_RULE
 

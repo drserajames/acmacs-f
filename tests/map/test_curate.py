@@ -9,9 +9,13 @@ from af.map.curate import (
     BlockOffset,
     CurationError,
     MoveOverride,
+    MoveToOverride,
     apply_block_offset,
     apply_move,
+    apply_moves,
+    apply_moves_to,
     continuity_layout,
+    match_movers,
     near_cap_flags,
 )
 from af.map.orient import rotation
@@ -344,3 +348,100 @@ def test_a_block_aimed_at_a_place_counts_movers_that_stayed_where_they_were_put(
         apply_block_offset(whole, LAYOUT, NAMES, painted, stress_before=0.0, relax=drift_back)
     with pytest.raises(ValueError, match="needs a fixed shift"):
         block_rule(settled_against="start", shift=None, derived_from=None, to="target-median")
+
+
+# --- the lists: a map's moves and moves_to, in order (af.map.build hands its rules over here) ---
+
+
+def test_a_moves_list_runs_in_order_flags_a_refusal_and_carries_on() -> None:
+    refused = rule(name="too far", movers=("OTHER",), target_colour=RED, min_target_points=3)
+    out = apply_moves([refused, rule()], LAYOUT, NAMES, PAINTED, stress_before=0.0, relax=no_relax)
+    assert [r["override"] for r in out.reports] == ["too far", "pull strays in"]
+    assert [r["applied"] for r in out.reports] == [False, True]
+    assert out.reports[0]["guard"] == "target_points"
+    assert out.flags[0] == f"move 'too far': 0 points painted {RED} by scheme-1, need at least 3"
+    np.testing.assert_allclose(out.layout[[3, 4]], [[1.0, 0.0], [1.0, 0.0]])
+
+
+def test_a_move_that_changes_nothing_is_flagged_and_marked() -> None:
+    at_target = LAYOUT.copy()
+    at_target[[3, 4]] = [1.0, 0.0]
+    out = apply_moves([rule()], at_target, NAMES, PAINTED, stress_before=0.0, relax=no_relax)
+    assert out.reports[0]["no_op"] is True
+    assert out.flags == ["move 'pull strays in' changed nothing (furthest mover 0.0000 u)"]
+
+
+def test_an_empty_moves_list_changes_nothing() -> None:
+    out = apply_moves([], LAYOUT, NAMES, PAINTED, stress_before=0.0, relax=no_relax)
+    assert out.layout is LAYOUT and out.flags == [] and out.reports == []
+
+
+def _to(**changes: object) -> MoveToOverride:
+    base: dict[str, object] = dict(name="put", reason="test", decided="2026-01-01",
+                                   movers=("STRAY A",), max_stress_rise=1e9,
+                                   max_from_target=0.5, relax=False)  # fmt: skip
+    base.update(changes)
+    return MoveToOverride(**base)  # type: ignore[arg-type]
+
+
+def _stress(layout: np.ndarray) -> float:
+    return float(np.nansum(layout**2))
+
+
+def test_moves_to_asks_for_each_target_from_the_layout_the_rule_before_left() -> None:
+    seen: list[tuple[int, list[int], float]] = []
+
+    def targets_for(k: int, rows, layout: np.ndarray) -> np.ndarray:
+        seen.append((k, list(rows), float(layout[3, 0])))
+        return np.array([[3.0 + k, 3.0]])
+
+    out, results = apply_moves_to(
+        [_to(), _to(name="again")], LAYOUT, NAMES, targets_for=targets_for, stress=_stress,
+        relax=no_relax,
+    )  # fmt: skip
+    assert seen == [(0, [3], 10.0), (1, [3], 3.0)]
+    np.testing.assert_allclose(out[3], [4.0, 3.0])
+    assert [r.rows for r in results] == [(3,), (3,)]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "movers", "message"),
+    [
+        (dict(moved_by_moves={"STRAY A"}), ("STRAY A",), "'STRAY A' is also moved by a moves rule"),
+        ({}, ("GHOST",), "mover 'GHOST' matches 0 points"),
+        ({}, ("STRAY A", "STRAY A"), "a mover is listed twice"),
+    ],
+)
+def test_moves_to_checks_its_movers_before_asking_for_targets(kwargs, movers, message) -> None:
+    def targets_for(k: int, rows, layout: np.ndarray) -> np.ndarray:
+        raise AssertionError("asked for targets of a rule that should have been refused")
+
+    with pytest.raises(CurationError, match=message):
+        apply_moves_to(
+            [_to(movers=movers)], LAYOUT, NAMES, targets_for=targets_for, stress=_stress,
+            relax=no_relax, **kwargs,
+        )  # fmt: skip
+
+
+def test_a_moves_rule_still_refuses_a_serum_by_name() -> None:
+    """moves_to may move sera (Q477); the rules that take antigens alone still say so."""
+    with pytest.raises(CurationError, match="'SERUM X' is a serum; moves moves antigens only"):
+        match_movers("move", "r", ("SERUM X",), NAMES, sera={"SERUM X"})
+
+
+def test_moves_to_records_each_movers_kind() -> None:
+    """With n_antigens given, every mover's row is reported as an antigen or a serum."""
+    results = apply_moves_to(
+        [_to(movers=("IN 1", "STRAY B"))], LAYOUT, NAMES,
+        targets_for=lambda k, rows, layout: np.zeros((len(rows), 2)),
+        stress=_stress, relax=no_relax, n_antigens=4,
+    )[1]  # fmt: skip
+    assert results[0].mover_kinds == ("antigen", "serum")
+
+
+def test_one_matcher_for_both_kinds_names_the_kind() -> None:
+    assert match_movers("move", "r", ("STRAY B", "IN 1"), NAMES) == [4, 0]
+    with pytest.raises(CurationError, match="^move 'r': mover 'GHOST' matches 0 points$"):
+        match_movers("move", "r", ("GHOST",), NAMES)
+    with pytest.raises(CurationError, match="^move_to 'r': no movers$"):
+        match_movers("move_to", "r", (), NAMES)
