@@ -242,13 +242,37 @@ class SheetReader:
         if len(serum_cols) < 2:
             raise self.fail(fr, None, f"{len(serum_cols)} serum columns")
         if serum_cols != list(range(serum_cols[0], serum_cols[-1] + 1)):
-            raise self.fail(fr, serum_cols[0], f"serum columns with gaps: {serum_cols}")
+            self._check_spacers(serum_cols, fr, antigen_rows[-1])
         filled = [r for r in range(fr - 2, -1, -1) if any(self.s.cell(r, c) for c in serum_cols)][
             :2
         ]
         if len(filled) != 2:
             raise self.fail(fr - 1, fc, "no two serum name rows above 'Passage'")
         return Header(fr, fc, serum_cols, antigen_rows[0], antigen_rows[-1], (filled[1], filled[0]))
+
+    def _check_spacers(self, serum_cols: list[int], fr: int, last_row: int) -> None:
+        """Accept the gaps between serum columns only when every gap column is wholly empty.
+
+        A lab may give each serum a *merged pair* of columns (Crick's neutralisation tables do).
+        openpyxl puts a merged value in the top-left cell, so the right-hand column of each pair
+        reads as empty and the serum columns come out evenly spaced. That is a spacer, not a gap,
+        and the table is read as if it were not there: the titres already sit in the left column.
+        A gap column that holds anything is unexplained — an unread column could be a serum whose
+        readings we would silently drop — so it stays an error (design rule 1), naming the cell."""
+        spacers = [c for c in range(serum_cols[0], serum_cols[-1]) if c not in serum_cols]
+        for c in spacers:
+            for r in range(last_row + 1):
+                if self.s.cell(r, c):
+                    raise self.fail(
+                        fr,
+                        serum_cols[0],
+                        f"serum columns with gaps: {serum_cols}; a column between them is "
+                        f"not empty ({self.s.where(r, c)})",
+                    )
+        self.warnings.append(
+            f"{self.s.where(fr, serum_cols[0])}: {len(spacers)} empty column(s) between the "
+            f"{len(serum_cols)} serum columns, read as merged-cell spacers"
+        )
 
     @staticmethod
     def _is_reading(text: str) -> bool:

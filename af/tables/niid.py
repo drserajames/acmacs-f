@@ -59,6 +59,8 @@ LAB_ID = r"\s*NIID-ID\s*"
 COLUMNS = ("Strains", "Passage History", "Sample date")
 SECTION = re.compile(r"(REF|TEST)\s*\.?\s*Ag\s*\.?", re.IGNORECASE)
 TEST_DATE = re.compile(r"HI\s+test\s+date\s*:\s*(.+)", re.IGNORECASE)
+# an Excel date cell as af.tables.sheet renders it: ISO, with a time when the cell has one
+EXCEL_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:T[\d:.]+)?")
 RBC = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*([A-Z])RBC", re.IGNORECASE)
 RBC_LETTER = {"C": "chicken", "T": "turkey", "G": "guinea-pig"}
 TITRE = re.compile(r"[<>]?[1-9]\d*")
@@ -238,6 +240,37 @@ class SheetReader:
             0, None, "no title naming the red cells ('...% <letter>RBC') above the header"
         )
 
+    def _unlabelled_test_date(self, h: int) -> dt.date:
+        """The test date from a date-typed header cell, when the sheet has no ``HI test date:``.
+
+        As the lab sends them, these sheets carry the date as a real Excel date and no label at
+        all; the label is added later by hand, as free text, which is how an ambiguous ``05/03``
+        gets in. An Excel date needs no day/month convention, so reading the cell is both simpler
+        and safer than reading what someone typed about it. Exactly one such cell is required:
+        two would leave the choice to this code (design rule 1)."""
+        found = [
+            (r, c, m[1])
+            for r in range(h)
+            for c, v in enumerate(self.s.rows[r])
+            if (m := EXCEL_DATE.fullmatch(v))
+        ]
+        if len(found) != 1:
+            raise self.fail(
+                0,
+                None,
+                f"expected one 'HI test date:' cell, found 0; and {len(found)} date cells "
+                "above the table to read it from instead",
+            )
+        r, c, iso = found[0]
+        file_date = reader_file_date(self.s.path)
+        if file_date is not None and file_date != iso:
+            raise self.fail(r, c, f"date cell {iso} is not the file's date ({file_date})")
+        self.warnings.append(
+            f"{self.s.where(r, c)}: no 'HI test date:' label; the sheet's only date cell read "
+            f"as the test date {iso}"
+        )
+        return dt.date.fromisoformat(iso)
+
     def _rbc(self, title: str) -> str:
         m = RBC.search(title)
         assert m is not None
@@ -253,6 +286,8 @@ class SheetReader:
             for c, v in enumerate(self.s.rows[r])
             if (m := TEST_DATE.fullmatch(v))
         ]
+        if not found:
+            return self._unlabelled_test_date(h)
         if len(found) != 1:
             raise self.fail(0, None, f"expected one 'HI test date:' cell, found {len(found)}")
         r, c, text = found[0]

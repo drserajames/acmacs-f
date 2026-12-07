@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ SERA = [
 def workbook(
     path: Path,
     *,
-    test_date: str = "HI test date:2030/1/2",
+    test_date: str | dt.datetime = "HI test date:2030/1/2",
     sera: list[str] | None = None,
     extra_rows: list[list[str]] | None = None,
     annotations: list[str] | None = None,
@@ -287,3 +288,29 @@ def test_an_unreadable_workbook_is_an_error_and_the_rest_are_read(tmp_path, rule
         "labn-20300104.xlsx: not a readable workbook (ParseError)",
     ]
     assert len(res.tables) == 1
+
+
+def test_unlabelled_date_cell_is_the_test_date(tmp_path, rules):
+    """As the lab sends them some sheets carry a real Excel date and no label; the label is
+    added by hand later, which is where an ambiguous day/month ordering comes from."""
+    path = workbook(tmp_path / "labn-20300102.xlsx", test_date=dt.datetime(2030, 1, 2))
+    t = one_table(read(path, rules))
+    assert t.date == "2030-01-02"
+    assert [w for w in t.warnings if "no 'HI test date:' label" in w]
+
+
+def test_two_date_cells_and_no_label_is_an_error(tmp_path, rules):
+    path = workbook(tmp_path / "labn-20300102.xlsx", test_date=dt.datetime(2030, 1, 2))
+    book = openpyxl.load_workbook(path)
+    book.active["A2"] = dt.datetime(2030, 1, 3)
+    book.save(path)
+    res = read(path, rules)
+    assert res.tables == []
+    assert any("found 0; and 2 date cells" in e for e in res.errors)
+
+
+def test_an_unlabelled_date_must_match_the_file(tmp_path, rules):
+    path = workbook(tmp_path / "labn-20300102.xlsx", test_date=dt.datetime(2030, 1, 9))
+    res = read(path, rules)
+    assert res.tables == []
+    assert any("is not the file's date" in e for e in res.errors)
