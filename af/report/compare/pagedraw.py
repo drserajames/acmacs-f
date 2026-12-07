@@ -14,8 +14,11 @@ Two checks fail on any difference, without tolerance, as the text checks do:
 - **Stroke widths**: per width as drawn on the page (to 0.01 pt), how many shapes were stroked
   with it. New-antigen outlines show as a width only one side draws.
 
-A shape is a subpath: ae paints many points in one fill operation, matplotlib one per
-operation, so counting operations would compare the producers rather than the pages. pdfminer
+A shape is a subpath that draws something: ae paints many points in one fill operation,
+matplotlib one per operation, so counting operations would compare the producers rather than
+the pages. A subpath that is only a moveto paints nothing and is not a shape: ae ends each of
+its egg markers with one (measured on a shipped page, 7 Dec 2026: 1,439 operations written
+"m c c h m", one curve and a stray moveto), which counted every egg twice. pdfminer
 already scales a line width by the transform current when it is set (``do_w``), which is
 right for both producers: neither changes the transform between setting a width and stroking.
 
@@ -81,6 +84,23 @@ def colour(value: Any) -> str | None:
     return "#" + "".join(f"{round(min(max(v, 0.0), 1.0) * 255):02x}" for v in rgb)
 
 
+DRAWING = frozenset("lcvyh")
+"""Path operators that draw: lines, curves and closepath (pdfminer writes ``re`` as m l l l h)."""
+
+
+def drawn_subpaths(path: Sequence[tuple[Any, ...]]) -> int:
+    """The subpaths of ``path`` that draw something. A subpath starts at a moveto (or at the
+    first segment, if a path opens without one); one that is only a moveto paints nothing."""
+    count, drawing = 0, False
+    for segment in path:
+        if segment[0] == "m":
+            count += drawing
+            drawing = False
+        elif segment[0] in DRAWING:
+            drawing = True
+    return count + drawing
+
+
 class _Recorder(PDFDevice):
     """A device that keeps painted paths only: no text layout, which is the slow part."""
 
@@ -107,7 +127,9 @@ class _Recorder(PDFDevice):
         ]
         if not points:
             return
-        shapes = max(1, sum(1 for segment in path if segment[0] == "m"))
+        shapes = drawn_subpaths(path)
+        if not shapes:
+            return  # only movetos: nothing is painted
         filled = colour(graphicstate.ncolor) or "other" if fill else None
         if filled is not None:
             self.fills[filled] += shapes
