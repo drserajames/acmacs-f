@@ -41,7 +41,8 @@ import logging
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -233,6 +234,24 @@ def relabel_only(parent: Path, child: Path) -> list[str]:
     return moved
 
 
+def leaf_clades(populated: PopulatedTree) -> dict[str, str | None]:
+    """Each leaf's clade by node id (None: no call, or no clade)."""
+    calls = populated.clades
+    return {
+        node.id_hex: calls[node.id_hex].clade if node.id_hex in calls else None
+        for node in populated.tree.leaves()
+    }
+
+
+def label_changes(
+    before: Mapping[str, str | None], after: Mapping[str, str | None]
+) -> Counter[tuple[str | None, str | None]]:
+    """(old, new) -> leaves, over the leaves of both: what a relabel did, rename by rename."""
+    if before.keys() != after.keys():
+        raise RelabelError("the relabelled tree does not hold the same leaves")
+    return Counter((before[key], after[key]) for key in before)
+
+
 def check_source(store: Store, source: str) -> StoreRef:
     """``source`` (dataset@version) as a verified ref, refused unless it is CURRENT."""
     ref = pinned(store, KIND, source)
@@ -307,9 +326,16 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
     populated = i6.read(version, alignment)
     log.info("labelling %d nodes at %s", sum(1 for _ in populated.tree.preorder()), clades.version)
     assert populated.states is not None  # i6.read gives states whenever tree.json has an asr
+    before = leaf_clades(populated)
     result = relabel(
         populated, af_clades_assigner(clades.load()), get_backend(populated.states.backend)
     )
+    changes = label_changes(before, leaf_clades(result))
+    moved_leaves = sum(n for (old, new), n in changes.items() if old != new)
+    print(f"leaves relabelled: {moved_leaves:,} of {len(before):,}", flush=True)
+    for (old, new), n in sorted(changes.items(), key=lambda item: -item[1]):
+        if old != new:
+            print(f"  {old} -> {new}: {n:,}", flush=True)
     placement = limit_for(load_placement_limits(spec.placement_limits), meta["subtype"])
     export_json = spec.export / "export.json"
 
@@ -350,6 +376,7 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
         "reused": REUSED,
         "clade_set_version": {"from": meta["clade_set_version"], "to": clades.version},
         "trunk": [vars(pair) for pair in spec.trunk],
+        "leaves_relabelled": moved_leaves,
     }
     if dry_run:
         # Written and gated outside the store: a dry run writes nothing there, not even a build.

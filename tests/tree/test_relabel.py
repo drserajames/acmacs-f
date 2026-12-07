@@ -204,3 +204,15 @@ def test_a_spec_must_name_the_full_pin(tmp_path: Path) -> None:
     spec.write_text("\n".join(lines) + "\n")
     with pytest.raises(R.RelabelError, match="full commit"):
         R.load_spec(spec)
+
+
+def test_the_label_changes_are_counted_rename_by_rename(tmp_path: Path) -> None:
+    parent = written(labelled(engine("nom@1", "J.1")), tmp_path / "parent")
+    source = i6.read(parent, ALIGNMENT)
+    before = R.leaf_clades(source)
+    after = R.leaf_clades(R.relabel(source, engine("nom@2", "K"), None))
+    assert R.label_changes(before, after) == {("J", "J"): 5}
+    renamed = {key: "K" for key in after}
+    assert R.label_changes(before, renamed) == {("J", "K"): 5}
+    with pytest.raises(R.RelabelError, match="same leaves"):
+        R.label_changes(before, {})
