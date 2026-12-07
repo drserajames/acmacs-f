@@ -19,6 +19,7 @@ from typing import Any
 from af.chart.sera import REPORT
 from af.clades.snapshot import REPLACED, source_from_toml
 from af.map.config import (
+    NO_SEQUENCE_CHOICES,
     BlockOffsetConfig,
     ChainUntilConfig,
     ColouringConfig,
@@ -584,7 +585,7 @@ def _map(
         _known(
             h,
             {"name", "reason", "decided", "designations", "designations_file", "preparations",
-             "preparations_file"},
+             "preparations_file", "substitutions", "no_sequence"},
             f"{where} hide",
         )  # fmt: skip
         preparations = []
@@ -598,17 +599,51 @@ def _map(
                     f"{where} hide {h['name']} preparations[{k}]: designation and passage, both"
                 )
             preparations.append(Preparation(pr["designation"], pr["passage"]))
-        hides.append(
-            HideConfig(
-                h["name"],
-                h["reason"],
-                _date(h["decided"], f"{where} hide {h['name']}"),
-                tuple(h.get("designations", ())),
-                _path(h["designations_file"], base) if "designations_file" in h else None,
-                tuple(preparations),
-                _path(h["preparations_file"], base) if "preparations_file" in h else None,
+        substitutions = tuple(h.get("substitutions", ()))
+        no_sequence = h.get("no_sequence", "keep")
+        if not all(isinstance(s, str) for s in substitutions):
+            raise ConfigError(f'{where} hide {h["name"]}: substitutions are strings, e.g. "159Y"')
+        if no_sequence not in NO_SEQUENCE_CHOICES:
+            raise ConfigError(
+                f"{where} hide {h['name']}: no_sequence {no_sequence!r}: one of "
+                + ", ".join(NO_SEQUENCE_CHOICES)
             )
+        if not substitutions and "no_sequence" in h:
+            raise ConfigError(
+                f"{where} hide {h['name']}: no_sequence is for a hide by sequence; this rule has "
+                "no substitutions"
+            )
+        has_list = bool(h.get("designations") or "designations_file" in h or preparations
+                        or "preparations_file" in h)  # fmt: skip
+        if substitutions and has_list and no_sequence != "designations":
+            # The list would otherwise hide points the predicate had already judged, which is the
+            # silent inheritance Q222 forbids: say so, or keep them as separate rules.
+            raise ConfigError(
+                f"{where} hide {h['name']}: a hide by sequence that also carries a list must say "
+                'no_sequence = "designations" (the list then applies only where af has no '
+                "sequence); for a plain union, make them separate rules"
+            )
+        if no_sequence == "designations" and not has_list:
+            raise ConfigError(
+                f'{where} hide {h["name"]}: no_sequence = "designations" falls back to this '
+                "rule's own list, and it has none"
+            )
+        rule = HideConfig(
+            h["name"],
+            h["reason"],
+            _date(h["decided"], f"{where} hide {h['name']}"),
+            tuple(h.get("designations", ())),
+            _path(h["designations_file"], base) if "designations_file" in h else None,
+            tuple(preparations),
+            _path(h["preparations_file"], base) if "preparations_file" in h else None,
+            substitutions,
+            no_sequence,
         )
+        try:  # a predicate that cannot be read fails here, not in the middle of a build
+            rule.load_substitutions()
+        except ValueError as exc:
+            raise ConfigError(f"{where}: {exc}") from exc
+        hides.append(rule)
     rotations = []
     for r in m.get("rotations", ()):
         _known(
