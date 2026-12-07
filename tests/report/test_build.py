@@ -1352,3 +1352,46 @@ def test_the_geo_intro_page_with_its_clade_key_builds(tmp_path: Path) -> None:
     assert record["clade_key"]["sections"] == {"X geographic data": "x"}
     # cover, contents, the geo intro page, 2 geo pages, 1 map page
     assert record["output"]["pages"] == 6
+
+
+# ---- a map section's intro page ---------------------------------------------------------
+
+MAPS_INTRO = VCM.replace(
+    'kind = "maps"\ntitle = "X maps"\n',
+    'kind = "maps"\ntitle = "X maps"\n'
+    'intro = "Maps for {period}.\\n\\nViruses added since the last test meeting are shown with '
+    'a thick outline, and those since the one before with a thicker one."\n',
+)
+
+
+def test_a_map_section_takes_the_rounds_own_intro_before_its_pages(tmp_path: Path) -> None:
+    """A round says in words how its maps mark the viruses added since an earlier meeting, and
+    the wording changes from round to round (one tier of outline, then two), so it is round
+    config, as a geo or tree section's intro is. It gets the intro page those have, with the
+    section heading on it; the first map page then carries no second heading."""
+    cfg_path = tmp_path / "v.toml"
+    cfg_path.write_text(MAPS_INTRO)
+    cfg = load(cfg_path)
+    root = tmp_path / "figs"
+    for slot in cfg.all_slots():
+        placeholder.make(root, slot, slot, T0)
+    figs = build.resolve_all(cfg, root)
+    intros = build.intro_texts(cfg, figs, None)
+    i = next(n for n, s in enumerate(cfg.sections) if s.kind == "maps")
+    paragraphs, gaps = intros[i]
+    assert gaps == [] and len(paragraphs) == 2
+    assert paragraphs[0].startswith("Maps for ") and "{period}" not in paragraphs[0]
+    assert paragraphs[1].endswith("and those since the one before with a thicker one.")
+    out = tmp_path / "build"
+    out.mkdir()
+    tex = build.write_tex(cfg, figs, out, T0, intros=intros).read_text()
+    maps = tex[tex.index(r"\subsection{X maps}") :]
+    assert "shown with a thick outline" in maps[: maps.index(r"\begin{landscape}")]
+    assert maps.count(r"\subsection{X maps}") == 1
+
+
+def test_a_map_intro_refuses_a_placeholder_maps_cannot_fill(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "v.toml"
+    cfg_path.write_text(MAPS_INTRO.replace("Maps for {period}.", "Maps by {tree_method}."))
+    with pytest.raises(ConfigError, match="tree_method"):
+        load(cfg_path)
