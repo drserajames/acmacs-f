@@ -15,6 +15,8 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
+from af.seq.names import strip_padding
+
 from .model import Antigen
 
 
@@ -86,7 +88,11 @@ def in_order(letters: str, word: str) -> bool:
 
 
 def _isolate(text: str) -> str:
-    t = squash(text)
+    """The isolate as both sides are compared: padding stripped from every all-digit part, the
+    way the antigen's name was normalised (:func:`af.seq.names.strip_padding`), then squashed.
+    Stripping only the front of the whole isolate left "12-0034" (a serum written as the lab
+    pads it) apart from its antigen "12-34", and the table was refused."""
+    t = squash(strip_padding(text.strip()))
     return t.lstrip("0") or t
 
 
