@@ -1173,7 +1173,9 @@ def _page_lines(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
         "Printed pages, as text (af.report.compare.pagetext) and as drawing "
         "(af.report.compare.pagedraw: shapes per fill colour, per stroke width): any difference "
         "fails; a page whose text cannot be read is a STOP. The drawn extent and pixel "
-        "differences (separate blobs, and the box holding them) are reported, not gated.", "",
+        "differences (separate blobs, and the box holding them) are reported, not gated. Labels "
+        "drawn as outlines are counted as labels, not shapes, and gated only where both sides "
+        "draw them so.", "",
         "| Page | ref / new | Heading | Status | " + " | ".join(names) + " |",
         "|---|---|---|---|" + "---|" * len(names),
     ]  # fmt: skip
@@ -1195,6 +1197,8 @@ def _page_lines(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
                 notes.append(f"- {row['slot']}: STOP, text not read: {c['stop']}")
             if "expected" in c:
                 notes.append(f"- {row['slot']} / {c['check']}: {c['expected']}")
+            if "declared" in c and c.get("items"):
+                notes.append(f"- {row['slot']} / {c['check']}: {c['items']}, {c['declared']}")
             if c["ok"] is not False and c["ok"] != "expected":
                 continue
             if c["check"] in PAGE_DETAIL:
