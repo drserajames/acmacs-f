@@ -274,7 +274,7 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
     verify_requirements(python, args.extras, build_env)
     verify_imports(release)
     verify_conda_dependencies(release / "env")
-    verify_every_module(release)
+    verify_every_module(release, base_env["HOME"])
     verify_linkage(release)
     verify_one_openmp(python, build_env)
     fonts = verify_fonts(release)
@@ -800,12 +800,19 @@ sys.exit(1 if failed else 0)
 """
 
 
-def verify_every_module(release: Path) -> None:
+def verify_every_module(release: Path, home: str) -> None:
     """Every af module must import in the release, isolated (-I: no user site, no PYTHONPATH).
 
     The smoke imports a few entry points; a module nothing in it imports (af.report.compare's
-    PDF reading, 6 Dec 2026) could lack a dependency and still pass."""
-    env = {"PATH": "/usr/bin:/bin"}
+    PDF reading, 6 Dec 2026) could lack a dependency and still pass.
+
+    ``home`` is the build's own HOME (``clean_environment``), given as every run of af has
+    one: matplotlib finds its config and cache directories through it when imported, and
+    without it falls back to the user's passwd entry, which a compute node may not resolve.
+    Without HOME, 16 modules that import matplotlib failed to import on o's i18 ("Could not
+    determine home directory", release 02d87eaa40ed, 7 Dec 2026) while every laptop build,
+    whose passwd lookup works, passed."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": home}
     with tempfile.TemporaryDirectory() as scratch:
         result = subprocess.run(
             [python_of(release), "-I", "-B", "-c", EVERY_MODULE_PROBE],
