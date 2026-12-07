@@ -15,7 +15,11 @@ documents. On each pair:
   with line breaks and line-end hyphens removed. So rewrapping a caption is not a difference, but a
   missing or reworded sentence is.
 - **Legend counts**: the whole numbers outside prose (legend counts, mostly), as a multiset.
-- **Legend labels**: the other words outside prose, as a multiset. Text that af draws as paths is
+- **Legend labels**: the other words outside prose, as a multiset. A run of words in one line that
+  the other page reads as ONE word (its concatenation, without the spaces) is joined into that
+  word first, on both sides alike: ``pdftotext -raw`` reads af's map panel titles, Type 3 text,
+  without their spaces ("CDCA(H1N1)byclade" against the shipped "CDC A(H1N1) by clade"), and the
+  same words are not a difference. Text that af draws as paths is
   not in its text layer: the point labels in af's own map records are counted as drawn, so a
   shipped point label that af also drew is not a difference.
 - **Legend order**: the order in which the labels on both pages first appear. All panels of one
@@ -157,15 +161,44 @@ def split_line(words: list[str]) -> tuple[list[str], list[str]]:
 
 def parts(text: str) -> tuple[list[str], list[str], list[str]]:
     """Prose lines, whole numbers and labels on a page, in reading order."""
+    prose, numbers, lines = line_parts(text)
+    return prose, numbers, [word for line in lines for word in line]
+
+
+def line_parts(text: str) -> tuple[list[str], list[str], list[list[str]]]:
+    """:func:`parts`, with the labels kept by line (what :func:`joined_as` needs)."""
     prose: list[str] = []
     numbers: list[str] = []
-    labels: list[str] = []
+    labels: list[list[str]] = []
     for words in _lines(text):
         p, rest = split_line(words)
         prose += p
+        line: list[str] = []
         for word in rest:
-            (numbers if _NUMBER.fullmatch(word) else labels).append(word)
+            (numbers if _NUMBER.fullmatch(word) else line).append(word)
+        labels.append(line)
     return prose, numbers, labels
+
+
+def joined_as(lines: list[list[str]], other: set[str]) -> list[str]:
+    """The labels of ``lines``, each run of two or more words in one line whose concatenation is
+    a word in ``other`` joined into that word (longest run first, left to right), in reading
+    order. Applied to both pages against each other, so a title one page reads with its spaces
+    and the other without counts once on both."""
+    out: list[str] = []
+    for line in lines:
+        k = 0
+        while k < len(line):
+            for end in range(len(line), k + 1, -1):
+                word = "".join(line[k:end])
+                if word in other:
+                    out.append(word)
+                    k = end
+                    break
+            else:
+                out.append(line[k])
+                k += 1
+    return out
 
 
 def first_order(labels: Iterable[str], keep: set[str]) -> list[str]:
@@ -199,8 +232,11 @@ def compare_texts(
     new: str, ref: str, drawn: set[str]
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The checks on two readable pages, and the differences they counted."""
-    new_prose, new_numbers, new_labels = parts(new)
-    ref_prose, ref_numbers, ref_labels = parts(ref)
+    new_prose, new_numbers, new_lines = line_parts(new)
+    ref_prose, ref_numbers, ref_lines = line_parts(ref)
+    new_words = {w for line in new_lines for w in line}
+    ref_words = {w for line in ref_lines for w in line}
+    new_labels, ref_labels = joined_as(new_lines, ref_words), joined_as(ref_lines, new_words)
     new_all, ref_all = joined(new), joined(ref)
     prose_ref = [p for p in ref_prose if p not in new_all]
     prose_new = [p for p in new_prose if p not in ref_all]

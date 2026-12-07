@@ -179,3 +179,26 @@ def test_a_row_naming_its_items_excuses_exactly_those(tmp_path: Path) -> None:
     check = next(c for c in rows[1]["page_checks"] if c["check"] == pagetext.PROSE_REF)
     assert failed == 1 and rows[1]["status"] == "FAIL" and check["ok"] is False
     assert other in check["expected"] and "NOT excused" in check["expected"]
+
+
+def test_a_title_read_without_its_spaces_on_one_side_is_the_same_title() -> None:
+    """``pdftotext -raw`` reads af's Type 3 panel titles without spaces; the shipped page has
+    them. Joined alike on both sides, the same title is no difference, and a real one still is."""
+    new = "Invented maps by clade\nLABA(H9N9)byclade\nC 1 Q 4\n"
+    ref = "Invented maps by clade\nLAB A(H9N9) by clade\nC 1 Q 4\n"
+    checks, detail = pagetext.compare_texts(new, ref, set())
+    by = {c["check"]: c for c in checks}
+    assert by[pagetext.LABELS_REF]["ok"] and by[pagetext.LABELS_NEW]["ok"], detail
+    other = "Invented maps by clade\nLAB A(H9N9) by subclade\nC 1 Q 4\n"
+    checks, detail = pagetext.compare_texts(new, other, set())
+    by = {c["check"]: c for c in checks}
+    assert by[pagetext.LABELS_NEW]["items"] == ["LABA(H9N9)byclade"]
+    assert by[pagetext.LABELS_REF]["items"] == ["A(H9N9)", "LAB", "by", "subclade"]
+
+
+def test_joined_as_takes_the_longest_run_and_leaves_other_words_alone() -> None:
+    lines = [["x", "LAB", "A", "by", "clade", "y"], ["LAB", "A"]]
+    assert pagetext.joined_as(lines, {"LABAbyclade", "LABA"}) == [
+        "x", "LABAbyclade", "y", "LABA"
+    ]  # fmt: skip
+    assert pagetext.joined_as(lines, set()) == ["x", "LAB", "A", "by", "clade", "y", "LAB", "A"]
