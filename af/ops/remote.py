@@ -1,7 +1,8 @@
 """Standing commands for a remote site, reviewed once and then run whenever needed.
 
     python -m af.ops.remote --site SITE status [--days N] [--all] [--out DIR]
-    python -m af.ops.remote --site SITE fetch --into DIR [--days N] [--all] [--list]
+    python -m af.ops.remote --site SITE fetch --into DIR [--held-in STORE ...] [--days N]
+                                              [--all] [--list]
 
 af.ops.line and af.ops.batch print a new command for every job, so every use is a new review.
 The commands here are the same every time: what varies is only what they find on the site, and
@@ -22,9 +23,10 @@ the site's own clock; ``--all`` shows every one. No job list to keep up to date.
 
 ``fetch`` is read-only on the site and only creates here. The same probe finds every job whose
 output says ``PUBLISHED <kind>/<dataset>@<version>`` and ``JOB EXIT=0`` (submitted within
-``--days``, or ``--all``). A version one of the site file's ``local_stores`` already holds is
-SKIP "held in <store>" (placed before, by this command or another way). Every other version
-not yet staged is fetched into its own new directory, ``<into>/<kind>/<dataset>@<version>``,
+``--days``, or ``--all``). A version one of the ``--held-in`` stores here already holds is SKIP
+"held in <store>" (placed before, by this command or another way); they are a fact about this
+machine, not the site, so they are named on the command line, not in the site file. Every
+other version not yet staged is fetched into its own new directory, ``<into>/<kind>/<dataset>@<version>``,
 exactly as :func:`af.ops.fetch.fetch_line` does (the site hashes every file, the copy is
 re-hashed, the manifest checked, the job's own output read: :func:`af.ops.fetch.check_staging`);
 the store is the one the job's run config names. A staged directory is finished only when it
@@ -252,10 +254,13 @@ class Fetched:
     note: str = ""
 
 
-def local_stores(site: Site) -> list[Path]:
-    """The site file's local stores, each checked to be a store: a listed path that is not one
+def local_stores(paths: list[Path]) -> list[Path]:
+    """The ``--held-in`` stores, each checked to be an absolute path to a store: one that is not
     is an error (a skip list that silently matches nothing would fetch everything again)."""
-    stores = [Path(p) for p in site.local_stores]
+    relative = [str(p) for p in paths if not p.is_absolute()]
+    if relative:
+        raise RemoteError(f"--held-in stores must be absolute, not {relative}")
+    stores = list(paths)
     missing = [str(p) for p in stores if not (p / STORE_FILE).is_file()]
     if missing:
         raise RemoteError(f"local_stores that are not stores here (no {STORE_FILE}): {missing}")
@@ -279,10 +284,11 @@ def fetch(
     days: float = 3,
     show_all: bool = False,
     list_only: bool = False,
+    held: list[Path] | None = None,
     execute: Executor = bash_executor,
 ) -> list[Fetched]:
     """Every published version of a recent job, staged once into ``into``; see the module."""
-    stores = local_stores(site)
+    stores = local_stores(held or [])
     done = runner(probe(site), site.root)
     if done.returncode != 0:
         raise RemoteError(f"the probe exited {done.returncode}: {done.stderr.strip()}")
@@ -354,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--out", type=Path, help="keep the table and the raw probe output here")
     fe = sub.add_parser("fetch", help="stage every newly published version; read-only there")
     fe.add_argument("--into", type=Path, required=True, help="the staging root (created here)")
+    fe.add_argument("--held-in", type=Path, action="append", default=[], metavar="STORE",
+                    help="a store here; a version it holds is skipped (repeatable)")  # fmt: skip
     fe.add_argument("--days", type=float, default=3, help="jobs submitted this recently")
     fe.add_argument("--all", action="store_true", help="every published job, however old")
     fe.add_argument("--list", action="store_true", help="say what would be fetched; fetch nothing")
@@ -362,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "fetch":
         try:
             rows = fetch(site, args.site, ssh_runner(site), args.into.resolve(), days=args.days,
-                         show_all=args.all, list_only=args.list)  # fmt: skip
+                         show_all=args.all, list_only=args.list, held=args.held_in)  # fmt: skip
         except RemoteError as error:
             print(f"STOP: {error}")
             return 1

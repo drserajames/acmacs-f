@@ -145,12 +145,6 @@ def test_the_default_executor_is_bash() -> None:
     assert bash_executor("echo hi").stdout == "hi\n"
 
 
-def _local_stores(site_file: Path, line: str) -> None:
-    """Top level in the site file: before its first table."""
-    text = site_file.read_text()
-    site_file.write_text(text.replace("[jobs.", line + "[jobs.", 1))
-
-
 def test_a_version_a_local_store_holds_is_skipped_and_named(tmp_path: Path) -> None:
     site_file, env, version = _mock(tmp_path)
     local = Store.create(tmp_path / "laptop-store")
@@ -161,8 +155,7 @@ def test_a_version_a_local_store_holds_is_skipped_and_named(tmp_path: Path) -> N
     copy.mkdir()
     (copy / "MANIFEST.json").write_bytes((held / "MANIFEST.json").read_bytes())
     other = Store.create(tmp_path / "other-store")  # holds nothing
-    _local_stores(site_file, f'local_stores = ["{other.root}", "{local.root}"]\n')
-    rows = _fetch(site_file, env, tmp_path / "f")
+    rows = _fetch(site_file, env, tmp_path / "f", held=[other.root, local.root])
     assert [(r.outcome, r.note) for r in rows] == [("SKIP", f"held in {local.root}")]
     assert not (tmp_path / "f").exists()
 
@@ -170,13 +163,23 @@ def test_a_version_a_local_store_holds_is_skipped_and_named(tmp_path: Path) -> N
 def test_a_local_store_that_is_not_a_store_stops_the_run(tmp_path: Path) -> None:
     site_file, env, _ = _mock(tmp_path)
     (tmp_path / "not-a-store").mkdir()
-    _local_stores(site_file, f'local_stores = ["{tmp_path / "not-a-store"}"]\n')
     with pytest.raises(RemoteError, match="not stores here"):
-        _fetch(site_file, env, tmp_path / "f")
+        _fetch(site_file, env, tmp_path / "f", held=[tmp_path / "not-a-store"])
 
 
-def test_local_stores_must_be_absolute(tmp_path: Path) -> None:
+def test_held_in_stores_must_be_absolute(tmp_path: Path) -> None:
+    site_file, env, _ = _mock(tmp_path)
+    with pytest.raises(RemoteError, match="must be absolute"):
+        _fetch(site_file, env, tmp_path / "f", held=[Path("relative/store")])
+
+
+def test_the_command_line_passes_held_in_stores(tmp_path: Path, monkeypatch) -> None:
+    from af.ops import remote
+
     site_file, _, _ = _mock(tmp_path)
-    _local_stores(site_file, 'local_stores = ["relative/store"]\n')
-    with pytest.raises(ValueError, match="must be absolute"):
-        load_site(site_file)
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(remote, "fetch", lambda *a, **k: seen.update(k) or [])
+    argv = ["--site", str(site_file), "fetch", "--into", str(tmp_path / "f"),
+            "--held-in", "/a/store", "--held-in", "/b/store"]  # fmt: skip
+    assert remote.main(argv) == 0
+    assert seen["held"] == [Path("/a/store"), Path("/b/store")]

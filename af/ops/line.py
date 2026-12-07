@@ -73,9 +73,6 @@ class Site:
     queue_lists_all_users: bool = True
     """Read every user's queue and keep ours, because ``squeue -u`` prints nothing on some login
     nodes; False asks for ours only (the polite choice on a large shared site)."""
-    local_stores: list[str] = field(default_factory=list)
-    """Stores on the machine that runs ``af.ops.remote`` (not on the site), absolute: ``fetch``
-    skips a version any of them already holds. Only read, never written."""
 
 
 def load_site(path: Path) -> Site:
@@ -86,9 +83,6 @@ def load_site(path: Path) -> Site:
         raise ValueError(f"{path}: release must be a sha12, not {site.release!r}")
     if site.scheduler not in SCHEDULERS:
         raise ValueError(f"{path}: scheduler {site.scheduler!r}: known {sorted(SCHEDULERS)}")
-    relative = [p for p in site.local_stores if not p.startswith("/")]
-    if relative:
-        raise ValueError(f"{path}: local_stores must be absolute, not {relative}")
     return site
 
 
