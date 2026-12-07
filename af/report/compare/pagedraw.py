@@ -22,6 +22,17 @@ its egg markers with one (measured on a shipped page, 7 Dec 2026: 1,439 operatio
 already scales a line width by the transform current when it is set (``do_w``), which is
 right for both producers: neither changes the transform between setting a width and stroking.
 
+**Transparency and forms**, two things pdfminer.six does not do and the page does: an
+ExtGState's fill and stroke alpha (``ca``, ``CA``; its ``gs`` operator is a TODO), and a form
+XObject inheriting the graphics state where it is drawn (it starts each from a fresh state). ae
+paints its open markers with a fill of alpha 0 and the fill colour left at its default black
+(``/ca 0 /CA 1``: the outline is drawn, the inside is not). Read without the alpha, a shipped
+TC1 page showed 631 black-filled points, of which 127 are dark where drawn (300 dpi); the alpha
+alone removes all 631, the form state alone none on that page (7 Dec 2026). So ``_Interpreter``
+applies both: a fill or stroke of alpha 0 paints nothing and is not counted, a partial alpha is
+counted with it (``"#cccccc at alpha 0.50"``), and a colour the reader cannot determine (a
+pattern, a colour space it does not know) is ``"unknown"``, never a guessed one.
+
 Each difference is an item (``"#cccccc x138"``), so a signed ``[[expected]]`` row can excuse
 exactly it. Text is not read here; filled and stroked glyphs are text, not drawing.
 
@@ -57,6 +68,8 @@ from typing import Any
 from pdfminer.pdfdevice import PDFDevice
 from pdfminer.pdfinterp import PDFGraphicState, PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
+from pdfminer.pdftypes import dict_value, resolve1
+from pdfminer.psparser import literal_name
 
 FILLS_REF = "fill colours only in reference"
 FILLS_NEW = "fill colours only in new"
@@ -77,6 +90,8 @@ ONE_SIDED_LABELS = (
     "gated; pagetext compares the shipped words with af's map records"
 )
 WIDTH_STEP = 0.01  # pt: well below any width a reader can tell apart, above float noise
+UNKNOWN = "unknown"
+"""The fill colour of a shape whose colour the reader cannot determine."""
 
 
 @dataclass
@@ -88,6 +103,55 @@ class Drawing:
     extent: tuple[float, float, float, float] | None
     labels: int = 0
     """Labels drawn as outlines (see the module): not in ``fills`` or ``strokes``."""
+    transparent: int = 0
+    """Shapes painted with alpha 0 (fill and stroke): nothing on the page, so not counted."""
+
+
+class _State(PDFGraphicState):
+    """pdfminer's graphics state, with the ExtGState alphas it does not keep."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fill_alpha = 1.0
+        self.stroke_alpha = 1.0
+
+    def copy(self) -> _State:
+        obj = _State()
+        obj.__dict__.update(self.__dict__)
+        return obj
+
+
+class _Interpreter(PDFPageInterpreter):
+    """pdfminer's interpreter, applying ExtGState alphas and handing a form XObject the state
+    it is drawn in (see the module)."""
+
+    inherited: _State | None = None
+
+    def init_resources(self, resources: dict[object, object]) -> None:
+        super().init_resources(resources)
+        found = dict_value(resources).get("ExtGState") if resources else None
+        self.extgstate = {str(k): v for k, v in dict_value(found).items()} if found else {}
+
+    def init_state(self, ctm: Any) -> None:
+        super().init_state(ctm)
+        self.graphicstate = self.inherited.copy() if self.inherited is not None else _State()
+
+    def subinterp(self) -> PDFPageInterpreter:
+        interp = super().subinterp()
+        assert isinstance(interp, _Interpreter) and isinstance(self.graphicstate, _State)
+        interp.inherited = self.graphicstate
+        return interp
+
+    def do_gs(self, name: Any) -> None:
+        params = dict_value(resolve1(self.extgstate.get(literal_name(name))))
+        state = self.graphicstate
+        assert isinstance(state, _State)
+        if "ca" in params:
+            state.fill_alpha = float(resolve1(params["ca"]))
+        if "CA" in params:
+            state.stroke_alpha = float(resolve1(params["CA"]))
+        if "LW" in params:
+            state.linewidth = float(resolve1(params["LW"]))
 
 
 def colour(value: Any) -> str | None:
@@ -128,6 +192,11 @@ def drawn_subpaths(path: Sequence[tuple[Any, ...]]) -> int:
     return count + drawing
 
 
+def _alpha(key: str, alpha: float) -> str:
+    """A fill or stroke key, with its alpha when the ink is not opaque."""
+    return key if alpha >= 1 else f"{key} at alpha {alpha:.2f}"
+
+
 def _label(shapes: int, height: float, filled: str | None, stroked: str | None) -> bool:
     """Whether one paint operation is a label drawn as outlines (see the module)."""
     return (
@@ -148,6 +217,7 @@ class _Recorder(PDFDevice):
         self.strokes: Counter[str] = Counter()
         self.box: list[float] | None = None
         self.labels = 0
+        self.transparent = 0
 
     def paint_path(
         self,
@@ -169,7 +239,13 @@ class _Recorder(PDFDevice):
         shapes = drawn_subpaths(path)
         if not shapes:
             return  # only movetos: nothing is painted
-        filled = colour(graphicstate.ncolor) or "other" if fill else None
+        fill_alpha = getattr(graphicstate, "fill_alpha", 1.0)
+        stroke_alpha = getattr(graphicstate, "stroke_alpha", 1.0)
+        fill, stroke = fill and fill_alpha > 0, stroke and stroke_alpha > 0
+        if not fill and not stroke:
+            self.transparent += shapes
+            return
+        filled = _alpha(colour(graphicstate.ncolor) or UNKNOWN, fill_alpha) if fill else None
         ys = [p[1] for p in points]
         if _label(
             shapes, max(ys) - min(ys), filled, colour(graphicstate.scolor) if stroke else None
@@ -181,7 +257,7 @@ class _Recorder(PDFDevice):
             self.fills[filled] += shapes
         if stroke:
             width = round(graphicstate.linewidth / WIDTH_STEP) * WIDTH_STEP
-            self.strokes[f"{width:.2f}"] += shapes
+            self.strokes[_alpha(f"{width:.2f}", stroke_alpha)] += shapes
         if not stroke and filled == WHITE:
             return  # a background: counted as a fill, but no part of what was drawn
         self._extend(points)
@@ -200,14 +276,16 @@ def read_drawing(pdf: Path, page: int) -> Drawing:
     """Everything page ``page`` (1-based) of ``pdf`` paints, through pdfminer's interpreter."""
     rsrcmgr = PDFResourceManager()
     device = _Recorder(rsrcmgr)
-    interpreter = PDFPageInterpreter(rsrcmgr, device)
+    interpreter = _Interpreter(rsrcmgr, device)
     with pdf.open("rb") as handle:
         for n, pdf_page in enumerate(PDFPage.get_pages(handle), start=1):
             if n == page:
                 interpreter.process_page(pdf_page)
                 box = device.box
                 extent = None if box is None else (box[0], box[1], box[2], box[3])
-                return Drawing(device.fills, device.strokes, extent, device.labels)
+                return Drawing(
+                    device.fills, device.strokes, extent, device.labels, device.transparent
+                )
     raise ValueError(f"{pdf}: no page {page}")
 
 
@@ -218,10 +296,12 @@ def read_drawings(pdf: Path) -> list[Drawing]:
     with pdf.open("rb") as handle:
         for pdf_page in PDFPage.get_pages(handle):
             device = _Recorder(rsrcmgr)
-            PDFPageInterpreter(rsrcmgr, device).process_page(pdf_page)
+            _Interpreter(rsrcmgr, device).process_page(pdf_page)
             box = device.box
             extent = None if box is None else (box[0], box[1], box[2], box[3])
-            drawings.append(Drawing(device.fills, device.strokes, extent, device.labels))
+            drawings.append(
+                Drawing(device.fills, device.strokes, extent, device.labels, device.transparent)
+            )
     if not drawings:
         raise ValueError(f"{pdf}: no pages")
     return drawings
@@ -266,5 +346,7 @@ def compare_drawings(new: Drawing, ref: Drawing) -> tuple[list[dict[str, Any]], 
         {"check": EXTENT, "value": moved, "limit": None, "ok": None},
     ]
     detail = {"extent_new": new.extent, "extent_reference": ref.extent,
-              "labels_new": new.labels, "labels_reference": ref.labels}  # fmt: skip
+              "labels_new": new.labels, "labels_reference": ref.labels,
+              "transparent_new": new.transparent,
+              "transparent_reference": ref.transparent}  # fmt: skip
     return checks, detail
