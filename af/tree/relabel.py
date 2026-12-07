@@ -474,7 +474,8 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
             carried = write_version(result, Path(scratch), meta, version)
             print(f"step records carried: {carried}", flush=True)
             check(Path(scratch))
-        print(f"dry run: all gates pass; nothing published (would be the child of {ref})")
+        parent = ref if superseded is None else superseded
+        print(f"dry run: all gates pass; nothing published (relabels {ref}; parent {parent})")
         return None
     child = publish(
         store,
@@ -490,7 +491,8 @@ def run(spec_path: Path, *, dry_run: bool) -> StoreRef | None:
     )
     if superseded is not None and child.version == superseded.version:
         raise RelabelError(f"the relabel is identical to {superseded.version}: nothing superseded")
-    print(f"published {child} (child of {ref.version}, labelled at {clades.version})")
+    parent = ref if superseded is None else superseded
+    print(f"published {child} (relabels {ref.version}, parent {parent.version}, {clades.version})")
     return child
 
 
