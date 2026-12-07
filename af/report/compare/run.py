@@ -292,9 +292,13 @@ MAP_CHECKS = (
     "antigens jaccard", "sera jaccard", "clade ARI", "median displacement (not gated)",
     "p95 displacement", "max displacement", "frac moved > 1",
     "clade centroid max diff", "rotation deg", "reflected", "vaccine marks differ",
-    "colour loss", "stress rel diff", "serum base differences",
+    "colour loss", "outline widths differ", "stress rel diff", "serum base differences",
     "p95 displ, bases agree (not gated)", "RMSD (not gated)",
 )  # fmt: skip
+"""Every map check, in the order :func:`map_checks` makes them: COMPARISON.md's map table takes its
+headings from here and its cells from the checks, so a check made but not listed here shifts every
+cell after it under the wrong heading (7 Dec 2026: "outline widths differ" sat under "stress rel
+diff"). :func:`markdown` refuses a row whose checks differ from this list."""
 
 
 def _check(name: str, value: float, op: str, limit: float | None) -> dict[str, Any]:
@@ -1053,6 +1057,12 @@ def markdown(
                 f"{a['only_ref']} / {a['only_new']} | {s['only_ref']} / {s['only_new']} | "
                 f"{len(a['in_frame_only_ref_keys'])} / {len(a['in_frame_only_new_keys'])}"
             )
+            made = tuple(c["check"] for c in row["checks"])
+            if made != MAP_CHECKS:
+                raise ValueError(
+                    f"{row['slot']}: map checks {made} are not MAP_CHECKS {MAP_CHECKS}: "
+                    "the table's cells would sit under the wrong headings"
+                )
             lines.append(f"| {row['slot']} | {row['status']} | {counts} | "
                          + " | ".join(_cell(c) for c in row["checks"]) + " |")  # fmt: skip
             one_sided += _one_sided(row["slot"], a, s, labs)
