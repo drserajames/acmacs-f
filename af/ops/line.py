@@ -37,6 +37,7 @@ from pathlib import Path
 
 from af.ops.chainjob import ChainJobSpec, load_chain_spec
 from af.ops.job import TreeJobSpec, load_spec, spec_kind
+from af.ops.scheduler import SCHEDULERS
 from af.util.artefacts import sha256_path
 from af.util.config import load_config
 
@@ -67,6 +68,11 @@ class Site:
     """Free space ``root``'s filesystem must have before a job is submitted."""
     poll_seconds: int = 60
     """How often the line asks whether the job has left the queue."""
+    scheduler: str = "slurm"
+    """The site's batch scheduler (:mod:`af.ops.scheduler`); an unknown one is refused."""
+    queue_lists_all_users: bool = True
+    """Read every user's queue and keep ours, because ``squeue -u`` prints nothing on some login
+    nodes; False asks for ours only (the polite choice on a large shared site)."""
 
 
 def load_site(path: Path) -> Site:
@@ -75,6 +81,8 @@ def load_site(path: Path) -> Site:
         raise ValueError(f"{path}: root must be absolute on the site, not {site.root!r}")
     if len(site.release) != 12 or any(c not in "0123456789abcdef" for c in site.release):
         raise ValueError(f"{path}: release must be a sha12, not {site.release!r}")
+    if site.scheduler not in SCHEDULERS:
+        raise ValueError(f"{path}: scheduler {site.scheduler!r}: known {sorted(SCHEDULERS)}")
     return site
 
 
