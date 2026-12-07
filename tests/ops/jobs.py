@@ -68,3 +68,16 @@ def write_seeded(weekly: dict, target: str = "new", seed: dict | None = None) ->
     table = "[seed]\n" + "".join(f'{k} = "{v}"\n' for k, v in named.items())
     path.write_text(head + text + table)
     return path
+
+
+def write_scratch(weekly: dict, target: str = "new", keep_previous: bool = False) -> Path:
+    """A build of another dataset (purpose "scratch") from no starting tree (Q505)."""
+    config = weekly["config"]
+    text = config.read_text().replace('purpose = "weekly"', 'purpose = "scratch"')
+    if not keep_previous:
+        text = "".join(line for line in text.splitlines(True) if not line.startswith("previous"))
+    config.write_text(text)
+    path = write_spec(weekly)
+    spec = path.read_text().replace(f'previous = "{weekly["previous"]}"\n', "")
+    path.write_text(f'target = "{target}"\n' + spec)
+    return path
