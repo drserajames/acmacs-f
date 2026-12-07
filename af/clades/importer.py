@@ -42,8 +42,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from af.clades.colours import ColourScheme, scheme_from_rows
-from af.clades.groups import SUBSTITUTION, Group, GroupSet
+from af.clades.groups import Group, GroupSet
 from af.clades.nomenclature import CladeSet
+from af.clades.substitution import parse_token
 from af.store import ExternalInput
 
 if TYPE_CHECKING:
@@ -380,11 +381,11 @@ def _substitutions(text: str) -> tuple[tuple, str]:
     good: list[Substitution] = []
     bad: list[str] = []
     for token in text.split():
-        matched = SUBSTITUTION.fullmatch(token)
-        if matched is None:
+        locus = parse_token(token)
+        if locus is None:
             bad.append(token)
         else:
-            good.append(Substitution(int(matched.group("position")), matched.group("state")))
+            good.append(Substitution(locus.position, locus.state))
     return tuple(good), " ".join(bad)
 
 
