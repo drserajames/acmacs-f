@@ -991,10 +991,14 @@ def build_map(
 
     ``colours`` is the run's store colouring when the round's ``[colouring] source`` is
     "store"; without it the map is painted from its stand-in chart, as in bring-up.
-    ``sera_markers`` (the non-ferret markers) make the map REPORT any serum that is not ferret
-    (Sarah, 1 Oct: ferret sera only). It reports and does not refuse: the build draws whatever
-    chart it is given, and refusing is a deliberate later change, once every map comes from a
-    path that already filters.
+    ``sera_markers`` (the non-ferret markers) make the map report any serum that is not ferret
+    (Sarah, 1 Oct: ferret sera only). What it then does is the map's ``non_ferret_sera``
+    (af.chart.sera, Sarah Q463): ``report`` counts it in the map's record and builds anyway, which
+    is what a chart pinned to reproduce an AD map needs; ``refuse`` raises
+    :class:`af.chart.sera.SeraPolicyError`, which is what af's own charts need, because the chains
+    exclude these sera at table read and one arriving here means that did not happen. Neither
+    value drops a serum from a chart: the map's column bases are already set by this point, so
+    excluding is the chains' job, not the build's.
     """
     started = time.monotonic()
     inputs: dict[str, Any] = {}
@@ -1080,11 +1084,15 @@ def build_map(
     if sera_markers is not None:
         sera = non_ferret(chart, sera_markers)
         non_ferret_count = len(sera.non_ferret)
+        policy = config.non_ferret_policy(cfg)
         decisions["sera"] = {
             "rule": FERRET_ONLY,
+            "policy": policy,
             **sera.to_json(),
             "verification": sera.verification(),
         }
+        # Before the figures are drawn, so a refusing map writes nothing (design rule 3).
+        sera.enforce(policy, f"map {cfg.folder!r}")
     if minority := lineage_minority(chart, chart_subtype(chart)):
         decisions["lineage_minority"] = minority
     if cfg.chain_until is not None:

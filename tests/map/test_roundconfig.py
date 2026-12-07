@@ -615,3 +615,48 @@ def test_a_pinned_round_reads_the_stored_flag_and_says_what_greys_get(tmp_path: 
                 "stored_new = 2", 'stored_new = 2\nprevious_maps = { "x" = "a/b@0123" }'
             ))
         )  # fmt: skip
+
+
+def test_non_ferret_sera_is_per_round_with_a_per_map_override(tmp_path: Path) -> None:
+    """Sarah, Q463: exclude non-ferret sera from track N, include in track V. One round can draw
+    both af's own charts and charts pinned to reproduce an AD map, so the policy is per map with a
+    round default -- and the default is what every round did before Q463, so an existing config
+    keeps building exactly what it built."""
+    from af.chart.sera import REFUSE, REPORT
+
+    config, _ = load_maps_config(write(tmp_path, GOOD))
+    assert config.non_ferret_sera == REPORT
+    assert all(m.non_ferret_sera is None for m in config.maps)
+    assert all(config.non_ferret_policy(m) == REPORT for m in config.maps)
+
+    config, _ = load_maps_config(write(tmp_path, f'non_ferret_sera = "{REFUSE}"\n' + GOOD))
+    assert config.non_ferret_sera == REFUSE
+    assert all(config.non_ferret_policy(m) == REFUSE for m in config.maps)
+
+    # one map pinned to an AD chart keeps AD's sera while the rest of the round refuses
+    second = '\n[[maps]]\nfolder = "other-lab"\nclade_scheme = "clades-v2"\n'
+    second += 'layout_stand_in = "charts/example.ace"\n'
+    text = (f'non_ferret_sera = "{REFUSE}"\n' + GOOD + second).replace(
+        'folder = "', f'non_ferret_sera = "{REPORT}"\nfolder = "', 1
+    )
+    config, _ = load_maps_config(write(tmp_path, text))
+    # two maps, so the override is checked against a map that does NOT set it: on a one-map
+    # config the maps[1:] assertion below is an empty slice and all() passes vacuously
+    assert [m.folder for m in config.maps] == ["example-lab", "other-lab"]
+    assert config.non_ferret_policy(config.maps[0]) == REPORT
+    assert [config.non_ferret_policy(m) for m in config.maps[1:]] == [REFUSE]
+
+
+def test_an_unknown_non_ferret_policy_is_rejected_at_load(tmp_path: Path) -> None:
+    """A typo must not leave the setting at its default and silently draw the serum (the reason
+    this file validates every key at all)."""
+    with pytest.raises(ConfigError, match="non_ferret_sera 'exclude': expected one of"):
+        load_maps_config(write(tmp_path, 'non_ferret_sera = "exclude"\n' + GOOD))
+    # a map's own bad value is raised by MapConfig itself, as a sibling key's is (see the
+    # colouring case above): the loader does not wrap the per-map dataclass's ValueError
+    text = GOOD.replace('folder = "', 'non_ferret_sera = "exclude"\nfolder = "', 1)
+    with pytest.raises((ConfigError, ValueError), match="non_ferret_sera 'exclude': expected one"):
+        load_maps_config(write(tmp_path, text))
+    text = GOOD.replace('folder = "', 'non_ferret_seraa = "report"\nfolder = "', 1)
+    with pytest.raises(ConfigError, match="non_ferret_seraa"):
+        load_maps_config(write(tmp_path, text))
