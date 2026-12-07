@@ -10,8 +10,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from af.ops.line import load_site
-from af.ops.remote import DONE, Fetched, bash_executor, fetch, render_fetched
+from af.ops.remote import DONE, Fetched, RemoteError, bash_executor, fetch, render_fetched
 from af.store import Provenance, Store
 
 from .sites import make_site
@@ -141,3 +143,40 @@ def test_a_job_whose_run_config_names_no_store_is_a_stop(tmp_path: Path) -> None
 
 def test_the_default_executor_is_bash() -> None:
     assert bash_executor("echo hi").stdout == "hi\n"
+
+
+def _local_stores(site_file: Path, line: str) -> None:
+    """Top level in the site file: before its first table."""
+    text = site_file.read_text()
+    site_file.write_text(text.replace("[jobs.", line + "[jobs.", 1))
+
+
+def test_a_version_a_local_store_holds_is_skipped_and_named(tmp_path: Path) -> None:
+    site_file, env, version = _mock(tmp_path)
+    local = Store.create(tmp_path / "laptop-store")
+    site_store = Path(load_site(site_file).root) / "store"
+    held = site_store / KIND / DATASET / "versions" / version
+    copy = local.root / KIND / DATASET / "versions" / version
+    copy.parent.mkdir(parents=True)
+    copy.mkdir()
+    (copy / "MANIFEST.json").write_bytes((held / "MANIFEST.json").read_bytes())
+    other = Store.create(tmp_path / "other-store")  # holds nothing
+    _local_stores(site_file, f'local_stores = ["{other.root}", "{local.root}"]\n')
+    rows = _fetch(site_file, env, tmp_path / "f")
+    assert [(r.outcome, r.note) for r in rows] == [("SKIP", f"held in {local.root}")]
+    assert not (tmp_path / "f").exists()
+
+
+def test_a_local_store_that_is_not_a_store_stops_the_run(tmp_path: Path) -> None:
+    site_file, env, _ = _mock(tmp_path)
+    (tmp_path / "not-a-store").mkdir()
+    _local_stores(site_file, f'local_stores = ["{tmp_path / "not-a-store"}"]\n')
+    with pytest.raises(RemoteError, match="not stores here"):
+        _fetch(site_file, env, tmp_path / "f")
+
+
+def test_local_stores_must_be_absolute(tmp_path: Path) -> None:
+    site_file, _, _ = _mock(tmp_path)
+    _local_stores(site_file, 'local_stores = ["relative/store"]\n')
+    with pytest.raises(ValueError, match="must be absolute"):
+        load_site(site_file)

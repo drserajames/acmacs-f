@@ -22,13 +22,15 @@ the site's own clock; ``--all`` shows every one. No job list to keep up to date.
 
 ``fetch`` is read-only on the site and only creates here. The same probe finds every job whose
 output says ``PUBLISHED <kind>/<dataset>@<version>`` and ``JOB EXIT=0`` (submitted within
-``--days``, or ``--all``), and fetches each version not yet staged into its own new directory,
-``<into>/<kind>/<dataset>@<version>``, exactly as :func:`af.ops.fetch.fetch_line` does (the site
-hashes every file, the copy is re-hashed, the manifest checked, the job's own output read:
-:func:`af.ops.fetch.check_staging`); the store is the one the job's run config names. A staged
-directory is finished only when it holds ``DONE``, written after those checks: one without it
-(a fetch cut short) is a STOP for a person to look at, never fetched over or skipped. Nothing
-reaches a store: ``af.ops.fetch place`` stays its own reviewed step. A FETCHED / SKIP / STOP
+``--days``, or ``--all``). A version one of the site file's ``local_stores`` already holds is
+SKIP "held in <store>" (placed before, by this command or another way). Every other version
+not yet staged is fetched into its own new directory, ``<into>/<kind>/<dataset>@<version>``,
+exactly as :func:`af.ops.fetch.fetch_line` does (the site hashes every file, the copy is
+re-hashed, the manifest checked, the job's own output read: :func:`af.ops.fetch.check_staging`);
+the store is the one the job's run config names. A staged directory is finished only when it
+holds ``DONE``, written after those checks: one without it (a fetch cut short) is a STOP for a
+person to look at, never fetched over or skipped. Nothing reaches a store: ``af.ops.fetch
+place`` stays its own reviewed step. A FETCHED / SKIP / STOP
 table at the end; the exit status is 0 only with no STOP.
 """
 
@@ -48,6 +50,8 @@ from pathlib import Path
 from af.ops.fetch import FetchError, check_staging, fetch_line
 from af.ops.line import Site, load_site
 from af.ops.scheduler import STATE_FIELDS, scheduler_for
+from af.store.manifest import MANIFEST
+from af.store.store import STORE_FILE, VERSIONS
 
 STATUS_END = "END af.ops.remote status"
 
@@ -248,6 +252,24 @@ class Fetched:
     note: str = ""
 
 
+def local_stores(site: Site) -> list[Path]:
+    """The site file's local stores, each checked to be a store: a listed path that is not one
+    is an error (a skip list that silently matches nothing would fetch everything again)."""
+    stores = [Path(p) for p in site.local_stores]
+    missing = [str(p) for p in stores if not (p / STORE_FILE).is_file()]
+    if missing:
+        raise RemoteError(f"local_stores that are not stores here (no {STORE_FILE}): {missing}")
+    return stores
+
+
+def held_in(stores: list[Path], kind: str, dataset: str, version: str) -> Path | None:
+    """The first local store that holds the version (its manifest is there), or None."""
+    for store in stores:
+        if (store / kind / dataset / VERSIONS / version / MANIFEST).is_file():
+            return store
+    return None
+
+
 def fetch(
     site: Site,
     site_path: Path,
@@ -260,6 +282,7 @@ def fetch(
     execute: Executor = bash_executor,
 ) -> list[Fetched]:
     """Every published version of a recent job, staged once into ``into``; see the module."""
+    stores = local_stores(site)
     done = runner(probe(site), site.root)
     if done.returncode != 0:
         raise RemoteError(f"the probe exited {done.returncode}: {done.stderr.strip()}")
@@ -272,6 +295,10 @@ def fetch(
         kind, dataset, version = what
         label = f"{kind}/{dataset}@{version}"
         dest = into / kind / f"{dataset}@{version}"
+        store = held_in(stores, kind, dataset, version)
+        if store is not None:
+            rows.append(Fetched(job.name, label, "SKIP", f"held in {store}"))
+            continue
         if dest.exists():
             if (dest / DONE).is_file():
                 rows.append(Fetched(job.name, label, "SKIP", "staged before"))
