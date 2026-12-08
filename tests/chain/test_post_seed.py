@@ -28,6 +28,7 @@ from af.chain.select import RemoveRule, SelectError
 from af.chart.ace import read_chart, write_chart
 from af.store.store import Store
 from af.store.work import Work
+from af.util.artefacts import sha256_path
 
 from .sera_markers import write_markers
 from .stub_optimiser import StubOptimiser
@@ -303,3 +304,21 @@ def test_changed_step_parameters_stop_a_seeded_month(monthly):
     assert 'rerun_settings = [ { keys = ["options"]' in str(e.value)
     doc, _ = _published(monthly)  # nothing was published: the first version still stands
     assert [s["table_id"] for s in doc["steps"]][1:] == ["h9-hi-turkey-testlab-20210315"]
+
+
+def test_a_seeded_month_in_an_empty_work_area_carries_the_published_steps(monthly):
+    """The h3gp-shaped case (af.chain.carry): a seeded append-to-published chain continued in a
+    NEW work area, as on another machine. Seed step and stepped table are carried, not remade;
+    only the new table's step is made, and the carried maps are the published bytes."""
+    first, first_dir = _published(monthly)
+    publish(monthly.root / "store", [make_table(k) for k in range(4)])
+    Work.create(monthly.root / "work2")
+    monthly.run.write_text(monthly.run.read_text().replace('/work"', '/work2"'))
+    assert chain_main([str(monthly.chain), str(monthly.run)]) == 0
+    doc, vdir = _published(monthly)
+    assert [s["reused"] for s in doc["steps"]] == [True, True, False]
+    assert doc["continued_from"]["adopted"] == 2
+    assert doc["continued_from"]["plan"]["new_tables"] == 1
+    for s in first["steps"]:
+        rel = f"{s['directory']}/{s['chosen_file']}"
+        assert sha256_path(vdir / rel) == sha256_path(first_dir / rel)

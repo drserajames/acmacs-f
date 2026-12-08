@@ -164,6 +164,7 @@ def check(spec: ChainJobSpec) -> None:
     if spec.tables is not None:
         _tables(store, spec.tables, failed)
     ids = selected_table_ids(spec.chain, run.paths.store)
+    _continuation(spec, run.paths.store, failed)
     if len(ids) != spec.sources:
         failed.append(f"the chain selects {len(ids)} tables, not the spec's {spec.sources}")
     digest = gates.selection_digest(ids)
@@ -176,6 +177,49 @@ def check(spec: ChainJobSpec) -> None:
     if failed:
         raise JobError(f"{len(failed)} check(s) failed:\n  " + "\n  ".join(failed))
     log.info("CHECKS PASS: %s", spec.chain)
+
+
+def _continuation(spec: ChainJobSpec, store_root: Path, failed: list[str]) -> None:
+    """The preflight stops where the job would: a run that would remake published steps (a
+    revised, dropped or inserted table) without a [[tables.rerun_from]] (af.chain.carry). Says
+    what the run keeps of the published version either way."""
+    import tempfile
+
+    from af.chain import carry
+    from af.chain.config import ChainConfigError, load_chain_config
+    from af.chain.engine import ChainError, plan_continuation
+
+    if spec.target == NEW:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            cfg = load_chain_config(spec.chain, Path(tmp), store_root)
+            continues = carry.continuation(store_root, spec.dataset, cfg)
+            if continues is None:
+                return
+            plan = plan_continuation(cfg, continues)
+        except (carry.EarlierStartError, carry.CarryError, ChainError, ChainConfigError) as e:
+            failed.append(str(e))
+            return
+    p = continues.published
+    if plan.seed_changed:
+        log.info(
+            "PLAN: the seed is not chains/%s@%s's: a new chain, nothing carried",
+            spec.dataset,
+            p.version,
+        )
+    elif plan.divergence is not None:
+        log.warning(
+            "PLAN: chains/%s@%s: keep %d table step(s), RE-RUN %d as acknowledged: %s",
+            spec.dataset, p.version, plan.kept_tables, plan.divergence.rerun_steps,
+            plan.divergence.describe(),
+        )  # fmt: skip
+    else:
+        log.info(
+            "PLAN: chains/%s@%s: carry its %d step(s) (keys checked as they are carried),"
+            " remake 0, new %d",
+            spec.dataset, p.version, len(p.steps), plan.new_tables,
+        )  # fmt: skip
 
 
 def _existing_work(work: Path, dataset: str, failed: list[str]) -> None:
@@ -215,16 +259,23 @@ def resume_summary(root: Path, before: set[str]) -> dict[str, Any]:
     ``before``: the step records there when the job started. A step not reused was remade (it
     had a record: an input, a parameter or an output changed) or is new.
     """
-    steps = json.loads((root / "chain.json").read_text())["steps"]
+    doc = json.loads((root / "chain.json").read_text())
+    steps = doc["steps"]
     ran = [s for s in steps if not s["reused"]]
-    remade = sum(1 for s in ran if f"step-{s['index']:04d}" in before)
+    # carried from the published version (af.chain.carry): skipped by the pipeline, so "reused";
+    # a step that version holds but this run made is remade, as one with a record here is
+    carried = doc.get("continued_from") or {}
+    adopted = int(carried.get("adopted") or 0)
+    published = int(carried.get("published_steps") or 0)
+    remade = sum(1 for s in ran if f"step-{s['index']:04d}" in before or s["index"] < published)
     releases: set[str] = set()
     for s in steps:
         record = json.loads((root / s["directory"] / STEP_RECORD).read_text())
         releases.add((record.get("platform") or {}).get("release") or "unrecorded")
     return {
         "steps": len(steps),
-        "reused": len(steps) - len(ran),
+        "adopted": adopted,
+        "reused": len(steps) - len(ran) - adopted,
         "remade": remade,
         "new": len(ran) - remade,
         "releases": sorted(releases),
@@ -347,9 +398,10 @@ def _run_held(spec: ChainJobSpec, spec_path: Path, settings: RunSettings) -> str
     root = Work.open(settings.paths.work).dataset("chains", spec.dataset).root
     resume = resume_summary(root, before)
     log.info(
-        "STEPS chains/%s: %d steps, %d reused, %d remade, %d new; af release(s): %s",
+        "STEPS chains/%s: %d steps, adopted %d, reused %d, remade %d, new %d; af release(s): %s",
         spec.dataset,
         resume["steps"],
+        resume["adopted"],
         resume["reused"],
         resume["remade"],
         resume["new"],

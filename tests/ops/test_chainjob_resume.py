@@ -83,7 +83,7 @@ def test_a_new_table_makes_only_its_own_step_and_publishes(tmp_path, caplog) -> 
     caplog.set_level(logging.INFO)
     spec_path = make_chain(tmp_path)
     first = chainjob.run(chainjob.load_chain_spec(spec_path), spec_path)
-    assert ": 3 steps, 0 reused, 0 remade, 3 new;" in _steps_line(caplog)
+    assert ": 3 steps, adopted 0, reused 0, remade 0, new 3;" in _steps_line(caplog)
     made = _step_hashes(tmp_path)
     assert sorted(made) == ["0000", "0001", "0002"]
 
@@ -95,7 +95,7 @@ def test_a_new_table_makes_only_its_own_step_and_publishes(tmp_path, caplog) -> 
 
     second = chainjob.run(chainjob.load_chain_spec(spec_path), spec_path)
     line = _steps_line(caplog)
-    assert ": 4 steps, 3 reused, 0 remade, 1 new;" in line, line
+    assert ": 4 steps, adopted 0, reused 3, remade 0, new 1;" in line, line
     assert second != first
     assert Store.open(tmp_path / "store").current("chains", CHAIN).version == second
     # the earlier steps are the same steps, at the same indices: nothing renumbered or remade
@@ -144,7 +144,7 @@ def test_a_killed_job_is_resubmitted_and_makes_only_what_is_missing(
     assert "taking over the stale lock" in caplog.text
     assert "RESUMING in" in caplog.text
     line = _steps_line(caplog)
-    assert ": 3 steps, 2 reused, 0 remade, 1 new;" in line, line
+    assert ": 3 steps, adopted 0, reused 2, remade 0, new 1;" in line, line
     assert Store.open(tmp_path / "store").current("chains", CHAIN).version == version
     assert not (work / worklock.LOCK).exists()  # released at the end
 
@@ -248,6 +248,7 @@ def test_a_chain_made_by_two_releases_says_so(tmp_path, caplog) -> None:
     summary = chainjob.resume_summary(tmp_path, {"step-0000", "step-0001", "step-0002"})
     assert summary == {
         "steps": 3,
+        "adopted": 0,
         "reused": 2,
         "remade": 1,
         "new": 0,

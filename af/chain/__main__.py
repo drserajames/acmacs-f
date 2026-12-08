@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from af.chain import carry
 from af.chain.backend import optimiser_by_key
 from af.chain.config import ChainConfigError, ChainSettings, load_chain_config
 from af.chain.engine import SplitStarts, run_chain
@@ -229,6 +230,8 @@ def main(argv: list[str]) -> int:
         split = None
         if run.split is not None:
             split = SplitStarts(run.split.chunks, work.tmp, run.split.threads)
+        # the published version this run continues: its steps are carried, not remade
+        continues = carry.continuation(run.paths.store, dataset, cfg)
         results = run_chain(
             cfg,
             work.root.parent,
@@ -237,6 +240,7 @@ def main(argv: list[str]) -> int:
             split=split,
             root=work.root,
             site=run.site,
+            continues=continues,
         )
         remade = sum(1 for r in results if not r.reused)
         logging.info(

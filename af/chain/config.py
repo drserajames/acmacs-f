@@ -215,9 +215,11 @@ class TableSelection:
     def __post_init__(self) -> None:
         if self.order not in ORDERS:
             raise ChainConfigError(f"[tables] order must be one of {ORDERS}: {self.order!r}")
-        if (self.rerun_from or self.rerun_settings) and self.order != "append-to-published":
+        # rerun_from goes with either order: a date-order chain continuing its published version
+        # also stops before remaking published steps (af.chain.carry, Sarah 8 Dec 2026)
+        if self.rerun_settings and self.order != "append-to-published":
             raise ChainConfigError(
-                '[tables] rerun_from and rerun_settings go with order = "append-to-published"'
+                '[tables] rerun_settings goes with order = "append-to-published"'
             )
 
 
@@ -371,6 +373,9 @@ class ChainConfig:
     # append-to-published chain, whose order is the published one's and not the dates'). None
     # leaves the order to the engine: a seed's post-seed tables, or the tables themselves.
     stepped: tuple[str, ...] | None = None
+    # [[tables.rerun_from]]: re-runs from a published step, decided (af.chain.carry checks them
+    # against today's tables before anything runs; af.chain.append against the published order)
+    rerun_from: list[Any] = field(default_factory=list)
 
     @property
     def bridged(self) -> bool:
@@ -523,6 +528,7 @@ def load_chain_config(
             list(t.rerun_settings),
             s.seed_chart,
             stepped,
+            list(t.rerun_from),
         )
     if s.select.remove_by_sequence:
         raise ChainConfigError(
@@ -547,6 +553,7 @@ def load_chain_config(
             s.adjust_column_bases,
             s.select.drop_cell,
             seed_chart=s.seed_chart,
+            rerun_from=list(t.rerun_from),
         )
     raise ChainConfigError(f"{path}: [tables] needs either dataset or directory + group")
 
