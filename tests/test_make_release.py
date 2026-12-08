@@ -1057,7 +1057,7 @@ def test_a_module_that_does_not_import_stops_the_release(mr: ModuleType, tmp_pat
         "echo 'imported 2 of 3 af modules'; echo 'FAILED af.x.y: ModuleNotFoundError'; exit 1",
     )
     with pytest.raises(SystemExit, match="FAILED af.x.y"):
-        mr.verify_every_module(release)
+        mr.verify_every_module(release, str(tmp_path))
 
 
 def test_every_module_probe_imports_this_environments_af(mr: ModuleType) -> None:
@@ -1068,3 +1068,21 @@ def test_every_module_probe_imports_this_environments_af(mr: ModuleType) -> None
     )  # fmt: skip
     assert result.returncode == 0, result.stdout + result.stderr
     assert re.match(r"imported (\d+) of \1 af modules", result.stdout)
+
+
+def test_every_module_probe_runs_with_the_builds_home(mr: ModuleType, tmp_path: Path) -> None:
+    """matplotlib, imported by many af modules, needs a HOME where the passwd entry cannot be
+    read (o's i18, 7 Dec 2026): the probe gets the build's own, and nothing else of its env."""
+    python = tmp_path / "release" / "env" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        "#!/bin/sh\n"
+        'test -n "$HOME" || { echo "imported 0 of 1 af modules"; echo "FAILED af.x: no HOME"; '
+        "exit 1; }\n"
+        'echo "imported 1 of 1 af modules"; echo "HOME=$HOME PATH=$PATH"\n'
+    )
+    python.chmod(0o755)
+    mr.verify_every_module(tmp_path / "release", str(tmp_path / "build-home"))
+    python.write_text(python.read_text().replace('test -n "$HOME"', "false"))
+    with pytest.raises(SystemExit, match="FAILED af.x"):
+        mr.verify_every_module(tmp_path / "release", str(tmp_path / "build-home"))

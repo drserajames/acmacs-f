@@ -2,8 +2,18 @@
 
 Reads the report's build record (``<id>.build.json``: which figures it used), finds the
 reference I7 for each slot (``<reference>/<slot with / as .>.i7.json``), compares, applies the
-limits file, and writes ``COMPARISON.json`` and ``COMPARISON.md``. Every figure is compared, and
-the exit status is 1 if any gated check fails, so a pipeline can stop on it.
+limits file, and writes ``COMPARISON.json`` and ``COMPARISON.md``. Every figure is compared.
+
+**Exit status**: 0, no gated check fails; **1, the comparison ran and found differences** (a
+gated check fails, or a page is a STOP): a RESULT, with both files written, and on rounds
+still being matched the usual one, so a wrapper must not treat it as a failure of the tool;
+2, an error (bad arguments, or an exception: what was written, if anything, is not a finished
+comparison).
+
+Every row names the files it compared, as they were (``compared``: resolved path, mtime and
+sha256 of each side's file: the I7 figure records, the report PDFs for ``page/`` rows, the
+stat files): files here are rebuilt while others read them, and a row copied out of this file
+must still say which build it measured.
 
 Known differences are data, not code (design rule 9): an ``[[expected]]`` entry in the limits
 file names a slot, a check and the reason (e.g. a deliberate rotation, or a curated arrangement
@@ -25,6 +35,7 @@ import json
 import math
 import sys
 import tomllib
+import traceback
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -678,7 +689,43 @@ def compare_report(
         row["status"] = pagetext.page_status(row["page_checks"], slot_status(row["page_checks"]))
         failed += row["status"] in ("FAIL", pagetext.STOP)
     rows += page_rows
+    stamp_rows(rows, manifest, reference, pdfs)
     return rows, failed
+
+
+def stamp(path: Path | None, cache: dict[Path, dict[str, Any]]) -> dict[str, Any] | None:
+    """Which file a row compared, as it was when compared: resolved path, mtime (UTC) and
+    sha256. Each file is hashed once however many rows name it."""
+    if path is None or not path.is_file():
+        return None
+    path = path.resolve()
+    if path not in cache:
+        mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
+        cache[path] = {"path": str(path), "mtime": mtime.isoformat(timespec="seconds"),
+                       "sha256": sha256_path(path)}  # fmt: skip
+    return cache[path]
+
+
+def stamp_rows(
+    rows: list[dict[str, Any]], manifest: dict[str, Any], reference: Path,
+    pdfs: tuple[Path, Path] | None, cache: dict[Path, dict[str, Any]] | None = None,
+) -> None:  # fmt: skip
+    """Set ``compared`` on every figure, table and page row (see the module)."""
+    cache = {} if cache is None else cache
+    files: dict[str, tuple[Path, Path | None]] = {}
+    for fig in manifest["figures"]:
+        pair = (Path(fig["i7"]), reference / (fig["slot"].replace("/", ".") + ".i7.json"))
+        files[fig["slot"]] = pair
+        if fig["slot"].startswith("map/"):
+            files[table_slot(fig["slot"])] = pair
+    for row in rows:
+        if row["slot"] in files:
+            new, ref = files[row["slot"]]
+        elif row["slot"].startswith("page/") and pdfs is not None:
+            new, ref = pdfs
+        else:
+            continue
+        row["compared"] = {"new": stamp(new, cache), "reference": stamp(ref, cache)}
 
 
 def table_row(
@@ -1204,7 +1251,8 @@ def _page_lines(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
             if c["check"] in PAGE_DETAIL:
                 notes.append(f"- {row['slot']} / {c['check']}: {detail[PAGE_DETAIL[c['check']]]}")
             elif c["check"] in pagedraw.DRAW_CHECKS and c.get("items"):
-                shown = c["items"][: pagetext.EXAMPLES]
+                shown = [_both_counts(i, c.get("counts", {})) for i in c["items"]]
+                shown = shown[: pagetext.EXAMPLES]
                 more = len(c["items"]) - len(shown)
                 notes.append(f"- {row['slot']} / {c['check']}: {shown}"
                              + (f" and {more} more" if more else ""))  # fmt: skip
@@ -1212,6 +1260,13 @@ def _page_lines(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
                 order = f"reference {detail['order_reference']}; new {detail['order_new']}"
                 notes.append(f"- {row['slot']} / {c['check']}: {order}")
     return lines, notes
+
+
+def _both_counts(item: str, counts: dict[str, dict[str, int]]) -> str:
+    """``"#cccccc x138"`` as ``"#cccccc x138 (reference 18,631, new 18,493)"``: the excess
+    with both pages' whole counts beside it, when the check carries them."""
+    both = counts.get(item.rsplit(" x", 1)[0])
+    return f"{item} (reference {both['reference']:,}, new {both['new']:,})" if both else item
 
 
 def _stat_lines(rows: list[dict[str, Any]]) -> list[str]:
@@ -1427,6 +1482,12 @@ def main(argv: list[str] | None = None) -> int:
     rows, failed = compare_report(
         manifest, args.reference, limits, args.match, clades, store, stat, args.tables, pdfs
     )
+    cache: dict[Path, dict[str, Any]] = {}
+    for row in rows:
+        if "stat_checks" in row:
+            row["compared"] = {"new": stamp(args.stat, cache),
+                               "reference": stamp(args.stat_reference, cache),
+                               "legacy_sera": stamp(args.stat_legacy_sera, cache)}  # fmt: skip
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "COMPARISON.json").write_text(json.dumps(rows, indent=1))
     # What these numbers came from (reference, build, limits, comparing af), beside the unchanged
@@ -1458,5 +1519,18 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if failed else 0
 
 
+def cli(argv: list[str] | None = None) -> int:
+    """:func:`main` with its exit status kept to the three the module names: an exception is 2,
+    never Python's 1, which would read as "differences found"."""
+    try:
+        return main(argv)
+    except SystemExit:
+        raise
+    except Exception:
+        traceback.print_exc()
+        print("ERROR: the comparison did not finish (exit 2)", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())
