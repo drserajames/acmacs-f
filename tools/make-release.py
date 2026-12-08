@@ -27,6 +27,13 @@ It makes ``<releases>/<sha12>/`` containing:
   the release unless ``--resolve`` is given; then, and for the first release on this
   platform, environment.yml is solved afresh, and every package may move.
   A lock is never replayed on another platform: each site's releases dir is its own chain;
+  but the first release on a new platform may take its **versions** from another platform's
+  release, ``--versions-from <that release>/conda-explicit.txt``: environment.yml is solved
+  with every locked package pinned to its version (``name==version``; the builds are this
+  platform's), the pip-only pins beside it are installed, and the release stops unless every
+  locked package is there at its version (an Intel Mac matched to the laptop's osx-arm64
+  release, 8 Dec 2026: all 192 packages solve on osx-64 at their versions; solved freely, 56
+  moved). It is recorded in RELEASE.toml; later releases on that platform replay their own lock;
 - af installed into ``env`` **non-editable**, with the C++ optimiser built there using
   ``--cxx`` (recorded), in a clean environment. Compiler flags exported by your shell
   (LDFLAGS, CPPFLAGS, …) are not inherited;
@@ -170,6 +177,13 @@ def parse_args() -> argparse.Namespace:
         "release's packages are replayed exactly (or extended by the added ones)",
     )
     parser.add_argument(
+        "--versions-from",
+        type=Path,
+        help="the first release on this platform only: another platform's release's "
+        "conda-explicit.txt (its pip-freeze.txt beside it), whose package versions this "
+        "release must have, each built for this platform",
+    )
+    parser.add_argument(
         "--time-solve",
         action="store_true",
         help="time the package solve alone first (a micromamba --dry-run), so a slow "
@@ -221,10 +235,19 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
 
     base_env = clean_environment(args)
     choice = choose_lock(
-        release.parent, (src / "environment.yml").read_bytes(), conda_platform(), args.resolve
+        release.parent,
+        (src / "environment.yml").read_bytes(),
+        conda_platform(),
+        args.resolve,
+        versions_from=args.versions_from,
     )
     step(f"packages: {choice.reason}")
     spec = choice.replay / LOCK_FILE if choice.replay else src / "environment.yml"
+    if choice.versions_from:
+        spec = release / VERSIONS_SPEC
+        spec.write_text(
+            versions_spec(choice.versions_from.read_text(), (src / "environment.yml").read_text())
+        )
     create = [str(args.micromamba), "create", "--yes", "--quiet", "--prefix", str(env)]
     create += ["--file", str(spec)]
     if args.time_solve and not choice.replay:
@@ -240,10 +263,12 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
     if choice.extend:
         step(f"adding {', '.join(choice.extend)}, every locked package frozen", "extend")
         run(extend_command(args.micromamba, env, choice), base_env)
-    if choice.replay:
+    pinned = choice.replay / PIP_FILE if choice.replay else None
+    if choice.versions_from:
+        pinned = choice.versions_from.parent / PIP_FILE
+    if pinned:
         step("installing the locked pip-only packages", "pip_lock")
-        pins = (choice.replay / PIP_FILE).read_text()
-        install_pip_pins(python, pins, build_env, release, source)
+        install_pip_pins(python, pinned.read_text(), build_env, release, source)
     # The first launch of a freshly installed cmake can take longer than scikit-build-core's
     # probe allows (macOS scans a new binary; NFS is slow on first read): it then reports
     # "Could not find CMake". Launch the build tools once, untimed.
@@ -266,7 +291,7 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
         openmp = [f"--config-settings=cmake.define.CMAKE_INSTALL_RPATH={env / 'lib'}"]
     # Replaying a lock, every dependency is already in place at its locked version: --no-deps
     # stops pip fetching a newer one from PyPI (it took the day's newest dev extras before).
-    no_deps = ["--no-deps"] if choice.replay else []
+    no_deps = ["--no-deps"] if choice.replay or choice.versions_from else []
     install = [python, "-m", "pip", "install", "--no-build-isolation", *no_deps, *source, *openmp]
     run([*install, f"{src}[{args.extras}]"], build_env, cwd=release)
 
@@ -315,6 +340,10 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
         step(f"lock = {choice.replay.name}'s + {len(added)} package(s): {', '.join(added)}")
     elif choice.replay:
         check_replay(choice.replay, lock, pip)
+    elif choice.versions_from:
+        extra = check_versions(choice.versions_from, lock, pip)
+        step(f"every package of {choice.versions_from} at its version; this platform's own: "
+             f"{', '.join(extra) or 'none'}")  # fmt: skip
     (release / LOCK_FILE).write_text(lock)
     (release / PIP_FILE).write_text(pip)
     previous = None
@@ -336,6 +365,7 @@ def build(args: argparse.Namespace, repo: Path, sha: str, release: Path) -> None
 
 LOCK_FILE = "conda-explicit.txt"
 PIP_FILE = "pip-freeze.txt"
+VERSIONS_SPEC = "versions-from.yml"  # --versions-from: the spec solved, kept in the release
 
 # Package locks. environment.yml has lower bounds only, so solving it again for every release
 # let packages move between releases unasked (af67b40 -> 6653bec, 5 Oct 2026: nextclade
@@ -375,6 +405,7 @@ class LockChoice:
     reason: str
     extend: tuple[str, ...] = ()  # environment.yml's added dependencies, installed on the replay
     channels: tuple[str, ...] = ()  # where the added ones come from: environment.yml's channels
+    versions_from: Path | None = None  # another platform's lock whose versions are pinned
 
 
 def earlier_releases(releases: Path, platform_name: str) -> list[Path]:
@@ -412,11 +443,18 @@ def finished_at(release: Path) -> datetime.datetime:
 
 
 def choose_lock(
-    releases: Path, environment_yml: bytes, platform_name: str, resolve: bool
+    releases: Path,
+    environment_yml: bytes,
+    platform_name: str,
+    resolve: bool,
+    *,
+    versions_from: Path | None = None,
 ) -> LockChoice:
     """Replay the newest earlier release on this platform with the same environment.yml."""
     earlier = earlier_releases(releases, platform_name)
     previous = earlier[0] if earlier else None
+    if versions_from is not None:
+        return versions_choice(versions_from, earlier, platform_name, resolve)
     if resolve:
         return LockChoice(
             None, previous, platform_name, f"solved afresh ({platform_name}): --resolve"
@@ -453,6 +491,64 @@ def choose_lock(
     )
     channels = tuple(c for c in yaml_list(new, "channels") or [] if c != "nodefaults")
     return LockChoice(previous, previous, platform_name, reason, tuple(added), channels)
+
+
+def versions_choice(
+    lock: Path, earlier: list[Path], platform_name: str, resolve: bool
+) -> LockChoice:
+    """``--versions-from``: only for a first release, only from another platform's lock."""
+    if not lock.is_file() or not (lock.parent / PIP_FILE).is_file():
+        raise SystemExit(f"--versions-from {lock}: needs that file and {PIP_FILE} beside it")
+    source = lock_platform(lock.read_text())
+    if source == platform_name:
+        raise SystemExit(
+            f"--versions-from {lock} is a {platform_name} lock, this platform's own: a release "
+            "here replays its own platform's lock, never pins to one"
+        )
+    if resolve:
+        raise SystemExit("--versions-from pins every version; --resolve frees them: not both")
+    if earlier:
+        raise SystemExit(
+            f"--versions-from is for the first release on {platform_name}; {earlier[0].name} "
+            "is one already, so a release here replays its lock"
+        )
+    reason = (
+        f"solved afresh ({platform_name}), every package pinned to its version in {lock} ({source})"
+    )
+    return LockChoice(None, None, platform_name, reason, versions_from=lock)
+
+
+def versions_spec(lock: str, environment_yml: str) -> str:
+    """environment.yml's channels, and its dependencies with every locked package pinned
+    (``name==version``); a dependency the lock lacks keeps its own bound."""
+    channels = yaml_list(environment_yml, "channels")
+    dependencies = yaml_list(environment_yml, "dependencies")
+    if channels is None or dependencies is None:
+        raise SystemExit("environment.yml: no channels or dependencies list understood")
+    locked = lock_packages(lock)
+    pins = [f"{name}=={version}" for name, (version, _) in sorted(locked.items())]
+    unlocked = [d for d in dependencies if re.split(r"[\s<>=!~]", d, maxsplit=1)[0] not in locked]
+    lines = ["name: versions-from", "channels:", *(f"  - {c}" for c in channels)]
+    lines += ["dependencies:", *(f"  - {d}" for d in pins + unlocked)]
+    return "\n".join(lines) + "\n"
+
+
+def check_versions(source: Path, lock: str, pip: str) -> list[str]:
+    """Every package of ``source`` (another platform's lock) at its version in the new lock,
+    and every pip-only pin unchanged; the builds may differ. Returns the new lock's own
+    packages (this platform's only). Anything moved or missing stops the release."""
+    old, new = lock_packages(source.read_text()), lock_packages(lock)
+    moved = [f"{n} {v} -> {new[n][0]}" for n, (v, _) in sorted(old.items()) if n in new
+             and new[n][0] != v]  # fmt: skip
+    if missing := sorted(set(old) - set(new)):
+        moved += [f"{n} {old[n][0]} -> absent" for n in missing]
+    old_pins = pip_pins("\n".join(without_af((source.parent / PIP_FILE).read_text())))
+    new_pins = pip_pins("\n".join(without_af(pip)))
+    moved += [f"{pin} -> {new_pins.get(n, 'absent')}" for n, pin in sorted(old_pins.items())
+              if new_pins.get(n) != pin]  # fmt: skip
+    if moved:
+        raise SystemExit(f"--versions-from {source}: not at its versions: " + "; ".join(moved))
+    return sorted(set(new) - set(old))
 
 
 def yaml_list(text: str, key: str) -> list[str] | None:
@@ -1255,6 +1351,7 @@ def write_release_file(
         "fonts_courier_prime_version": fonts.courier_prime_version,
         "pip_wheels": [f"{digest}  {name}" for name, digest in sorted((wheels or {}).items())],
         "micromamba": capture([str(args.micromamba), "--version"], env).strip(),
+        "versions_from": versions_record(args.versions_from),
         "extras": args.extras,
         "host": platform.node(),
         "started": started,
@@ -1263,6 +1360,13 @@ def write_release_file(
     }
     body = "".join(f"{key} = {toml_value(value)}\n" for key, value in fields.items())
     (release / RELEASE_FILE).write_text("# af release: frozen; do not edit\n" + body)
+
+
+def versions_record(lock: Path | None) -> str:
+    """``<sha256>  <path>`` of the ``--versions-from`` lock; empty when none was given."""
+    if lock is None:
+        return ""
+    return f"{hashlib.sha256(lock.read_bytes()).hexdigest()}  {lock.resolve()}"
 
 
 def toml_value(value: object) -> str:

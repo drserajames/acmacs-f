@@ -800,7 +800,9 @@ def test_the_release_file_names_the_arithmetics_and_the_comparison(
 ) -> None:
     monkeypatch.setattr(mr, "capture", lambda command, env: "something 1.0\n")
     monkeypatch.setattr(mr, "_stages", [("record", mr.time.monotonic())])  # as within a build
-    args = argparse.Namespace(rev="a-branch", micromamba=Path("micromamba"), extras="dev")
+    args = argparse.Namespace(
+        rev="a-branch", micromamba=Path("micromamba"), extras="dev", versions_from=None
+    )
     cases = [
         (mr.Numerics("invented-fp-9", BOTH), mr.Original("0123456789ab", "same", "0" * 40)),
         # a commit from before the contract, compared by a later commit's tool
@@ -944,7 +946,9 @@ def test_checked_wheels_are_recorded_in_the_release_file(
     assert wheels == {name: hashlib.sha256(data).hexdigest() for name, data in WHEELS.items()}
     monkeypatch.setattr(mr, "capture", lambda command, env: "something 1.0\n")
     monkeypatch.setattr(mr, "_stages", [("record", mr.time.monotonic())])
-    args = argparse.Namespace(rev="a-branch", micromamba=Path("micromamba"), extras="dev")
+    args = argparse.Namespace(
+        rev="a-branch", micromamba=Path("micromamba"), extras="dev", versions_from=None
+    )
     numerics, original = mr.Numerics("", ()), mr.Original("", mr.NOT_COMPARED, "")
     fonts = mr.Fonts("", "", "", "", "", "")
     for given, expected in (
@@ -1086,3 +1090,73 @@ def test_every_module_probe_runs_with_the_builds_home(mr: ModuleType, tmp_path: 
     python.write_text(python.read_text().replace('test -n "$HOME"', "false"))
     with pytest.raises(SystemExit, match="FAILED af.x"):
         mr.verify_every_module(tmp_path / "release", str(tmp_path / "build-home"))
+
+
+# --versions-from: the first release on a new platform (an Intel Mac) takes another platform's
+# package versions (the laptop's osx-arm64 release), each built for its own platform.
+
+
+def test_versions_from_is_for_the_first_release_on_another_platform(
+    mr: ModuleType, releases: Path
+) -> None:
+    lock = releases / "bbb" / "conda-explicit.txt"
+    choice = mr.choose_lock(releases, b"e1", "osx-64", resolve=False, versions_from=lock)
+    assert (choice.replay, choice.previous, choice.versions_from) == (None, None, lock)
+    assert "every package pinned to its version" in choice.reason and "(osx-arm64)" in choice.reason
+    with pytest.raises(SystemExit, match="this platform's own"):  # its own platform: replay it
+        mr.choose_lock(releases, b"e1", "osx-arm64", resolve=False, versions_from=lock)
+    with pytest.raises(SystemExit, match="first release on osx-arm64; bbb"):  # not the first
+        mr.choose_lock(
+            releases,
+            b"e1",
+            "osx-arm64",
+            False,
+            versions_from=releases / "ccc" / "conda-explicit.txt",
+        )
+    with pytest.raises(SystemExit, match="not both"):
+        mr.choose_lock(releases, b"e1", "osx-64", resolve=True, versions_from=lock)
+    (releases / "bbb" / "pip-freeze.txt").unlink()
+    with pytest.raises(SystemExit, match="pip-freeze.txt beside it"):
+        mr.choose_lock(releases, b"e1", "osx-64", resolve=False, versions_from=lock)
+
+
+def test_versions_spec_pins_every_locked_package_and_keeps_the_channels(mr: ModuleType) -> None:
+    spec = mr.versions_spec(lock_text("osx-arm64", PKGS), ENV_YML)
+    lines = spec.splitlines()
+    assert lines[:5] == ["name: versions-from", "channels:", "  - conda-forge", "  - bioconda",
+                         "  - nodefaults"]  # fmt: skip
+    deps = lines[lines.index("dependencies:") + 1 :]
+    # every locked package at its version; environment.yml's own bound only where the lock
+    # has no such package (numpy here); never both for one name
+    assert deps == ["  - nextclade==3.23.0", "  - python==3.12.1", "  - sqlite==3.53.4",
+                    "  - numpy >=2"]  # fmt: skip
+
+
+def test_a_versions_from_release_must_hold_every_version_with_its_own_builds(
+    mr: ModuleType, tmp_path: Path
+) -> None:
+    source = make_release(tmp_path, "arm", platform_name="osx-arm64", env_yml=ENV_YML,
+                          finished="2026-12-07T09:00:00+00:00", packages=PKGS)  # fmt: skip
+    lock = source / "conda-explicit.txt"
+    other_builds = {name: vb.split("-")[0] + "-hX64_0" for name, vb in PKGS.items()}
+    with_extra = lock_text("osx-64", {**other_builds, "libpsl": "0.21.5-h1_0"})
+    pip = "acmacs-f @ file:///o/src\nnumpy @ file:///b/numpy\npytest==9.0.0\nruff==0.16.0\n"
+    assert mr.check_versions(lock, with_extra, pip) == ["libpsl"]
+    moved = lock_text("osx-64", {**other_builds, "python": "3.12.2-hX64_0"})
+    with pytest.raises(SystemExit, match=r"python 3\.12\.1 -> 3\.12\.2"):
+        mr.check_versions(lock, moved, pip)
+    without = lock_text("osx-64", {k: v for k, v in other_builds.items() if k != "sqlite"})
+    with pytest.raises(SystemExit, match="sqlite 3.53.4 -> absent"):
+        mr.check_versions(lock, without, pip)
+    with pytest.raises(SystemExit, match="ruff==0.16.0 -> ruff==0.16.1"):
+        mr.check_versions(lock, with_extra, pip.replace("ruff==0.16.0", "ruff==0.16.1"))
+
+
+def test_the_release_records_its_versions_from_lock_by_sha256(
+    mr: ModuleType, tmp_path: Path
+) -> None:
+    assert mr.versions_record(None) == ""
+    lock = tmp_path / "conda-explicit.txt"
+    lock.write_text(lock_text("osx-arm64", PKGS))
+    digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+    assert mr.versions_record(lock) == f"{digest}  {lock.resolve()}"
