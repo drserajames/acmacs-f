@@ -108,7 +108,9 @@ def publish_chain(
             | {k: doc[k] for k in ("finished_from", "finish") if k in doc}
             # an adopted map (af.chain.adopt): whose layout it took, and the version it replaced;
             # a seeded one (--seeded-from) also how the layout was reached from that map
-            | {k: doc[k] for k in ("adopted_from", "adopted_onto", "seeded_from") if k in doc},
+            | {k: doc[k] for k in ("adopted_from", "adopted_onto", "seeded_from") if k in doc}
+            # a continued chain (af.chain.carry): the published version whose steps it carried
+            | ({"continued_from": doc["continued_from"]} if "continued_from" in doc else {}),
             started=started,
             finished=datetime.datetime.now(datetime.UTC),
             launch=launch,
@@ -132,12 +134,20 @@ def _inputs(config: dict[str, Any]) -> tuple[Input, ...]:
 
 
 def _adopted_input(store: Store, doc: dict[str, Any]) -> tuple[Input, ...]:
-    """An adopted map's layout came from another published chain: that version is an input."""
+    """An adopted map's layout came from another published chain, and a continued chain's
+    carried steps from its published version: each such version is an input."""
+    refs = []
     a = doc.get("adopted_from")
-    if a is None:
-        return ()
-    manifest = store.dataset_dir(KIND, a["dataset"]) / "versions" / a["version"] / "MANIFEST.json"
-    return (StoreRef(KIND, a["dataset"], a["version"], sha256_path(manifest)),)
+    if a is not None:
+        refs.append((a["dataset"], a["version"]))
+    c = doc.get("continued_from")
+    if c is not None and c.get("adopted"):
+        refs.append((c["plan"]["dataset"], c["plan"]["version"]))
+    out = []
+    for dataset, version in refs:
+        manifest = store.dataset_dir(KIND, dataset) / "versions" / version / "MANIFEST.json"
+        out.append(StoreRef(KIND, dataset, version, sha256_path(manifest)))
+    return tuple(out)
 
 
 def _summary(doc: dict[str, Any]) -> dict[str, Any]:

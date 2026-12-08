@@ -35,7 +35,7 @@ from typing import Any
 
 import numpy as np
 
-from af.chain import adjust, bridge, select, sequence_select
+from af.chain import adjust, bridge, carry, select, sequence_select
 from af.chain.backend import DEFAULT_MOVE_LOWER_RULE, Optimiser, default_optimiser, map_order
 from af.chain.config import ChainConfig, MapOptions, TableRef, config_to_json, option_parameters
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
@@ -455,10 +455,15 @@ def run_chain(
     split: SplitStarts | None = None,
     root: Path | None = None,
     site: str | None = None,
+    continues: carry.Continuation | None = None,
 ) -> list[StepResult]:
     """Run or resume a chain into `store_root/<name>/`; returns every step, skipped or remade.
 
     `runner` runs the start chunks when `split` is given (af.run LocalRunner or SlurmRunner).
+    `continues`: the published version this run continues (af.chain.carry.continuation). Its
+    tables are compared first, and the chain stops before anything runs if it would remake a
+    published step that no `[[tables.rerun_from]]` allows; then, in an empty work area, its
+    steps whose keys are today's are carried in instead of remade.
     """
     optimiser = optimiser or default_optimiser()
     # The rules act on every table whose titres reach the map. Without a seed that is all of
@@ -487,6 +492,7 @@ def run_chain(
             cfg.name, cfg.append_published, ids,
             [canonical(s.parameters) for s in steps[first_step:]], cfg.rerun_settings, first_step,
         )  # fmt: skip
+    carried = None if continues is None else _carry(cfg, steps, root, continues)
     # Inputs are named and outputs recorded relative to the chain root, so a store or a tables
     # checkout moved to another root (a sync to o or the HPC) re-runs nothing.
     pipeline = Pipeline(steps, state_dir=root / "state", runner=runner or LocalRunner(), root=root)
@@ -501,8 +507,67 @@ def run_chain(
         )
         for i, o in enumerate(outcomes)
     ]
-    _write_chain_record(root, cfg, results, optimiser, n_steps=len(steps))
+    _write_chain_record(root, cfg, results, optimiser, n_steps=len(steps), carried=carried)
     return results
+
+
+def today_table_steps(cfg: ChainConfig) -> list[tuple[str, str]]:
+    """(table id, chart sha256) of each step that holds a table, in step order: what a step's
+    `table` input hashes to (af.chain.carry.plan compares them with the published steps)."""
+    tables = stepped_tables(cfg) if cfg.seeded else list(cfg.tables)
+    return [(t.table_id, sha256_path(t.path)) for t in tables]
+
+
+def plan_continuation(cfg: ChainConfig, continues: carry.Continuation) -> carry.Plan:
+    """The tables-only plan, before anything runs (raises carry.EarlierStartError). Also used by
+    a chain job's checks, so the preflight stops where the job would."""
+    plan = carry.plan(
+        continues.published,
+        today_table_steps(cfg),
+        cfg.rerun_from,
+        continues.changes_of,
+        sha256_path(cfg.first_map) if cfg.first_map is not None else None,
+    )
+    if cfg.append_published is None:  # append-to-published checks its own (af.chain.append)
+        unused = carry.unused_acks(cfg.rerun_from, plan)
+        if unused:
+            raise ChainError(
+                f"{cfg.name}: tables.rerun_from names {', '.join(unused)}, but no published step"
+                " of it is pending a re-run: an acknowledgement that matches nothing is an error"
+            )
+    return plan
+
+
+def _carry(
+    cfg: ChainConfig, steps: list[Step], root: Path, continues: carry.Continuation
+) -> dict[str, Any]:
+    """Plan, then carry the published steps into an empty work area. Returns the record."""
+    plan = plan_continuation(cfg, continues)
+    published = continues.published
+    record: dict[str, Any] = {"plan": plan.to_json(), "published_steps": len(published.steps)}
+    if plan.seed_changed:
+        log.warning(
+            "%s: the seed is not the one chains/%s@%s was built from: a new chain, nothing carried",
+            cfg.name, published.dataset, published.version,
+        )  # fmt: skip
+        return record | {"adopted": 0, "stopped": "seed changed"}
+    first = 1 if published.seeded else 0
+    limit = first + plan.kept_tables if plan.acknowledged is not None else len(published.steps)
+    state = root / "state"
+    held = sorted(p.stem for p in state.glob("*.json")) if state.is_dir() else []
+    if held:
+        log.info(
+            "%s: the work area holds %d step record(s): resuming from them, nothing carried",
+            cfg.name, len(held),
+        )  # fmt: skip
+        return record | {"adopted": 0, "stopped": "work area already holds step records"}
+    adoption = carry.adopt(steps, root, state, published, limit)
+    log.info(
+        "%s: CARRIED %d of %d published step(s) from chains/%s@%s (%s); %d to make",
+        cfg.name, adoption.adopted, len(published.steps), published.dataset, published.version,
+        adoption.stopped, len(steps) - adoption.adopted,
+    )  # fmt: skip
+    return record | {"adopted": adoption.adopted, "stopped": adoption.stopped}
 
 
 def _step_seed(cfg: ChainConfig, index: int, inputs: list[Path]) -> int:
@@ -1179,7 +1244,12 @@ def _merge_step(
 
 
 def _write_chain_record(
-    root: Path, cfg: ChainConfig, results: list[StepResult], optimiser: Optimiser, n_steps: int
+    root: Path,
+    cfg: ChainConfig,
+    results: list[StepResult],
+    optimiser: Optimiser,
+    n_steps: int,
+    carried: dict[str, Any] | None = None,
 ) -> None:
     """chain.json lists the current steps in order: consumers never glob or sort directories."""
     doc: dict[str, Any] = {
@@ -1205,6 +1275,8 @@ def _write_chain_record(
         ],
     }
     doc["non_ferret_sera"] = _sera_summary(cfg, results, root)
+    if carried is not None:  # the published version this run continued, and what it carried
+        doc["continued_from"] = carried
     # directories left from a longer chain (a table removed): not part of this chain
     doc["stale_step_directories"] = sorted(
         p.name
