@@ -464,6 +464,7 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
                 "warnings": list(t.warnings),
                 **({"repeat_drops": list(t.repeat_drops)} if t.repeat_drops else {}),
                 **({"distinct_marked": list(t.distinct_marked)} if t.distinct_marked else {}),
+                **({"repeats_merged": list(t.repeats_merged)} if t.repeats_merged else {}),
             }
             for k, t in enumerate(cfg.sources)
         ],

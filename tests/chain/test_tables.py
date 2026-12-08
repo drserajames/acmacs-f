@@ -6,10 +6,17 @@ import os
 
 import pytest
 
-from af.chain.config import ChainConfig, ChainConfigError, MapOptions, load_chain_config
+from af.chain.config import (
+    ChainConfig,
+    ChainConfigError,
+    MapOptions,
+    config_to_json,
+    load_chain_config,
+)
 from af.chain.engine import run_chain
 from af.chain.tables import _table_chart, cell_titre, table_chart, tables_from_store
-from af.chart.ace import write_chart
+from af.chart.ace import chart_json_bytes, write_chart
+from af.chart.merge import antigen_key
 from af.store.store import Provenance, Store
 from af.tables.model import Antigen, Serum, Table, canonical_json
 
@@ -205,7 +212,8 @@ def test_publish_versions_share_unchanged_steps(tmp_path):
 
 
 def _with_repeats(k: int) -> Table:
-    """Antigen TEST-1 MDCK1 tested twice as different samples (other lab ids), serum LOT1 twice."""
+    """Antigen TEST-1 MDCK1 on three rows (other lab ids): the second agrees with the first, the
+    third would make the pooled cells `*`. Serum LOT1 twice."""
     t = make_table(k)
     twin = Antigen("TEST-1", "TEST-1", passage="MDCK1", passage_date="2021-01-02")
     twin.lab_ids = ["LABX#2"]
@@ -215,30 +223,113 @@ def _with_repeats(k: int) -> Table:
     third = Antigen("TEST-1", "TEST-1", passage="MDCK1", passage_date="2021-01-02")
     third.lab_ids = ["LABX#3"]
     t.antigens.append(third)
-    t.titres.append([["160"] for _ in t.sera])
+    t.titres.append([["2560"] for _ in t.sera])
     t.sera.append(Serum("TEST-SR-1", "TEST-SR-1", serum_id="LOT1", passage="E3"))
     for row in t.titres:
         row.append(["40"])
     return t
 
 
-def test_repeated_samples_are_marked_distinct_and_merge():
-    from af.chain.tables import table_chart_and_repeats
+def test_repeats_pool_unless_the_merge_refuses_a_cell():
+    """Rule B (8 Dec 2026): a repeat whose readings pool is one point; one that would turn a
+    pooled cell into `*` stays apart, DISTINCT. Sera are not pooled (Q450)."""
+    from af.chain.tables import table_chart_and_repeats, table_chart_report
     from af.chart.merge import MergeOptions, MergeType, find_duplicates, merge
 
+    made = table_chart_report(_with_repeats(0))
     chart, marked = table_chart_and_repeats(_with_repeats(0))
-    names = [
-        (a.name, a.annotations)
-        for a in chart.antigens
-        if a.name == "TEST-1" and a.passage.startswith("MDCK1")
-    ]
-    assert names == [("TEST-1", ()), ("TEST-1", ("DISTINCT",)), ("TEST-1", ("DISTINCT",))]
+    test1 = [a for a in chart.antigens if a.name == "TEST-1" and a.passage.startswith("MDCK1")]
+    assert [a.annotations for a in test1] == [(), ("DISTINCT",)]
+    assert test1[0].lab_ids == ("LABX#1", "LABX#2")  # the pooled point names both samples
+    assert str(chart.titres.table[1][3]) == "160"  # 320 and 80 pooled: mean of the logs
     assert [s.annotations for s in chart.sera if s.serum_id == "LOT1"] == [(), ("DISTINCT",)]
-    assert len(marked) == 3 and any("LABX#2" in m for m in marked)
-    assert find_duplicates(chart) == []  # the merge now accepts it
+    assert marked == made.distinct_marked and len(marked) == 2
+    assert "LABX#3" in marked[0] and "pooling would drop 4 cells" in marked[0]
+    [pooled] = made.merged
+    assert "LABX#1 / LABX#2" in pooled and "no cell refused" in pooled
+    assert "5 sera in both, log2 spread median +0.0 max 2.0" in pooled
+    assert find_duplicates(chart) == []  # the merge accepts it
     merged, _ = merge(table_chart(make_table(1)), chart, MergeOptions(merge_type=MergeType.SIMPLE))
     mdck = [a for a in merged.antigens if a.name == "TEST-1" and a.passage.startswith("MDCK1")]
-    assert len(mdck) == 3  # the first merges with table 0's, the two DISTINCT samples stay apart
+    assert len(mdck) == 2  # the pooled point merges with table 0's; the DISTINCT one stays apart
+
+
+def _marked(t: Table, rows: list[int], titres: list[list[str]]) -> Table:
+    """Antigen TEST-1 MDCK1 again on more rows, marked by the reader as repeat tests of it."""
+    t.antigens[1].source = {"row": 2, "repeated_rows": rows}
+    for no, row in enumerate(t.antigens, start=1):
+        row.source.setdefault("row", 10 + no if no != 2 else 2)
+    for r, readings in zip(rows, titres, strict=True):
+        twin = Antigen("TEST-1", "TEST-1", passage="MDCK1", passage_date="2021-01-02")
+        twin.source = {"row": r, "repeats_row": 2}
+        t.antigens.append(twin)
+        t.titres.append([[x] for x in readings])
+    return t
+
+
+def test_a_reader_marked_repeat_is_pooled_as_the_reader_pooled_it():
+    """A row the reader marks as a repeat test of an earlier row's preparation is pooled back
+    whatever the readings, sorted as the reader sorted a pooled cell, so the chart and the cells
+    reported dropped are exactly those of the table as it was stored with the cell pooled."""
+    from af.chain.tables import repeat_drops, table_chart_report
+
+    marked = _marked(make_table(0), [30, 40], [["1280", "20", "<10", "40"], ["40"] * 4])
+    made = table_chart_report(marked)
+    old = make_table(0)
+    for j, extra in enumerate([["1280", "40"], ["20", "40"], ["<10", "40"], ["40", "40"]]):
+        old.titres[1][j] = sorted(
+            old.titres[1][j] + extra, key=lambda r: (int(r.lstrip("<>")), "<" not in r)
+        )
+    assert old.titres[1][1] == ["20", "40", "80"] and old.titres[1][2] == ["<10", "40", "160"]
+    assert chart_json_bytes(made.chart) == chart_json_bytes(_table_chart(old))
+    assert made.reader_merged == 2 and made.merged == [] and made.distinct_marked == []
+    assert made.drops == repeat_drops(old) and len(made.drops) == 3  # SD of the logs > 1
+
+
+@pytest.mark.parametrize(
+    "spoil, message",
+    [
+        (lambda t: t.antigens[-1].source.update(repeats_row=99), "not an earlier row"),
+        (lambda t: t.antigens[-1].source.update(repeats_row=True), "not an earlier row"),
+        (lambda t: t.antigens[-1].source.update(repeats_row=30), "itself a repeat"),
+        (lambda t: setattr(t.antigens[-1], "passage", "MDCK2"), "another identity key"),
+        (lambda t: t.antigens[1].source.update(repeated_rows=[30]), "lists repeated rows"),
+        (lambda t: t.antigens[3].source.update(row=2), "two antigens claim source row 2"),
+    ],
+)
+def test_a_wrong_reader_marker_is_fatal(spoil, message):
+    from af.chain.tables import RepeatRowsError, table_chart_report
+
+    t = _marked(make_table(0), [30, 40], [["40"] * 4, ["40"] * 4])
+    spoil(t)
+    with pytest.raises(RepeatRowsError, match=message):
+        table_chart_report(t)
+
+
+def test_a_table_the_reader_pooled_itself_is_unchanged():
+    """Tables stored before the reader kept repeated rows list them on the first row, which
+    already holds their readings: nothing to pool, and the chart is the one af always built."""
+    from af.chain.tables import RepeatRowsError, table_chart_report
+
+    t = make_table(0)
+    t.antigens[1].source = {"row": 2, "repeated_rows": [30, 40]}
+    made = table_chart_report(t)
+    assert made.reader_merged == 0 and made.merged == [] and made.distinct_marked == []
+    assert chart_json_bytes(made.chart) == chart_json_bytes(_table_chart(make_table(0)))
+    t.antigens[2].source = {"row": 30}  # one of them IS here, but does not say so: fatal
+    with pytest.raises(RepeatRowsError, match="lists repeated rows"):
+        table_chart_report(t)
+
+
+def test_a_row_the_table_marks_distinct_is_not_pooled():
+    from af.chain.tables import table_chart_report
+
+    t = make_repeat_table(0, "80")
+    t.antigens[-1].annotations = ["DISTINCT"]
+    made = table_chart_report(t)
+    assert made.merged == [] and made.distinct_marked == []
+    test0 = [a for a in made.chart.antigens if a.name == "TEST-0" and a.passage.startswith("MDCK1")]
+    assert [a.annotations for a in test0] == [(), ("DISTINCT",)]
 
 
 def test_a_table_without_repeats_is_unchanged():
@@ -246,16 +337,22 @@ def test_a_table_without_repeats_is_unchanged():
 
     chart, marked = table_chart_and_repeats(make_table(0))
     assert marked == [] and not any("DISTINCT" in a.annotations for a in chart.antigens)
+    assert chart_json_bytes(chart) == chart_json_bytes(_table_chart(make_table(0)))
 
 
 def test_distinct_marks_reach_the_chain_record(tmp_path):
     publish(tmp_path / "store", [make_table(0), _with_repeats(1)])
     ref, tables = tables_from_store(tmp_path / "store", DATASET, tmp_path / "inputs")
-    assert [len(t.distinct_marked) for t in tables] == [0, 3]
+    assert [len(t.distinct_marked) for t in tables] == [0, 2]
+    assert [len(t.repeats_merged) for t in tables] == [0, 1]
+    cfg = ChainConfig(name="x", tables=tables)
+    [_, record] = config_to_json(cfg)["tables"]
+    assert len(record["distinct_marked"]) == 2 and len(record["repeats_merged"]) == 1
 
 
-def make_repeat_table(k: int) -> Table:
-    """Two antigens with one identity key, so the chart marks the later one DISTINCT."""
+def make_repeat_table(k: int, titre: str = "1280") -> Table:
+    """Two antigens with one identity key. With the default titre pooling would refuse a cell,
+    so the chart marks the later one DISTINCT; with an agreeing titre ("80") it pools them."""
     table = make_table(k)
     first = table.antigens[0]
     table.antigens.append(
@@ -267,7 +364,7 @@ def make_repeat_table(k: int) -> Table:
             lab_ids=["TESTLAB#2"],
         )
     )
-    table.titres.append([["80"] for _ in range(4)])
+    table.titres.append([[titre] for _ in range(4)])
     return table
 
 
@@ -307,3 +404,21 @@ def test_an_unreadable_cached_chart_is_replaced(tmp_path):
     first[0].path.write_bytes(good[: len(good) // 2])  # truncated, as a killed writer once left
     _, again = tables_from_store(tmp_path / "store", DATASET, inputs)
     assert again[0].path.read_bytes() == good
+
+
+def test_a_chart_cached_before_pooling_is_replaced(tmp_path):
+    """An af before 8 Dec 2026 cached a repeat as a DISTINCT point under the same file name (the
+    name carries the table's map hash, which pooling does not change): it must be rewritten."""
+    from af.chain.tables import _mark_repeats
+
+    publish(tmp_path / "store", [make_repeat_table(0, "80")])
+    inputs = tmp_path / "inputs"
+    _, first = tables_from_store(tmp_path / "store", DATASET, inputs)
+    assert first[0].repeats_merged and not first[0].distinct_marked
+    pooled = first[0].path.read_bytes()
+    old = _table_chart(make_repeat_table(0, "80"))
+    _mark_repeats(old.antigens, antigen_key, "AG")  # as cached before pooling
+    write_chart(old, first[0].path)
+    assert first[0].path.read_bytes() != pooled
+    _, again = tables_from_store(tmp_path / "store", DATASET, inputs)
+    assert again[0].path.read_bytes() == pooled

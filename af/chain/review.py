@@ -48,6 +48,7 @@ def build_review(chain_root: Path, thresholds: Thresholds = THRESHOLDS) -> Path:
     warnings = {t["table_id"]: t.get("warnings", []) for t in doc["config"]["tables"]}
     repeat_drops = {t["table_id"]: t.get("repeat_drops", []) for t in doc["config"]["tables"]}
     distinct_marked = {t["table_id"]: t.get("distinct_marked", []) for t in doc["config"]["tables"]}
+    repeats_merged = {t["table_id"]: t.get("repeats_merged", []) for t in doc["config"]["tables"]}
     dropped_before: set[str] = set()
     for s in doc["steps"]:
         d = chain_root / s["directory"]
@@ -74,6 +75,9 @@ def build_review(chain_root: Path, thresholds: Thresholds = THRESHOLDS) -> Path:
             record["flags"].append(
                 f"{len(record['distinct_marked'])} repeated samples marked DISTINCT"
             )
+        record["repeats_merged"] = repeats_merged.get(s["table_id"], [])
+        if record["repeats_merged"]:
+            record["flags"].append(f"{len(record['repeats_merged'])} repeated rows pooled")
         dropped_now = {c["cell"] for c in record["diagnostics"].get("dropped_cells", [])}
         if newly := dropped_now - dropped_before:
             record["flags"].append(f"{len(newly)} cells newly dropped by the merge")
@@ -339,6 +343,7 @@ def _step_row(s: dict, r: dict, thumb: Path) -> str:
             _details(
                 "repeated samples marked DISTINCT", [_e(x) for x in r.get("distinct_marked", [])]
             ),
+            _details("repeated rows pooled", [_e(x) for x in r.get("repeats_merged", [])]),
             _details(
                 "cells dropped by the merge",
                 [
