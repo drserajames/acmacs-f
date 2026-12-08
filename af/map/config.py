@@ -105,6 +105,14 @@ class MoveConfig:
 #: ``MoveToConfig.target`` naming the antigen's own position on the reference round's drawn map.
 TARGET_SHIPPED = "shipped"
 
+#: One substitution of a sequence hide: a position (from 1) and an amino acid, e.g. "159Y".
+SUBSTITUTION = re.compile(r"(\d+)([A-Z])")
+
+#: What a sequence hide does with a point the sequence join found no sequence for. Per map, by
+#: config: "keep" draws it, "error" refuses the build, "designations" falls back to the rule's own
+#: list for those points only (:class:`HideConfig`).
+NO_SEQUENCE_CHOICES = ("keep", "error", "designations")
+
 
 @dataclass(frozen=True)
 class MoveToConfig:
@@ -204,11 +212,35 @@ class Preparation:
 
 @dataclass(frozen=True)
 class HideConfig:
-    """Hide named points. The list must match exactly, so it cannot rot unnoticed.
+    """Hide points, by sequence or by name. A list must match exactly, so it cannot rot unnoticed.
+
+    ``substitutions`` hide by SEQUENCE (Sarah, Q488, 7 December 2026: "af should hide by
+    sequence"): each is a position and an amino acid in :data:`af.map.colouring.AA_NUMBERING`,
+    e.g. ``"159Y"``, and a point is hidden when it has ALL of them, so one rule describes one
+    group (``["135T", "145S"]`` is 135T *and* 145S). Several rules hide the union.
 
     ``designations`` hide every preparation sharing a designation (a hide by name);
     ``preparations`` hide exactly the named preparations (:class:`Preparation`), each of which
-    must match exactly one antigen. A rule may give both kinds."""
+    must match exactly one antigen. A rule may give both kinds.
+
+    ``no_sequence`` says what happens to a point the sequence join found none for, which is the
+    whole difficulty of hiding by sequence: af resolves a sequence for a fraction of some charts,
+    so a predicate alone draws viruses a transcribed list hides. **A rule that carries
+    substitutions must say which**, and there is no default (design rule 4): the choice decides
+    which viruses a page shows, so it is written in the round's config where a person can read
+    it, not inherited from whatever the code happened to prefer.
+
+    ``"keep"``
+        draw them. The predicate is the only rule; what af cannot see, it does not hide.
+    ``"error"``
+        refuse to build when the predicate's rule has any unsequenced point, so the gap is loud
+        rather than silent.
+    ``"designations"``
+        fall back to this rule's own ``designations``/``preparations`` for those points only. The
+        list stays the authority where af has no sequence, and the build reports how the two
+        agreed where it has one (the residue): a list entry on a sequenced point is counted as
+        confirmed or contradicted, never silently applied.
+    """
 
     name: str
     reason: str
@@ -217,10 +249,26 @@ class HideConfig:
     designations_file: Path | None = None
     preparations: tuple[Preparation, ...] = ()
     preparations_file: Path | None = None
+    substitutions: tuple[str, ...] = ()
+    no_sequence: str = ""
+
+    def __post_init__(self) -> None:
+        """A predicate without its no-sequence choice is refused here, not only at config load,
+        so no caller can build one by leaving the argument out."""
+        if self.substitutions and not self.no_sequence:
+            raise ValueError(
+                f"hide {self.name!r} hides by sequence, so it must say no_sequence: one of "
+                + ", ".join(NO_SEQUENCE_CHOICES)
+            )
+        if self.no_sequence and not self.substitutions:
+            raise ValueError(
+                f"hide {self.name!r}: no_sequence is for a hide by sequence; this rule has no "
+                "substitutions"
+            )
 
     def load(self) -> tuple[str, ...]:
         """The designations, from the inline list or the file beside the config (may be empty
-        when the rule names preparations instead)."""
+        when the rule names preparations or substitutions instead)."""
         if self.designations and self.designations_file:
             raise ValueError(
                 f"hide {self.name!r}: give designations or designations_file, not both"
@@ -228,9 +276,40 @@ class HideConfig:
         if self.designations_file is not None:
             lines = self.designations_file.read_text().splitlines()
             return tuple(ln.strip() for ln in lines if ln.strip() and not ln.startswith("#"))
-        if not self.designations and not self.preparations and self.preparations_file is None:
-            raise ValueError(f"hide {self.name!r}: no designations or preparations")
+        if (
+            not self.designations
+            and not self.preparations
+            and self.preparations_file is None
+            and not self.substitutions
+        ):
+            raise ValueError(f"hide {self.name!r}: no substitutions, designations or preparations")
         return self.designations
+
+    def load_substitutions(self) -> tuple[tuple[int, str], ...]:
+        """The substitutions as ``(position, amino acid)``, positions counted from 1
+        (:data:`af.map.colouring.AA_NUMBERING`). A repeat, two amino acids at one position, or
+        anything that is not ``<position><letter>`` is an error: a predicate that cannot be read
+        must not quietly become a predicate that matches nothing."""
+        parsed: dict[int, str] = {}
+        for s in self.substitutions:
+            m = SUBSTITUTION.fullmatch(s.strip())
+            if m is None:
+                raise ValueError(
+                    f"hide {self.name!r}: substitution {s!r}: expected a position and an amino "
+                    'acid, e.g. "159Y"'
+                )
+            pos, aa = int(m.group(1)), m.group(2)
+            if pos < 1:
+                raise ValueError(f"hide {self.name!r}: substitution {s!r}: position starts at 1")
+            if pos in parsed and parsed[pos] != aa:
+                raise ValueError(
+                    f"hide {self.name!r}: substitutions name {parsed[pos]} and {aa} at position "
+                    f"{pos}; no point can have both"
+                )
+            if pos in parsed:
+                raise ValueError(f"hide {self.name!r}: substitution {s!r} is listed twice")
+            parsed[pos] = aa
+        return tuple(sorted(parsed.items()))
 
     def load_preparations(self) -> tuple[Preparation, ...]:
         """The preparations, inline or from a tab-separated file beside the config (designation,
