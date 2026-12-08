@@ -52,7 +52,7 @@ def _cfg(*hides: HideConfig) -> MapConfig:
 
 
 def test_predicate_hides_the_sequenced_points_that_carry_it() -> None:
-    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",))
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",), no_sequence="keep")
     out = apply_hides(_chart(), _cfg(rule), _sequences(WITH_159Y, WITHOUT, WITH_159Y))
     assert out.hidden == {0: "159Y", 2: "159Y"}
     one = out.reports[0]
@@ -66,7 +66,7 @@ def test_predicate_hides_the_sequenced_points_that_carry_it() -> None:
 def test_several_substitutions_are_one_group_not_a_union() -> None:
     """``["159Y", "10Y"]`` is 159Y AND 10Y: one rule describes one group."""
     both, only_159 = WITH_159Y, "MKAILVVLLF" + "Y".rjust(149, "A")
-    rule = HideConfig("two", "r", DAY, substitutions=("159Y", "10Y"))
+    rule = HideConfig("two", "r", DAY, substitutions=("159Y", "10Y"), no_sequence="keep")
     out = apply_hides(_chart(), _cfg(rule), _sequences(both, only_159, WITHOUT))
     assert out.hidden == {0: "two"}
     assert out.reports[0]["hidden_by_sequence"] == 1
@@ -114,13 +114,13 @@ def test_a_list_that_contradicts_the_sequences_is_an_error() -> None:
 
 
 def test_a_sequence_hide_without_the_join_is_refused() -> None:
-    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",))
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",), no_sequence="keep")
     with pytest.raises(BuildError, match="store colouring"):
         apply_hides(_chart(), _cfg(rule), None)
 
 
 def test_a_sequence_too_short_is_counted_apart_not_read_as_a_miss() -> None:
-    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",))
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",), no_sequence="keep")
     out = apply_hides(_chart(), _cfg(rule), _sequences(WITH_159Y, "MKAILVVLLY", WITHOUT))
     assert out.hidden == {0: "159Y"}
     assert out.reports[0]["sequence_too_short"] == 1
@@ -128,7 +128,7 @@ def test_a_sequence_too_short_is_counted_apart_not_read_as_a_miss() -> None:
 
 
 def test_a_join_of_the_wrong_length_is_refused() -> None:
-    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",))
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",), no_sequence="keep")
     with pytest.raises(BuildError, match="the chart 3"):
         apply_hides(_chart(), _cfg(rule), _sequences(WITH_159Y))
 
@@ -158,7 +158,7 @@ def test_config_reads_substitutions_and_the_no_sequence_choice(tmp_path: Path) -
 
 def test_config_refuses_a_substitution_it_cannot_read(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="159Y"):
-        _load(tmp_path, '  substitutions = ["Y159"]\n')
+        _load(tmp_path, '  substitutions = ["Y159"]\n  no_sequence = "keep"\n')
 
 
 def test_config_refuses_an_unknown_no_sequence_choice(tmp_path: Path) -> None:
@@ -175,7 +175,10 @@ def test_config_refuses_a_list_beside_a_predicate_unless_it_says_so(tmp_path: Pa
     """Silent inheritance (Q222 a): a list beside a predicate must say which points it speaks
     for."""
     with pytest.raises(ConfigError, match="no_sequence"):
-        _load(tmp_path, '  substitutions = ["159Y"]\n  designations = ["ONE"]\n')
+        _load(
+            tmp_path,
+            '  substitutions = ["159Y"]\n  designations = ["ONE"]\n  no_sequence = "keep"\n',
+        )
     config, _ = _load(
         tmp_path,
         '  substitutions = ["159Y"]\n  designations = ["ONE"]\n  no_sequence = "designations"\n',
@@ -191,7 +194,7 @@ def test_config_refuses_the_designations_fallback_with_no_list(tmp_path: Path) -
 def test_a_tie_whose_candidates_agree_is_judged_without_choosing_a_record() -> None:
     """02's join answers a tie from its candidates where they agree, so the point is hidden on
     evidence rather than skipped (143 of 143 December ties agree at their position)."""
-    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",))
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",), no_sequence="keep")
     out = apply_hides(_chart(), _cfg(rule), _sequences((WITH_159Y, WITH_159Y), WITHOUT, None))
     report = out.reports[0]
     assert sorted(out.hidden) == [0]
@@ -205,7 +208,7 @@ def test_a_tie_whose_candidates_agree_is_judged_without_choosing_a_record() -> N
 def test_a_tie_whose_candidates_disagree_is_counted_apart_and_left_drawn() -> None:
     """Nothing in the join decides such a point, and nothing here guesses: it is neither hidden
     nor counted as tested, and it is reported, so a person can see there is a question."""
-    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",))
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",), no_sequence="keep")
     out = apply_hides(_chart(), _cfg(rule), _sequences((WITH_159Y, WITHOUT), WITH_159Y, WITHOUT))
     report = out.reports[0]
     assert sorted(out.hidden) == [1]
@@ -217,7 +220,7 @@ def test_a_tie_whose_candidates_disagree_is_counted_apart_and_left_drawn() -> No
 
 def test_a_point_both_disputed_and_short_is_counted_once_as_disputed() -> None:
     """One point, one count, and the disagreement is the count a person has to settle."""
-    rule = HideConfig("159Y 300A", "r", DAY, substitutions=("159Y", "300A"))
+    rule = HideConfig("159Y 300A", "r", DAY, substitutions=("159Y", "300A"), no_sequence="keep")
     # The candidates disagree at 159 and neither protein reaches 300; the two plain points
     # answer both positions, so the counts cannot be read off the lengths alone.
     long_f = WITHOUT + "A" * (300 - len(WITHOUT))
@@ -236,3 +239,18 @@ def test_a_tie_is_not_a_no_sequence_point_for_the_error_choice() -> None:
     out = apply_hides(_chart(), _cfg(rule), _sequences((WITH_159Y, WITH_159Y), WITHOUT, WITHOUT))
     assert out.reports[0]["no_sequence_points"] == 0
     assert sorted(out.hidden) == [0]
+
+
+def test_config_refuses_a_predicate_that_does_not_say_what_to_do_with_no_sequence(
+    tmp_path: Path,
+) -> None:
+    """Design rule 4: the choice decides which viruses the page shows, so a hide by sequence
+    states it. "keep" is a legitimate answer; it has to be written down."""
+    with pytest.raises(ConfigError, match="must say no_sequence"):
+        _load(tmp_path, '  substitutions = ["159Y"]\n')
+
+
+def test_a_predicate_rule_cannot_be_built_in_code_without_the_choice_either() -> None:
+    """The same rule in the dataclass, so no caller gets a default by leaving it out."""
+    with pytest.raises(ValueError, match="must say no_sequence"):
+        HideConfig("159Y", "r", DAY, substitutions=("159Y",))

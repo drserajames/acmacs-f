@@ -600,10 +600,17 @@ def _map(
                 )
             preparations.append(Preparation(pr["designation"], pr["passage"]))
         substitutions = tuple(h.get("substitutions", ()))
-        no_sequence = h.get("no_sequence", "keep")
+        no_sequence = h.get("no_sequence", "")
         if not all(isinstance(s, str) for s in substitutions):
             raise ConfigError(f'{where} hide {h["name"]}: substitutions are strings, e.g. "159Y"')
-        if no_sequence not in NO_SEQUENCE_CHOICES:
+        if substitutions and not no_sequence:
+            # Design rule 4: the choice decides which viruses the page shows, so it is stated in
+            # the config, never defaulted. "keep" is a legitimate answer; it has to be written.
+            raise ConfigError(
+                f"{where} hide {h['name']}: a hide by sequence must say no_sequence: one of "
+                + ", ".join(NO_SEQUENCE_CHOICES)
+            )
+        if no_sequence and no_sequence not in NO_SEQUENCE_CHOICES:
             raise ConfigError(
                 f"{where} hide {h['name']}: no_sequence {no_sequence!r}: one of "
                 + ", ".join(NO_SEQUENCE_CHOICES)

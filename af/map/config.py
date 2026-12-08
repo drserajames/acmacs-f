@@ -225,8 +225,10 @@ class HideConfig:
 
     ``no_sequence`` says what happens to a point the sequence join found none for, which is the
     whole difficulty of hiding by sequence: af resolves a sequence for a fraction of some charts,
-    so a predicate alone draws viruses a transcribed list hides. It is a config choice, per map,
-    never a default buried in code:
+    so a predicate alone draws viruses a transcribed list hides. **A rule that carries
+    substitutions must say which**, and there is no default (design rule 4): the choice decides
+    which viruses a page shows, so it is written in the round's config where a person can read
+    it, not inherited from whatever the code happened to prefer.
 
     ``"keep"``
         draw them. The predicate is the only rule; what af cannot see, it does not hide.
@@ -248,7 +250,21 @@ class HideConfig:
     preparations: tuple[Preparation, ...] = ()
     preparations_file: Path | None = None
     substitutions: tuple[str, ...] = ()
-    no_sequence: str = "keep"
+    no_sequence: str = ""
+
+    def __post_init__(self) -> None:
+        """A predicate without its no-sequence choice is refused here, not only at config load,
+        so no caller can build one by leaving the argument out."""
+        if self.substitutions and not self.no_sequence:
+            raise ValueError(
+                f"hide {self.name!r} hides by sequence, so it must say no_sequence: one of "
+                + ", ".join(NO_SEQUENCE_CHOICES)
+            )
+        if self.no_sequence and not self.substitutions:
+            raise ValueError(
+                f"hide {self.name!r}: no_sequence is for a hide by sequence; this rule has no "
+                "substitutions"
+            )
 
     def load(self) -> tuple[str, ...]:
         """The designations, from the inline list or the file beside the config (may be empty
