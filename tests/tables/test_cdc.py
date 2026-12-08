@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from af.tables import cdc, identity
+from af.tables import cdc, identity, warnings
 from af.tables.model import Table
 from af.tables.rules import Rules
 
@@ -117,6 +117,43 @@ def test_flagged_rows_dropped_and_counted_t21(tmp_path, flag):
 def test_repeats_kept_as_readings_not_merged(tmp_path):
     rows = [row(titer_value="40"), row(titer_value="80")]
     assert read(tmp_path, rows).tables[0].titres == [[["40", "80"]]]
+
+
+def test_one_antigen_at_several_positions_keeps_a_row_per_position(tmp_path):
+    """Repeat tests of one preparation on the sheet: one antigen per ag_position, each later
+    position marked as repeating the first, so the chart can pool them back."""
+    rows = [
+        row(ag_position="3", titer_value="80"),
+        row(ag_position="1", titer_value="40"),
+        row(ag_position="2", ag_cdc_id="7", ag_strain_name="A/EXAMPLETOWN/02/2029"),
+        row(ag_position="5", titer_value="160"),
+    ]
+    (t,) = read(tmp_path, rows).tables
+    assert [(a.name[-6:], a.source["row"]) for a in t.antigens] == [
+        ("1/2029", 1),
+        ("2/2029", 2),
+        ("1/2029", 3),
+        ("1/2029", 5),
+    ]
+    assert t.titres == [[["40"]], [["160"]], [["80"]], [["160"]]]
+    first, _, second, third = t.antigens
+    assert first.source["repeated_rows"] == [3, 5]
+    assert second.source["repeats_row"] == third.source["repeats_row"] == 1
+    assert "repeats_row" not in first.source
+    marks = [w for w in t.warnings if "repeats row" in w]
+    assert len(marks) == 2 and all("kept, merged into it when charted" in w for w in marks)
+    assert {warnings.classify(w)[1] for w in marks} == {"repeat tests of one preparation"}
+
+
+def test_a_position_left_without_readings_is_not_marked(tmp_path):
+    rows = [row(ag_position="1", titer_value="40"), row(ag_position="2", titer_reportable="FALSE")]
+    (t,) = read(tmp_path, rows).tables
+    assert len(t.antigens) == 1 and "repeated_rows" not in t.antigens[0].source
+
+
+def test_a_position_that_is_not_a_number_is_an_error(tmp_path):
+    res = read(tmp_path, [row(ag_position="")])
+    assert res.tables == [] and "ag_position = ''" in res.errors[0]
 
 
 def test_pool_serum_dropped_mouse_tagged_t20(tmp_path):

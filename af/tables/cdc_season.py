@@ -12,6 +12,10 @@ These files differ from the main TSV, and the differences are stated, not papere
   cannot be told apart and become one table.
 - **No not-for-use flags.** Every row is read as reportable; each table's ``meta`` says
   ``"not_for_use_flags": "absent in source"`` and the run reports the count.
+- **No row positions.** The main TSV's ``ag_position`` lets its reader keep repeat rows of
+  one antigen apart (Sarah, 8 Dec 2026); these files have no such column, so several readings
+  of one antigen and serum cannot be placed in rows and stay pooled in one cell. Each table
+  that pools any says so in a warning, with the count: it is never silent.
 - **No harvest dates**, so ``passage_date`` is empty. Antigens therefore do not match the
   same virus in main-TSV tables (whose passages carry a harvest date) under ae's identity.
   A rule row with ``harvest_dates`` = ``from-tsv`` joins them (Sarah, Q83 (a); see
@@ -148,6 +152,10 @@ def _rule_for(row: dict[str, str], rules: list[Rule]) -> Rule | None:
     return None
 
 
+#: the warning for readings pooled because the file has no row positions (af.tables.warnings)
+POOLED_NO_ROWS = "cells hold several readings this file cannot place in rows (no row positions)"
+
+
 def _make_table(
     file: str, key: tuple[str, str, str], rows: list[dict[str, str]], rules: Rules
 ) -> Table:
@@ -185,6 +193,8 @@ def _make_table(
         titre = _titre(row, assay, rules)
         if titre is not None:
             cells.setdefault((ag_key, sr_key), []).append(titre)
+    if pooled := sum(1 for readings in cells.values() if len(readings) > 1):
+        warnings.append(f"{pooled} {POOLED_NO_ROWS}")
     ag_keys = [k for k in antigens if any((k, s) in cells for s in sera)]
     sr_keys = [s for s in sera if any((a, s) in cells for a in antigens)]
     return Table(

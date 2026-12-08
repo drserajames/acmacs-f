@@ -71,6 +71,7 @@ TOLERATED = {
     "passage with no closing parenthesis": r"has no closing parenthesis",
     "date read in the other order": r"is not [DMY]{3}; read as",
     "test date from an unlabelled cell": r"test date from an unlabelled cell",
+    "readings pooled: the file has no row positions": r"cannot place in rows \(no row positions\)",
 }
 #: review warnings with a name of their own (the rest of review is "unclassified")
 REVIEW = {
