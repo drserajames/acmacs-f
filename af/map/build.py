@@ -761,7 +761,17 @@ def _hide_by_sequence(
     hidden: dict[int, str],
     unsequenced: list[int],
 ) -> dict[str, Any]:
-    """Apply one rule's substitutions, filling ``hidden`` and ``unsequenced``; the counts."""
+    """Apply one rule's substitutions, filling ``hidden`` and ``unsequenced``; the counts.
+
+    The predicate is read through :meth:`ChartSequences.residues_at`, the one join the map's
+    colours come through, so a point hidden here is the point the map painted. A position is
+    answered only where every source agrees (02's rule): a point whose rows refused a name tie
+    still answers when its candidate records carry the same residue, which is 143 of 143 ties at
+    position 159 over the December folders, and the only route Sarah's "fix the missing
+    sequences" leaves that chooses no record. Where they differ, or where a protein does not
+    reach the position, the point is counted apart and left drawn: a predicate no one can answer
+    must not hide a point on no evidence.
+    """
     if sequences is None:
         raise BuildError(
             f"{cfg.folder}: hide {rule.name!r} hides by sequence, which needs the sequence join "
@@ -772,19 +782,24 @@ def _hide_by_sequence(
             f"{cfg.folder}: hide {rule.name!r}: the sequence join has "
             f"{len(sequences.antigens)} antigens, the chart {chart.n_antigens}"
         )
-    tested = matched = short = 0
-    for i, point in enumerate(sequences.antigens):
-        aa = point.amino_acids
-        if aa is None:
+    positions = tuple(pos for pos, _ in subs)
+    tested = matched = disputed = short = on_candidates = 0
+    for i, residues in enumerate(sequences.residues_at(positions)):
+        if residues is None:
             unsequenced.append(i)
             continue
-        if any(pos > len(aa) for pos, _ in subs):
-            # A sequence too short to hold the position cannot answer the question, so it is
-            # counted apart rather than read as "not this group".
-            short += 1
+        if not residues.answers(positions):
+            # One point, one count: a point unanswered for both reasons is counted under the
+            # disagreement, which is the one a person has to settle.
+            if any(pos in residues.disputed for pos in positions):
+                disputed += 1
+            else:
+                short += 1
             continue
         tested += 1
-        if all(aa[pos - 1] == want for pos, want in subs):
+        if residues.candidates > 1:
+            on_candidates += 1
+        if all(residues.at[pos] == want for pos, want in subs):
             hidden[i] = rule.name
             matched += 1
     if rule.no_sequence == "error" and unsequenced:
@@ -800,7 +815,9 @@ def _hide_by_sequence(
         "no_sequence": rule.no_sequence,
         "tested": tested,
         "hidden_by_sequence": matched,
+        "judged_on_agreeing_candidates": on_candidates,
         "no_sequence_points": len(unsequenced),
+        "sequence_disputed": disputed,
         "sequence_too_short": short,
     }
 

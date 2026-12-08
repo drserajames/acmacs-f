@@ -36,10 +36,11 @@ def _chart() -> Chart:
                  projections=[Projection(np.zeros((n, 2)))])  # fmt: skip
 
 
-def _sequences(*aa: str | None) -> ChartSequences:
-    """One PointSequence per antigen: a sequence, or no sequence with a reason."""
+def _sequences(*aa: str | None | tuple[str, ...]) -> ChartSequences:
+    """One PointSequence per antigen: a sequence, a tuple of tie candidates, or no sequence."""
     points = tuple(
-        PointSequence("EPI_X", None, a, "") if a is not None
+        PointSequence(None, None, None, "tie", "tie", a) if isinstance(a, tuple)
+        else PointSequence("EPI_X", None, a, "") if a is not None
         else PointSequence(None, None, None, "no sequence")
         for a in aa
     )  # fmt: skip
@@ -185,3 +186,53 @@ def test_config_refuses_a_list_beside_a_predicate_unless_it_says_so(tmp_path: Pa
 def test_config_refuses_the_designations_fallback_with_no_list(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="has none"):
         _load(tmp_path, '  substitutions = ["159Y"]\n  no_sequence = "designations"\n')
+
+
+def test_a_tie_whose_candidates_agree_is_judged_without_choosing_a_record() -> None:
+    """02's join answers a tie from its candidates where they agree, so the point is hidden on
+    evidence rather than skipped (143 of 143 December ties agree at their position)."""
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",))
+    out = apply_hides(_chart(), _cfg(rule), _sequences((WITH_159Y, WITH_159Y), WITHOUT, None))
+    report = out.reports[0]
+    assert sorted(out.hidden) == [0]
+    assert report["tested"] == 2
+    assert report["hidden_by_sequence"] == 1
+    assert report["judged_on_agreeing_candidates"] == 1
+    assert report["sequence_disputed"] == 0
+    assert report["no_sequence_points"] == 1
+
+
+def test_a_tie_whose_candidates_disagree_is_counted_apart_and_left_drawn() -> None:
+    """Nothing in the join decides such a point, and nothing here guesses: it is neither hidden
+    nor counted as tested, and it is reported, so a person can see there is a question."""
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",))
+    out = apply_hides(_chart(), _cfg(rule), _sequences((WITH_159Y, WITHOUT), WITH_159Y, WITHOUT))
+    report = out.reports[0]
+    assert sorted(out.hidden) == [1]
+    assert report["tested"] == 2
+    assert report["sequence_disputed"] == 1
+    assert report["judged_on_agreeing_candidates"] == 0
+    assert report["no_sequence_points"] == 0
+
+
+def test_a_point_both_disputed_and_short_is_counted_once_as_disputed() -> None:
+    """One point, one count, and the disagreement is the count a person has to settle."""
+    rule = HideConfig("159Y 300A", "r", DAY, substitutions=("159Y", "300A"))
+    # The candidates disagree at 159 and neither protein reaches 300; the two plain points
+    # answer both positions, so the counts cannot be read off the lengths alone.
+    long_f = WITHOUT + "A" * (300 - len(WITHOUT))
+    out = apply_hides(_chart(), _cfg(rule), _sequences((WITH_159Y, WITHOUT), long_f, long_f))
+    report = out.reports[0]
+    assert out.hidden == {}
+    assert report["sequence_disputed"] == 1
+    assert report["sequence_too_short"] == 0
+    assert report["tested"] == 2
+
+
+def test_a_tie_is_not_a_no_sequence_point_for_the_error_choice() -> None:
+    """no_sequence = "error" counts the points af knows nothing about. A tie its candidates
+    answer is not one of them, so the build is not refused on its account."""
+    rule = HideConfig("159Y", "r", DAY, substitutions=("159Y",), no_sequence="error")
+    out = apply_hides(_chart(), _cfg(rule), _sequences((WITH_159Y, WITH_159Y), WITHOUT, WITHOUT))
+    assert out.reports[0]["no_sequence_points"] == 0
+    assert sorted(out.hidden) == [0]
