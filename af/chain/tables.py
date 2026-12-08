@@ -164,12 +164,23 @@ def _check_markers(table: Table) -> None:
 
 
 def _refused(a: list[list[str]], b: list[list[str]]) -> int:
-    """Cells where pooling the two rows' readings makes the merge give `*` (``DROPPING``)."""
+    """Cells where pooling the two rows makes the merge give `*` (``DROPPING``) although each
+    row's own readings merge: both rows read the cell, and the disagreement is between them.
+    A cell one row cannot merge on its own (several readings in one row that disagree) says
+    nothing about the pair, and is reported by ``repeat_drops`` whichever way the rows go."""
     n = 0
     for x, y in zip(a, b, strict=True):
-        if len(x + y) > 1 and merge_titres([Titre.parse(r) for r in x + y])[1] in DROPPING:
+        if _reads(x) and _reads(y) and not _drops(x) and not _drops(y) and _drops(x + y):
             n += 1
     return n
+
+
+def _reads(readings: list[str]) -> bool:
+    return any(not Titre.parse(r).is_missing for r in readings)
+
+
+def _drops(readings: list[str]) -> bool:
+    return len(readings) > 1 and merge_titres([Titre.parse(r) for r in readings])[1] in DROPPING
 
 
 def _spread(a: list[list[str]], b: list[list[str]]) -> str:

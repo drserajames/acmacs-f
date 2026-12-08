@@ -422,3 +422,16 @@ def test_a_chart_cached_before_pooling_is_replaced(tmp_path):
     assert first[0].path.read_bytes() != pooled
     _, again = tables_from_store(tmp_path / "store", DATASET, inputs)
     assert again[0].path.read_bytes() == pooled
+
+
+def test_a_cell_one_row_cannot_merge_alone_does_not_split_the_pair():
+    """Several disagreeing readings within the first row make that cell `*` whatever the second
+    row says: that is not a disagreement between the rows, so they still pool."""
+    from af.chain.tables import table_chart_report
+
+    t = make_repeat_table(0, "80")
+    t.titres[0][2] = ["20", "1280"]  # the first row alone: SD of the logs 3 > 1.0
+    t.titres[-1][1] = []  # and the second row does not read serum 1 at all
+    made = table_chart_report(t)
+    assert len(made.merged) == 1 and made.distinct_marked == []
+    assert any("20 80 1280 → * (sd-too-big)" in d for d in made.drops)
