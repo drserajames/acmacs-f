@@ -97,6 +97,29 @@ def test_a_finished_job_shows_its_own_last_word(tmp_path: Path) -> None:
     assert row.endswith("PUBLISHED chains/x/y@abcdef0123456789 | JOB EXIT=0")
 
 
+def test_the_run_config_is_the_one_the_spec_names_not_a_fixed_run_toml(tmp_path: Path) -> None:
+    """A tree spec names ``run-<job>.toml``: its work and store come from that file, for the
+    job and for its check-only twin, even beside a ``run.toml`` that says otherwise."""
+    site, bin_ = _site_tree(tmp_path)
+    root = Path(site.root)
+    for name in ("tree-x", "tree-x-check"):
+        d = root / "ops" / name
+        d.mkdir()
+        (d / "JOB").write_text("104\n")
+        (d / "tree-x.toml").write_text('subtype = "h3"\nrun_config = "run-tree-x.toml"\n')
+        (d / "run-tree-x.toml").write_text(
+            f'[paths]\nwork = "{root}/work-tree"\nstore = "{root}/store-trees"\n'
+        )
+        (d / "run.toml").write_text(f'[paths]\nwork = "{root}/wrong"\nstore = "{root}/wrong"\n')
+    (root / "work-tree" / "trees" / "steps" / "001").mkdir(parents=True)
+    (root / "work-tree" / "trees" / "steps" / "001" / "step.json").write_text("{}")
+    _, _, found = status(site, "testsite", _local(bin_))
+    by = {job.name: job for job in found.jobs}
+    for name in ("tree-x", "tree-x-check"):
+        assert by[name].work == f"{root}/work-tree" and by[name].steps == "1"
+        assert by[name].store == f"{root}/store-trees"
+
+
 def test_the_probe_only_reads(tmp_path: Path) -> None:
     site, bin_ = _site_tree(tmp_path)
     root = Path(site.root)

@@ -58,7 +58,9 @@ os.makedirs(jobs, exist_ok=True)
 job = str(4242 + len([f for f in os.listdir(jobs) if "." not in f]))
 delay = os.environ.get("STUB_JOB_DELAY", "0")
 done = os.path.join(jobs, job + ".done")
-script = f"sleep {{delay}}; {{wrap}}; rc=$?; touch {{done}}; exit $rc"
+# SLURM runs the wrap as its own script, so its exit ends only the wrap (a subshell here), and
+# its exit status is what SLURM records (sacct ExitCode): kept in <job>.done.
+script = f"sleep {{delay}}; ( {{wrap}} ); rc=$?; echo $rc > {{done}}; exit $rc"
 # Detached, as SLURM runs it: its own session, so the submitting connection can die.
 proc = subprocess.Popen(
     ["bash", "-c", script], stdout=open(out.replace("%j", job), "w"),

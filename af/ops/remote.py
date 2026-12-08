@@ -14,9 +14,12 @@ from the site's release) that walks ``<root>/ops/*/``: every directory with a ``
 job af.ops submitted. For each it reports the scheduler's record (state, node, elapsed, limit,
 exit code), the last ``PUBLISHED`` / ``STOP`` / ``JOB EXIT`` lines of the job's output, and the
 steps its work area holds (the work area is read from the run config beside the spec, so a job
-on any store is found the same way). Then every job of ours still queued, so work that af.ops
-did not submit shows too. The probe ends with a marker; a probe that stops early is an error,
-never a short table.
+on any store is found the same way). The run config is the file the spec's ``run_config`` names
+(chain specs say ``run.toml``, tree specs ``run-<job>.toml``), read from the spec in the job's
+directory, ``<spec stem>.toml``, or for a check-only job ``<spec stem>-check``, the stem without
+``-check``; ``run.toml`` only for a spec that names none. Then every job of ours still queued,
+so work that af.ops did not submit shows too. The probe ends with a marker; a probe that stops
+early is an error, never a short table.
 
 Shown by default: jobs queued or running, and jobs submitted within ``--days`` (default 3) by
 the site's own clock; ``--all`` shows every one. No job list to keep up to date.
@@ -75,14 +78,17 @@ for d in "$R"/ops/*/; do
   [ -z "$s" ] || printf 'S\t%s\t%s\n' "$n" "$s"
   grep -E '^(PUBLISHED|STOP|JOB EXIT)' "$d/job-$j.out" 2>/dev/null | tail -3 \
     | while IFS= read -r line; do printf 'L\t%s\t%s\n' "$n" "$line"; done
-  w=$(sed -n 's/^work *= *"\([^"]*\)".*/\1/p' "$d/run.toml" 2>/dev/null | head -1)
+  sp="$d/$n.toml"; [ -f "$sp" ] || sp="$d/${n%-check}.toml"
+  rc=$(sed -n 's/^run_config *= *"\([^"]*\)".*/\1/p' "$sp" 2>/dev/null | head -1)
+  c="$d/${rc##*/}"; [ -n "$rc" ] || c="$d/run.toml"
+  w=$(sed -n 's/^work *= *"\([^"]*\)".*/\1/p' "$c" 2>/dev/null | head -1)
   if [ -n "$w" ] && [ -d "$w" ]; then
     k=$(find "$w" -name step.json -path '*/steps/*' 2>/dev/null | wc -l | tr -d ' ')
     printf 'W\t%s\t%s\t%s\n' "$n" "$w" "$k"
   elif [ -n "$w" ]; then
     printf 'W\t%s\t%s\t-\n' "$n" "$w"
   fi
-  st=$(sed -n 's/^store *= *"\([^"]*\)".*/\1/p' "$d/run.toml" 2>/dev/null | head -1)
+  st=$(sed -n 's/^store *= *"\([^"]*\)".*/\1/p' "$c" 2>/dev/null | head -1)
   [ -z "$st" ] || printf 'T\t%s\t%s\n' "$n" "$st"
 done
 @OUR_QUEUE@ | while IFS= read -r line; do printf 'Q\t%s\n' "$line"; done
@@ -263,7 +269,7 @@ def local_stores(paths: list[Path]) -> list[Path]:
     stores = list(paths)
     missing = [str(p) for p in stores if not (p / STORE_FILE).is_file()]
     if missing:
-        raise RemoteError(f"local_stores that are not stores here (no {STORE_FILE}): {missing}")
+        raise RemoteError(f"--held-in stores that are not stores here (no {STORE_FILE}): {missing}")
     return stores
 
 
