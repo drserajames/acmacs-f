@@ -16,7 +16,8 @@ previous wave's text, so every line has the same guards:
   ours are excluded (and a node pinned with ``--node`` that runs one is refused);
 - the copies are re-hashed on the site before the job is submitted;
 - the job runs ``python -m af.ops.job`` with the site's release, and ends its output with
-  ``JOB EXIT=<its status>``.
+  ``JOB EXIT=<its status>``, then exits with that status, so the scheduler's record (sacct
+  ``FAILED 1:0``) agrees with the output: a job that STOPs is never ``COMPLETED 0:0``.
 
 The job is submitted **detached** (no ``sbatch --wait``): its life never depends on the
 connection, which a sleeping laptop drops. The line then waits for it over that connection
@@ -213,7 +214,8 @@ def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
         "-c", str(shape.cpus), f"--mem={shape.memory_gb}G", "-t", str(shape.time_minutes),
         "-J", name, "-o", "job-%j.out",
     ]  # fmt: skip
-    return Plan(spec_path, files, remote, name, shape, sbatch, f'{job}; echo "JOB EXIT=$?"')
+    wrap = f'{job}; rc=$?; echo "JOB EXIT=$rc"; exit $rc'  # SLURM records the job's own status
+    return Plan(spec_path, files, remote, name, shape, sbatch, wrap)
 
 
 def launch_line(

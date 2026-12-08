@@ -128,6 +128,18 @@ def test_a_failed_job_is_a_failed_line(weekly, tmp_path) -> None:
     done = run(command, env)
     assert "STOP: 1 check(s) failed" in done.stdout and "JOB EXIT=1" in done.stdout
     assert done.returncode != 0
+    # the scheduler records the job's own status, not the echo's (sacct said COMPLETED 0:0
+    # for jobs that STOPped, 05, 8 Dec)
+    assert (tmp_path / "jobs" / "4242.done").read_text().strip() == "1"
+
+
+def test_a_job_that_succeeds_exits_zero_for_the_scheduler(weekly, tmp_path) -> None:
+    spec = absolute(weekly)
+    site, env = make_site(tmp_path)
+    command = line.launch_line(spec, line.load_site(site), check_only=True).rsplit("\n", 2)[-2]
+    done = run(command, env)
+    assert "JOB EXIT=0" in done.stdout and done.returncode == 0
+    assert (tmp_path / "jobs" / "4242.done").read_text().strip() == "0"
 
 
 def test_pinned_files_under_the_spec_are_sent_and_rehashed(weekly, tmp_path) -> None:
