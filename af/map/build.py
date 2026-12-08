@@ -74,7 +74,7 @@ from af.map.curate import (
 from af.map.curate import apply_moves as curate_moves
 from af.map.curate import apply_moves_to as curate_moves_to
 from af.map.editor import editor_path, save_name
-from af.map.figure import chart_points
+from af.map.figure import chart_points, unparsed_passages
 from af.map.finish import EditorRequest, finish_map, shared_frame
 from af.map.hand import load_hand_labels
 from af.map.labels import LabelAbbreviations, label_text
@@ -1443,6 +1443,11 @@ def build_map(
         chart, xy, labels=labels, sequenced=sequenced, hidden=hidden, sequences=sequences,
         column_bases=column_bases, dot_states=[d.state for d in dots] if dots else None,
     )  # fmt: skip
+    passages = unparsed_passages(points)
+    if passages["no_passage"] or passages["unreadable"]:
+        # counted, never guessed at: such a point cannot be coloured by passage or paired with a
+        # serology row, and one of them cost a day in December (Q511)
+        decisions["passages"] = passages
     unpainted = unpainted_clades(chart, points, dots, scheme.name)
     if unpainted:
         decisions["unpainted_clades"] = unpainted

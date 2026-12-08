@@ -226,6 +226,32 @@ def chart_points(
     return points
 
 
+def unparsed_passages(points: list[PointIn]) -> dict[str, int]:
+    """How many of a map's points carry a passage af could not read, split by which it is.
+
+    A point whose passage af never parsed can be neither coloured by passage nor paired with a
+    serology row, so it is counted rather than left to be noticed on a page (design rule 1).
+    Two causes, kept apart because only one is a gap in af: ``no_passage`` is a point with
+    nothing recorded, and ``unreadable`` is a string af holds and did not classify.
+
+    A count only: nothing here classifies a passage or changes what is drawn. It reports the
+    classifier the map actually uses (:func:`af.map.vaccines.passage_class`), which is not the
+    rule-driven one the stored tables record — 9 antigens of 75,085 differed over the December
+    charts (00-v40, 8 December 2026: measure and count, do not reclassify before TC1).
+    """
+    counts = {"points": len(points), "no_passage": 0, "unreadable": 0, "hidden": 0}
+    for p in points:
+        if p.passage_class is not None:
+            continue
+        if (p.passage or "").strip():
+            counts["unreadable"] += 1
+        else:
+            counts["no_passage"] += 1
+        if p.hide is not None:
+            counts["hidden"] += 1
+    return counts
+
+
 def _unsequenced_why(
     i: int,
     sequenced: Sequence[bool],
