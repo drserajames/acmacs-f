@@ -49,11 +49,12 @@ from af.map.addenda import (
     load_addenda,
     run_addenda,
 )
-from af.map.colouring import MapColouringError, StoreColours
+from af.map.colouring import ChartSequences, MapColouringError, StoreColours
 from af.map.config import (
     RECORDED,
     TARGET_SHIPPED,
     FrameShiftConfig,
+    HideConfig,
     MapConfig,
     MapsConfig,
     MoveToConfig,
@@ -639,10 +640,40 @@ def check_moves_to(
     return out
 
 
-def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
-    """Named hides, by designation. Every listed designation must match, or the build fails:
-    a hide list that silently stops matching is how the old index-based hides went wrong."""
+@dataclass(frozen=True)
+class HideResult:
+    """What the hide rules did: the hidden antigens, and a report per rule for the provenance.
+
+    ``reports`` is what a reader needs to believe the hides without rerunning them (design rule
+    9): how many points each rule tested, hid, and could not judge, and for a sequence hide with
+    a list, how the two agreed.
+    """
+
+    hidden: dict[int, str]
+    reports: list[dict[str, Any]]
+
+
+def hidden_by_rules(
+    chart: Chart, cfg: MapConfig, sequences: ChartSequences | None = None
+) -> dict[int, str]:
+    """The hidden antigens alone; :func:`apply_hides` also returns the counts."""
+    return apply_hides(chart, cfg, sequences).hidden
+
+
+def apply_hides(
+    chart: Chart, cfg: MapConfig, sequences: ChartSequences | None = None
+) -> HideResult:
+    """Hides by sequence and by name. Every listed designation must match, or the build fails:
+    a hide list that silently stops matching is how the old index-based hides went wrong.
+
+    A rule with ``substitutions`` hides by SEQUENCE (Sarah, Q488, 7 December 2026: "af should
+    hide by sequence"), reading the same join the colours come from, so a map that is not
+    store-coloured cannot carry one. Its ``no_sequence`` setting decides the points af has no
+    sequence for, because a predicate alone draws viruses a transcribed list hides, and on some
+    charts af resolves a sequence for a fifth of the antigens (:class:`HideConfig`).
+    """
     hidden: dict[int, str] = {}
+    reports: list[dict[str, Any]] = []
     by_designation: dict[str, list[int]] = {}
     for i, a in enumerate(chart.antigens):
         by_designation.setdefault(designation(a), []).append(i)
@@ -652,17 +683,39 @@ def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
     for rule in cfg.hides:
         try:
             wanted, preparations = rule.load(), rule.load_preparations()
+            subs = rule.load_substitutions()
         except ValueError as exc:
             raise BuildError(f"{cfg.folder}: {exc}") from exc
+        report: dict[str, Any] = {
+            "name": rule.name,
+            "reason": rule.reason,
+            "decided": rule.decided.isoformat(),
+            "count": len(wanted),
+        }
+        unsequenced: list[int] = []
+        if subs:
+            report.update(_hide_by_sequence(chart, cfg, rule, subs, sequences, hidden, unsequenced))
+        by_sequence = bool(subs)
+        # With a predicate, the list speaks only for the points af has no sequence for; the
+        # config said so (no_sequence = "designations"), and a list entry on a sequenced point is
+        # counted as confirming or contradicting the predicate, never silently applied.
+        listed_rows = set(unsequenced) if by_sequence else None
         missing = [d for d in wanted if d not in by_designation]
         if missing:
             raise BuildError(
                 f"{cfg.folder}: hide {rule.name!r} lists {len(missing)} designation(s) that match "
                 f"no antigen, e.g. {missing[0]!r}"
             )
+        confirmed = contradicted = from_list = 0
         for d in wanted:
             for i in by_designation[d]:
-                hidden[i] = rule.name
+                if listed_rows is None or i in listed_rows:
+                    hidden[i] = rule.name
+                    from_list += 1
+                elif hidden.get(i) == rule.name:
+                    confirmed += 1
+                else:
+                    contradicted += 1
         # one named preparation, one antigen: a selector that matches none, or several it cannot
         # tell apart, is an error, so it can neither rot nor silently take a twin with it
         for prep in preparations:
@@ -673,8 +726,100 @@ def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
                     f"passage {prep.passage!r}, which matches {len(rows)} antigens; it must "
                     "match exactly one"
                 )
-            hidden[rows[0]] = rule.name
-    return hidden
+            if listed_rows is None or rows[0] in listed_rows:
+                hidden[rows[0]] = rule.name
+                from_list += 1
+            elif hidden.get(rows[0]) == rule.name:
+                confirmed += 1
+            else:
+                contradicted += 1
+        if by_sequence:
+            report.update(
+                {"hidden_from_list": from_list, "list_confirmed": confirmed,
+                 "list_contradicted": contradicted}
+            )  # fmt: skip
+            if contradicted:
+                # Unprecedented where it has been measured (957 names at TC1, 339 on another
+                # folder, no disagreement), so it is an error rather than a line in a report: the
+                # list and the sequences disagree about a virus af can see, and a person must say
+                # which is right.
+                raise BuildError(
+                    f"{cfg.folder}: hide {rule.name!r}: {contradicted} listed designation(s) are "
+                    "NOT hidden by the substitutions, on points af has a sequence for; the list "
+                    "and the sequence join disagree"
+                )
+        reports.append(report)
+    return HideResult(hidden, reports)
+
+
+def _hide_by_sequence(
+    chart: Chart,
+    cfg: MapConfig,
+    rule: HideConfig,
+    subs: tuple[tuple[int, str], ...],
+    sequences: ChartSequences | None,
+    hidden: dict[int, str],
+    unsequenced: list[int],
+) -> dict[str, Any]:
+    """Apply one rule's substitutions, filling ``hidden`` and ``unsequenced``; the counts.
+
+    The predicate is read through :meth:`ChartSequences.residues_at`, the one join the map's
+    colours come through, so a point hidden here is the point the map painted. A position is
+    answered only where every source agrees (02's rule): a point whose rows refused a name tie
+    still answers when its candidate records carry the same residue, which is 143 of 143 ties at
+    position 159 over the December folders, and the only route Sarah's "fix the missing
+    sequences" leaves that chooses no record. Where they differ, or where a protein does not
+    reach the position, the point is counted apart and left drawn: a predicate no one can answer
+    must not hide a point on no evidence.
+    """
+    if sequences is None:
+        raise BuildError(
+            f"{cfg.folder}: hide {rule.name!r} hides by sequence, which needs the sequence join "
+            "the colours come from; this map has no store colouring"
+        )
+    if len(sequences.antigens) != chart.n_antigens:
+        raise BuildError(
+            f"{cfg.folder}: hide {rule.name!r}: the sequence join has "
+            f"{len(sequences.antigens)} antigens, the chart {chart.n_antigens}"
+        )
+    positions = tuple(pos for pos, _ in subs)
+    tested = matched = disputed = short = on_candidates = 0
+    for i, residues in enumerate(sequences.residues_at(positions)):
+        if residues is None:
+            unsequenced.append(i)
+            continue
+        if not residues.answers(positions):
+            # One point, one count: a point unanswered for both reasons is counted under the
+            # disagreement, which is the one a person has to settle.
+            if any(pos in residues.disputed for pos in positions):
+                disputed += 1
+            else:
+                short += 1
+            continue
+        tested += 1
+        if residues.candidates > 1:
+            on_candidates += 1
+        if all(residues.at[pos] == want for pos, want in subs):
+            hidden[i] = rule.name
+            matched += 1
+    if rule.no_sequence == "error" and unsequenced:
+        raise BuildError(
+            f"{cfg.folder}: hide {rule.name!r} hides by sequence and af has no sequence for "
+            f"{len(unsequenced)} antigen(s) of {chart.n_antigens}; the rule says "
+            'no_sequence = "error". Give the rule a list and no_sequence = "designations", or '
+            'say "keep" to draw them'
+        )
+    return {
+        "substitutions": list(rule.substitutions),
+        "numbering": sequences.numbering,
+        "no_sequence": rule.no_sequence,
+        "tested": tested,
+        "hidden_by_sequence": matched,
+        "judged_on_agreeing_candidates": on_candidates,
+        "no_sequence_points": len(unsequenced),
+        "sequence_disputed": disputed,
+        "sequence_too_short": short,
+    }
 
 
 def recorded_orientation(chart: Chart, cfg: MapConfig) -> Orientation:
@@ -1191,17 +1336,22 @@ def build_map(
         flags.extend(near_cap_flags("block", b.name, True, result_b.checks))
         decisions.setdefault("blocks", []).append({**result_b.report(rule_b), "applied": True})
 
-    hidden = hidden_by_rules(chart, cfg)
+    # A hide by sequence reads the same join the colours come from, so it is read once, here, and
+    # only when a rule asks for it: an unused join would cost every map a store read.
+    hide_sequences: ChartSequences | None = None
+    if any(r.substitutions for r in cfg.hides):
+        if colours is None:
+            raise BuildError(
+                f"{cfg.folder}: a hide by sequence needs store colouring, and this map has none"
+            )
+        try:
+            hide_sequences = colours.for_sequences(chart)
+        except (MapColouringError, ValueError) as exc:
+            raise BuildError(f"{cfg.folder}: hide by sequence: {exc}") from exc
+    hide_result = apply_hides(chart, cfg, hide_sequences)
+    hidden = hide_result.hidden
     if cfg.hides:
-        decisions["hides"] = [
-            {
-                "name": r.name,
-                "reason": r.reason,
-                "decided": r.decided.isoformat(),
-                "count": len(r.load()),
-            }
-            for r in cfg.hides
-        ]
+        decisions["hides"] = hide_result.reports
 
     # The stress of the layout this map draws, recorded for the comparison against the shipped
     # map's own stress (af.report.compare.maps.stress_change). Measured after curation has moved
