@@ -51,7 +51,7 @@ from typing import Any
 from af.store import ExternalInput, PathsConfig, Provenance, Store, Work
 from af.util.config import load_config
 
-from . import archive, cdc, identity, ids, warnings
+from . import archive, cdc, collisions, identity, ids, warnings
 from .model import Table
 from .passage import PassageParser
 from .reader import file_date as _file_date
@@ -192,8 +192,10 @@ def update(
     tables, report, errors = _read_all(staged, rules)
     report[:0] = staging
     tables, repeats = exact_repeats(tables)
+    collided = collisions.add(tables)
     report.append(f"tests entered twice (dropped, the first kept): {len(repeats)}")
     report.extend(f"  {line}" for line in repeats)
+    report.append(f"antigen rows sharing one chart identity (review, listed below): {collided}")
     errors.extend(identity.assign(tables, previous))
     shape_counts, shape_flags = ids.check(tables, rules)
     report.extend(rules.usage_report())

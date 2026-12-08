@@ -26,12 +26,14 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 
+from .collisions import SHARE_IDENTITY
 from .model import Table
 
 APPLIED = {
     "name rewritten by a name_rewrites rule": r"rewritten .* by name_rewrites",
     "two-digit year read within the test year": r"two-digit year .* read as",
-    "repeated rows of one sample merged": r"repeats row \d+; readings merged",
+    # "readings merged": stored tables read before 8 Dec 2026, when the reader pooled the rows
+    "repeat tests of one preparation": r"repeats row \d+; (readings merged|kept, merged into it)",
     "serum named by a strain_aliases rule": r"named by strain_aliases",
     "cell repaired by a cell_fixes rule": r"fixed as .* by cell_fixes",
     "reference panel ended by a reference_panels rule": r"are test antigens \(reference_panels",
@@ -70,6 +72,10 @@ TOLERATED = {
     "date read in the other order": r"is not [DMY]{3}; read as",
     "test date from an unlabelled cell": r"test date from an unlabelled cell",
 }
+#: review warnings with a name of their own (the rest of review is "unclassified")
+REVIEW = {
+    "two antigen rows share one chart identity": SHARE_IDENTITY,
+}
 UNPARSED = re.compile(r"name '(.*)': expected type/location/isolate/year")
 STRAIN_LIKE = re.compile(r"\s*[AB]\s*/", re.IGNORECASE)
 
@@ -86,6 +92,9 @@ def classify(warning: str) -> tuple[str, str]:
     for kind, pattern in TOLERATED.items():
         if re.search(pattern, warning):
             return "tolerated", kind
+    for kind, pattern in REVIEW.items():
+        if re.search(pattern, warning):
+            return "review", kind
     return "review", "unclassified"
 
 
