@@ -31,6 +31,16 @@ builder:
   is "seeded"); it is recorded as ``seeds`` and listed apart in the manifest, and is not followed
   upstream (its tables are the seed's inputs, not the figure's). Any other older version a chain
   cites is an input as before, under the one-version rule;
+- treats the version a tree was **relabelled from** as the tree's lineage, not as a second
+  version: af.tree.relabel renames a published tree's clades at another clade pin (Q498:
+  "relabel, never rebuild") and publishes the result into the same dataset, citing the source
+  among its inputs. Only the exact record counts: a ``trees.relabel`` step whose
+  ``parameters.relabelled_from`` names a version of the same dataset that the relabel cites as
+  an input, all four ref fields equal. It is recorded as ``relabels`` and listed apart in the
+  manifest, need not be CURRENT (the relabel superseded it) but must resolve, and IS followed
+  upstream: it is the real tree build, so its inputs stay under the figure. A relabel record
+  naming its own dataset but citing no such input is refused; reached any other way, the source
+  is an input as before;
 - writes the report manifest in the store's snapshot format (``af.store.write_manifest``), which
   is what "reproduce this report" starts from.
 
@@ -136,6 +146,10 @@ class StoreUse:
     # version that records it and the slots resting on that chain: lineage, so neither in refs
     # nor followed upstream, and need not be CURRENT; it must resolve.
     seeds: dict[StoreRef, tuple[StoreRef, list[str]]] = field(default_factory=dict)
+    # The version each relabelled tree was relabelled from (:func:`recorded_relabel`) -> the
+    # relabel that records it and the slots resting on it: lineage, so not in refs and need not
+    # be CURRENT, but followed upstream (the source is the tree build); it must resolve.
+    relabels: dict[StoreRef, tuple[StoreRef, list[str]]] = field(default_factory=dict)
 
     def all_refs(self) -> list[StoreRef]:
         """Every version the report rests on: its own, then the pinned-only older ones."""
@@ -166,6 +180,10 @@ class StoreUse:
                 str(ref): {"into": str(into), "slots": slots}
                 for ref, (into, slots) in sorted(self.seeds.items(), key=lambda kv: str(kv[0]))
             },
+            "relabels": {
+                str(ref): {"into": str(into), "slots": slots}
+                for ref, (into, slots) in sorted(self.relabels.items(), key=lambda kv: str(kv[0]))
+            },
         }
 
 
@@ -177,13 +195,15 @@ def write_report_manifest(path: Path, use: StoreUse, description: str) -> Path:
     """The report manifest: the store's snapshot document of the report's own versions, plus
     ``pinned``: each older version reached only through pinned slots, with those slots, and
     ``compared``: each version a figure only compares with, with the slots that cite it, and
-    ``seeded``: each version a drawn chain was seeded from, with that chain and its slots.
+    ``seeded``: each version a drawn chain was seeded from, with that chain and its slots, and
+    ``relabelled``: each tree version a relabel was made from, with that relabel and its slots.
 
     A snapshot names one version per dataset (af.store refuses repeats), so the pinned older
     versions sit beside ``refs``, not in it; together they are every version the report rests
     on. The compared and seed versions are not inputs, so they are listed apart, where nobody
-    takes them for one. With no pins, comparisons or seeds the document is exactly the snapshot
-    format.
+    takes them for one. The relabelled sources are not the report's versions either (the relabel
+    is), so they are listed apart too. With no pins, comparisons, seeds or relabels the document
+    is exactly the snapshot format.
     """
     document = refs_document(use.refs, description)
     if use.pinned_versions:
@@ -200,6 +220,11 @@ def write_report_manifest(path: Path, use: StoreUse, description: str) -> Path:
         document["seeded"] = [
             {"store": ref.to_json(), "into": into.to_json(), "slots": slots}
             for ref, (into, slots) in sorted(use.seeds.items(), key=lambda kv: str(kv[0]))
+        ]
+    if use.relabels:
+        document["relabelled"] = [
+            {"store": ref.to_json(), "into": into.to_json(), "slots": slots}
+            for ref, (into, slots) in sorted(use.relabels.items(), key=lambda kv: str(kv[0]))
         ]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
@@ -349,6 +374,48 @@ def recorded_seed(store: Store, ref: StoreRef) -> StoreRef | None:
     return None
 
 
+# af.tree.relabel.STEP, named here so the report does not import the tree pipeline; a test holds
+# the two equal.
+RELABEL_STEP = "trees.relabel"
+
+
+def recorded_relabel(store: Store, ref: StoreRef) -> StoreRef | None:
+    """The tree version ``ref`` was relabelled from, exactly as its record names it, or None.
+
+    af.tree.relabel publishes a relabelled tree into its source's own dataset and cites the
+    source among its inputs (Q498), so a report following inputs upstream would find two
+    versions of one tree under the figure. The source is the relabel's lineage. Only the record
+    counts: PROVENANCE ``step`` "trees.relabel", ``parameters.relabelled_from`` naming a version
+    of ``ref``'s own dataset, and exactly one input equal to it in all four fields. A source in
+    another dataset is not lineage (None: any older version of this dataset cited stays an input).
+    A relabel record that names its own dataset but whose inputs do not cite it exactly once is
+    refused, as is one that names no source.
+    """
+    if ref.kind != "trees":
+        return None
+    record = json.loads((store.resolve(ref) / PROVENANCE).read_text())
+    if record.get("step") != RELABEL_STEP:
+        return None
+    source = (record.get("parameters") or {}).get("relabelled_from")
+    try:
+        parent = StoreRef.from_json(source) if isinstance(source, dict) else None
+    except (StoreError, KeyError, TypeError) as err:
+        raise ProvenanceError(f"{ref}: relabelled_from is not a store ref: {err}") from err
+    if parent is None:
+        raise ProvenanceError(
+            f"{ref}: a {RELABEL_STEP} record whose relabelled_from names no version: {source!r}"
+        )
+    if (parent.kind, parent.dataset) != (ref.kind, ref.dataset):
+        return None
+    cited = [up for up in upstream_refs(store, ref) if up == parent]
+    if len(cited) != 1:
+        raise ProvenanceError(
+            f"{ref}: relabelled from {parent}, which its inputs cite {len(cited)} time(s) with "
+            "that manifest_sha256; a relabel cites its source exactly once"
+        )
+    return parent
+
+
 def clades_label_only(
     store: Store, clades: StoreRef, read: dict[str, StoreRef], use: StoreUse
 ) -> StoreRef | None:
@@ -493,20 +560,27 @@ def expand_upstream(
     (STORE-LAYOUT: "which trees, chains and tables it was built from").
     """
     by_dataset: dict[tuple[str, str], dict[StoreRef, set[str]]] = {}
-    queue = [(ref, slot) for ref in use.refs for slot in use.used_by[(ref.kind, ref.dataset)]]
-    queue += [(ref, slot) for ref, slots in use.pinned_versions.items() for slot in slots]
+    # (ref, slot, reached as a relabel's source): a source is walked like any input but is not
+    # one of the report's versions; reached any other way too, it is (the one-version rule).
+    queue = [
+        (ref, slot, False) for ref in use.refs for slot in use.used_by[(ref.kind, ref.dataset)]
+    ]
+    queue += [(ref, slot, False) for ref, slots in use.pinned_versions.items() for slot in slots]
     read = {ref.dataset: ref for ref in use.refs if ref.kind == "sequences"}
     labels: dict[StoreRef, StoreRef | None] = {}
     exports: dict[StoreRef, StoreRef | None] = {}
     seeds: dict[StoreRef, StoreRef | None] = {}
     seeded: dict[StoreRef, tuple[StoreRef, set[str]]] = {}
-    seen: set[tuple[StoreRef, str]] = set()
+    relabels: dict[StoreRef, StoreRef | None] = {}
+    relabelled: dict[StoreRef, tuple[StoreRef, set[str]]] = {}
+    seen: set[tuple[StoreRef, str, bool]] = set()
     while queue:
-        ref, slot = queue.pop()
-        if (ref, slot) in seen:
+        ref, slot, source = queue.pop()
+        if (ref, slot, source) in seen:
             continue
-        seen.add((ref, slot))
-        by_dataset.setdefault((ref.kind, ref.dataset), {}).setdefault(ref, set()).add(slot)
+        seen.add((ref, slot, source))
+        if not source:
+            by_dataset.setdefault((ref.kind, ref.dataset), {}).setdefault(ref, set()).add(slot)
         if ref.kind == "clades" and ref not in labels:
             labels[ref] = clades_label_only(store, ref, read, use)
         label_only = labels.get(ref)
@@ -519,8 +593,16 @@ def expand_upstream(
         seed = seeds.get(ref)
         if seed is not None:
             seeded.setdefault(seed, (ref, set()))[1].add(slot)
-        queue.extend((up, slot) for up in upstream_refs(store, ref) if up not in (label_only, seed))
+        if ref.kind == "trees" and ref not in relabels:
+            relabels[ref] = recorded_relabel(store, ref)
+        parent = relabels.get(ref)
+        if parent is not None:
+            relabelled.setdefault(parent, (ref, set()))[1].add(slot)
+            queue.append((parent, slot, True))
+        skip = (label_only, seed, parent)
+        queue.extend((up, slot, False) for up in upstream_refs(store, ref) if up not in skip)
     use.seeds = {seed: (into, sorted(slots)) for seed, (into, slots) in seeded.items()}
+    use.relabels = {p: (into, sorted(slots)) for p, (into, slots) in relabelled.items()}
     use.pinned_resolved_by_current = []
     chosen, use.pinned_versions = one_version_each(
         by_dataset, pinned or set(), "under", store.current, use.pinned_resolved_by_current
@@ -546,7 +628,7 @@ def check_against_store(
         raise ProvenanceError(f"{len(problems)} store problem(s):\n  " + "\n  ".join(problems))
     pinned = {slot for slot, r in figs.items() if r.pinned}
     expand_upstream(use, store, pinned, export_records)
-    problems = check_refs(store, [*use.all_refs(), *use.seeds], deep=deep)
+    problems = check_refs(store, [*use.all_refs(), *use.seeds, *use.relabels], deep=deep)
     for ref in use.refs:
         try:
             current = store.current(ref.kind, ref.dataset)
