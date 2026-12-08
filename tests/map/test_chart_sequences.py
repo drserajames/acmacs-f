@@ -12,6 +12,7 @@ from af.chart.model import Antigen, Chart, Serum, Titres
 from af.clades.sequence import AlignedSequence
 from af.map.colouring import (
     AA_NUMBERING,
+    NO_AF_ROW,
     NO_AMINO_ACIDS,
     NO_RECORD,
     NO_SEQUENCE,
@@ -19,6 +20,7 @@ from af.map.colouring import (
     ChartSequences,
     MapColouringError,
     PointSequence,
+    Residues,
     StoreColours,
 )
 from af.map.vaccine_colours import StrainRecord
@@ -136,6 +138,116 @@ def test_the_reasons_are_counted_and_the_versions_recorded(
         ("clades", "h3"),
     ]
     assert p["matching_rules"] and p["pins"] == {}
+
+
+def tie(*proteins: str) -> PointSequence:
+    """A point whose rows refused a name tie, with the candidates' proteins."""
+    return PointSequence(None, None, None, TIE, candidates=proteins)
+
+
+def sequences_of(*antigens: PointSequence) -> ChartSequences:
+    return ChartSequences(AA_NUMBERING, antigens, (), {})
+
+
+def test_a_position_every_tie_candidate_agrees_on_is_answered_without_choosing_a_record() -> None:
+    """The point of the rule: af declines to say which virus a tied point is, and a position
+    needs no such choice when every candidate carries the same residue there."""
+    got = sequences_of(
+        PointSequence("EPI_1", "A1", PROTEIN, "", how="matched"),
+        tie(PROTEIN, PROTEIN),
+    )
+    matched, tied = got.residues_at((194, 195))
+    assert matched is not None and tied is not None
+    # one path for both: a matched point answers from its own protein, a tie from its candidates
+    assert dict(matched.at) == dict(tied.at) == {194: "N", 195: "Q"}
+    assert (matched.candidates, matched.how) == (1, "matched")
+    assert (tied.candidates, tied.how) == (2, TIE)
+    assert tied.disputed == () and tied.short == ()
+    assert tied.answers((194, 195)) and not tied.answers((194, 196, 999))
+
+
+def test_a_position_the_candidates_answer_differently_is_disputed_never_guessed() -> None:
+    """PROTEIN and OTHER differ at 196 (T, S) and agree at 194. The candidates' own order must
+    not decide it: a tie's ranked pick is for colouring, and a residue is not ranked."""
+    (tied,) = sequences_of(tie(PROTEIN, OTHER)).residues_at((194, 196))
+    assert tied is not None
+    assert dict(tied.at) == {194: "N"}  # 196 is NOT answered, either way round
+    assert tied.disputed == (196,) and tied.candidates == 2
+    assert not tied.answers((196,)) and not tied.answers((194, 196))
+    # and the other way round: the first candidate is not the answer either
+    (swapped,) = sequences_of(tie(OTHER, PROTEIN)).residues_at((196,))
+    assert swapped is not None and dict(swapped.at) == {} and swapped.disputed == (196,)
+
+
+def test_a_position_past_the_end_of_a_protein_is_short_not_an_answer() -> None:
+    """A protein that does not reach the position cannot answer: counted apart, so a caller
+    never reads "too short" as "not this residue" and hides or draws on no evidence."""
+    short_protein = PROTEIN[:100]
+    (one,) = sequences_of(PointSequence("EPI_1", "A1", short_protein, "")).residues_at((50, 194))
+    assert one is not None
+    assert dict(one.at) == {50: "A"} and one.short == (194,) and one.disputed == ()
+    # one short candidate is enough: the tie cannot answer 194 even though the other reaches it
+    (tied,) = sequences_of(tie(PROTEIN, short_protein)).residues_at((194,))
+    assert tied is not None and tied.short == (194,) and dict(tied.at) == {}
+
+
+def test_a_point_with_nothing_to_read_answers_nothing_at_all() -> None:
+    """None, not an empty answer: what to do with such a point is the caller's rule (a hide's
+    no_sequence setting), and an empty Residues would read as "no position matched"."""
+    got = sequences_of(
+        PointSequence(None, None, None, NO_SEQUENCE),
+        PointSequence(None, None, None, NO_AF_ROW),
+        PointSequence("EPI_2", "A2", None, NO_AMINO_ACIDS),
+        tie(),  # a tie whose candidate records the version holds no aligned protein for
+    )
+    assert got.residues_at((194,)) == (None, None, None, None)
+
+
+def test_a_position_asked_for_twice_is_answered_once() -> None:
+    (tied,) = sequences_of(tie(PROTEIN, OTHER)).residues_at((196, 196, 194))
+    assert tied is not None and tied.disputed == (196,) and dict(tied.at) == {194: "N"}
+
+
+def test_the_tie_candidates_are_counted_in_the_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Design rule 1. Not an agreement count: agreement is per position, so only the caller that
+    names the positions can count it."""
+    colours, chart = setup(tmp_path, monkeypatch)
+    colours._aligned = AlignedSequences(
+        {
+            ("EPI_1", "A1"): AlignedSequence(PROTEIN),
+            ("EPI_7", "A7"): AlignedSequence(PROTEIN),
+            ("EPI_8", "A8"): AlignedSequence(OTHER),
+        }
+    )
+    got = colours.for_sequences(chart)
+    assert got.provenance["tie_candidates"] == {"points": 1, "records": 2}
+    # the tie is still a tie: no protein is synthesised for it, whatever its candidates agree on
+    tied = got.antigens[3]
+    assert (tied.amino_acids, tied.reason) == (None, TIE)
+    assert tied.candidates == (PROTEIN, OTHER)
+    answered = got.residues_at((194, 196))
+    assert answered[3] is not None and dict(answered[3].at) == {194: "N"}
+    assert answered[3].disputed == (196,)
+
+
+def test_a_tie_whose_candidates_have_no_aligned_protein_offers_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fixture's alignments hold neither candidate, so the point answers nothing rather than
+    appearing to agree on an empty set of sources."""
+    colours, chart = setup(tmp_path, monkeypatch)
+    got = colours.for_sequences(chart)
+    assert got.antigens[3].candidates == ()
+    assert got.provenance["tie_candidates"] == {"points": 0, "records": 0}
+    assert got.residues_at((194,))[3] is None
+
+
+def test_a_point_with_a_sequence_never_carries_tie_candidates() -> None:
+    with pytest.raises(MapColouringError, match="a point with a sequence has no tie candidates"):
+        PointSequence("EPI_1", "A1", PROTEIN, "", candidates=(PROTEIN,))
+    assert Residues(at={}).candidates == 0
 
 
 def test_a_point_carries_a_sequence_or_a_reason_never_both_nor_neither() -> None:
