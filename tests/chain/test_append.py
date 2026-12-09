@@ -296,5 +296,5 @@ def test_a_moved_sequence_decision_is_named_in_the_settings_refusal():
     now = {"rules": [1], "removed": [["antigen", "TEST-2 E1", "tie-none-matched"]]}
     text = _setting_detail("select_by_sequence", was, now)
     assert "2 decision(s) moved" in text
-    assert "now removed: antigen | TEST-2 E1 | tie-none-deleted" in text
-    assert "now kept: antigen | TEST-1 E1 | not-deleted" in text
+    assert "now removed: antigen | TEST-2 E1 | tie-none-matched" in text
+    assert "now kept: antigen | TEST-1 E1 | not-matched" in text
