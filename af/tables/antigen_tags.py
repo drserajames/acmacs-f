@@ -41,17 +41,27 @@ ROWS = ("reference", "any")
 def not_applicable(tables: list[Table], rule: Rule) -> bool:
     """Could this rule's window have covered anything in this corpus?
 
-    A dated rule whose window starts after the LAST table its lab and subtype could cover has not
-    "matched nothing" in the sense of design rule 1 — it cannot apply here at all, which is the
-    normal state of a tag written for recent tables when an older cut is read (a validation round,
-    a historical rebuild). Reported and counted; not an error. (00-v47, 9 Dec 2026.)
+    Two ways a window can miss a corpus entirely, and neither is "matched nothing" in the sense of
+    design rule 1 (00-v47, 9 Dec 2026):
+
+    - it starts AFTER the last table its lab and subtype could cover — the normal state of a tag
+      written for recent tables when an older cut is read (a validation round, a historical
+      rebuild);
+    - it is CLOSED and ends BEFORE the first such table — the normal state once a window has been
+      closed and a later cut is read, which is where a tag goes after the lab switches back.
+
+    Either is reported and counted, not an error.
 
     A scope that matches NO table of the corpus is deliberately NOT treated this way: a lab or
     subtype naming nothing is much more likely to be a mistyped rule than a cut, and design rule 1
     should still catch it.
     """
     dates = [t.date for t in tables if table_rules_in_scope_ignoring_dates(rule, t)]
-    return bool(dates) and rule["date_from"] > max(dates)
+    if not dates:
+        return False
+    too_late = rule["date_from"] > max(dates)
+    too_early = bool(rule["date_to"]) and rule["date_to"] < min(dates)
+    return too_late or too_early
 
 
 def apply(tables: list[Table], table_rules: RuleTable) -> tuple[Counter[str], list[str]]:
@@ -80,7 +90,8 @@ def apply(tables: list[Table], table_rules: RuleTable) -> tuple[Counter[str], li
             rule.not_applicable = True
             lines.append(
                 f"  {rule.where}: not applicable to this corpus"
-                f" (window starts {rule['date_from']}, after the last table in its scope)"
+                f" (window {rule['date_from']}..{rule['date_to'] or 'open'} does not meet"
+                f" any table in its scope)"
             )
     return counts, lines
 

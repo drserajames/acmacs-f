@@ -172,3 +172,27 @@ def test_a_scope_matching_no_table_still_errors(tmp_path):
     antigen_tags.apply([other], table_rules)
     assert table_rules.rules[0].not_applicable is False
     assert [r.where for r in table_rules.unmatched()] == ["antigen_annotations.tsv:2"]
+
+
+def test_a_corpus_entirely_after_a_closed_window_is_not_applicable(tmp_path):
+    """The mirror of the too-early case (00-v47, 9 Dec 2026): once a window has been CLOSED,
+    a later cut cannot reach it either. Only a closed window counts - an open one (empty
+    date_to) always reaches forward, so it can never be too early."""
+    closed = ROW.replace("\t2030-01-02\t\t", "\t2030-01-02\t2030-01-31\t")
+    table_rules = rules(tmp_path, closed)
+    later = table(antigen(reference=True), date="2030-06-01")
+    counts, lines = antigen_tags.apply([later], table_rules)
+    assert sum(counts.values()) == 0
+    assert table_rules.rules[0].not_applicable is True
+    assert table_rules.unmatched() == []
+    assert "not applicable to this corpus" in lines[-1]
+
+
+def test_an_open_window_is_never_too_early(tmp_path):
+    """An open window reaches every later table, so a later corpus that still matches nothing
+    is a genuine design-rule-1 failure and must keep erroring."""
+    table_rules = rules(tmp_path, ROW)  # date_to empty
+    later = table(antigen(name="A(H3N2)/EXAMPLETOWN/9/2030", reference=True), date="2030-06-01")
+    antigen_tags.apply([later], table_rules)
+    assert table_rules.rules[0].not_applicable is False
+    assert [r.where for r in table_rules.unmatched()] == ["antigen_annotations.tsv:2"]
