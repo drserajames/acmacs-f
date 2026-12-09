@@ -225,6 +225,44 @@ def test_a_seeded_chain_must_pin_its_seed_chart(tmp_path) -> None:
     chainjob.check(chainjob.load_chain_spec(spec_path))
 
 
+def test_the_preflight_refuses_a_seed_layer_no_table_covers(tmp_path) -> None:
+    """07's seed-coverage refusal (af.chain.engine.check_seed_coverage) is in the preflight too, so
+    a batch's pre-check stops the job before an allocation does: the seed reads one table twice."""
+    import shutil
+
+    from af.chain.__main__ import main as chain_main
+    from af.chart.ace import read_chart, write_chart
+    from af.store.work import Work
+
+    spec_path = make_chain(tmp_path)
+    Work.create(tmp_path / "made")
+    (tmp_path / "made.toml").write_text(
+        (tmp_path / "run.toml").read_text().replace('/work"', '/made"')
+    )
+    chain = tmp_path / "chains" / f"{CHAIN}.toml"
+    assert chain_main([str(chain), str(tmp_path / "made.toml")]) == 0
+    doc = json.loads((tmp_path / "made" / "chains" / CHAIN / "chain.json").read_text())
+    last = doc["steps"][-1]
+    seed_path = tmp_path / "seed.ace"
+    shutil.copy(
+        tmp_path / "made" / "chains" / CHAIN / last["directory"] / last["chosen_file"], seed_path
+    )
+    seed = read_chart(seed_path)
+    seed.info["S"] = [seed.info["S"][0], *seed.info["S"]]
+    seed.titres.layers = [seed.titres.layers[0], *seed.titres.layers]
+    write_chart(seed, seed_path)
+    first = seed.info["S"][0]["D"]
+    date = f"{first[:4]}-{first[4:6]}-{first[6:8]}"
+    plain = chain.read_text().replace("seed = 1\n", f'seed = 1\nfirst_map = "{seed_path}"\n')
+    chain.write_text(plain + "[seed_chart]\nbridge = true\n")
+    pin = f'[[pins]]\npath = "seed.ace"\nsha256 = "{sha256_path(seed_path)}"\n'
+    spec_path.write_text(spec_path.read_text().replace("pins = []\n", "") + pin)
+    with pytest.raises(job.JobError, match=f"1 seed layer.s. no table covers: {date}"):
+        chainjob.check(chainjob.load_chain_spec(spec_path))
+    chain.write_text(plain + f"[seed_chart]\nbridge = true\nuncovered_layer_dates = [{date}]\n")
+    chainjob.check(chainjob.load_chain_spec(spec_path))  # declared: the job may run
+
+
 def test_the_tables_pin_must_be_the_chains_own(tmp_path) -> None:
     spec_path = make_chain(tmp_path)
     text = spec_path.read_text().replace(
