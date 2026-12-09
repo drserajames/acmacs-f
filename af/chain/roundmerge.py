@@ -113,6 +113,7 @@ from af.chain.config import (
     _require_explicit,
     _sera_policy,
     option_parameters,
+    tables_from_directory,
 )
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
 from af.chain.engine import (
@@ -195,6 +196,10 @@ REFUSED_OPTIONS = ("scratch_starts", "incremental_starts", "merge_all", "step_ch
 class RoundTables:
     dataset: str
     sources: list[str]  # ORDERED table ids, repeats allowed
+    # Read the tables from this directory of `<group>-<date>.ace` files instead of the store
+    # (af.chain.config.tables_from_directory, as a chain reads one): a validation round merge
+    # (V2, Q562) must merge AD/ae's own tables, never af's stored ones. Off unless stated.
+    directory: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -230,13 +235,14 @@ class RoundMergeConfig:
     options: MapOptions  # the start count sits in the one relax's field, the other is 0
     starts: int
     expected_sources: int
-    tables_source: dict[str, str]
+    tables_source: dict[str, str] | None  # the store ref; None when read from `tables_directory`
     dataset: str
     sera_policy: SeraPolicy = field(default_factory=SeraPolicy)
     previous: Path | None = None
     previous_chart: SeedChart | None = None
     previous_sources: int = 0
     remove: list[select.RemoveRule] = field(default_factory=list)  # on the merged chart
+    tables_directory: Path | None = None  # [tables] directory, when the tables are read there
     # the store tables a bridge may pair with the previous map's layers: the dataset's tables
     # dated from the previous map's first source on (none earlier can be in it)
     bridge_tables: list[TableRef] = field(default_factory=list)
@@ -335,13 +341,20 @@ def load_round_config(
         raise ChainConfigError(f"{path}: [tables] sources lists no table")
     options, starts = _options(path, s.options, shape.relax)
 
-    ref, tables = tables_from_store(tables_store, s.tables.dataset, inputs_dir, set())
+    tables_source: dict[str, str] | None
+    if s.tables.directory is not None:
+        group = s.tables.dataset.rsplit("/", 1)[-1]
+        tables = tables_from_directory(s.tables.directory, group)
+        tables_source, where = None, str(s.tables.directory)
+    else:
+        ref, tables = tables_from_store(tables_store, s.tables.dataset, inputs_dir, set())
+        tables_source, where = ref.to_json(), f"{s.tables.dataset} ({ref.version})"
     by_id = {t.table_id: t for t in tables}
     missing = [tid for tid in dict.fromkeys(s.tables.sources) if tid not in by_id]
     if missing:
         raise ChainConfigError(
             f"{path}: {len(missing)} of {len(set(s.tables.sources))} listed table ids are not in"
-            f" {s.tables.dataset} ({ref.version}): {', '.join(missing)}"
+            f" {where}: {', '.join(missing)}"
         )
     sources = [by_id[tid] for tid in s.tables.sources]
 
@@ -378,7 +391,7 @@ def load_round_config(
         options=options,
         starts=starts,
         expected_sources=s.acceptance.expected_sources,
-        tables_source=ref.to_json(),
+        tables_source=tables_source,
         dataset=s.tables.dataset,
         sera_policy=_sera_policy(path, s.select),
         previous=s.previous,
@@ -386,6 +399,7 @@ def load_round_config(
         previous_sources=previous_sources,
         remove=list(sel.remove),
         bridge_tables=bridge_tables,
+        tables_directory=s.tables.directory,
     )
     _check_rules_match(path, cfg)
     return cfg
@@ -450,6 +464,8 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
         # read this key, and orients a figure to the previous round instead.
         "orientation_reference": None if cfg.previous is None else str(cfg.previous),
         "tables_source": cfg.tables_source,
+        # only a round read from a directory has the key, so the others' records are unchanged
+        **({"tables_directory": str(cfg.tables_directory)} if cfg.tables_directory else {}),
         "selection": {
             "dataset": cfg.dataset,
             "sources": [t.table_id for t in cfg.sources],
