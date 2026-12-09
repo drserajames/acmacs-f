@@ -1198,7 +1198,8 @@ def test_a_fallback_residue_is_drawn_labelled_and_counted(tmp_path, monkeypatch)
     spec = _captured_spec(tmp_path, monkeypatch, cfg)
     fig, ax = plt.subplots()
     _draw_dash_bars(ax, spec, _Page(spec), 500.0)
-    (lines,) = ax.collections
+    (drawn,) = ax.collections
+    lines = cast(LineCollection, drawn)
     assert len(lines.get_segments()) == 20
     assert np.allclose(np.asarray(lines.get_edgecolor()), [to_rgba(AD_DISTINCT[1])] * 20)
     (label,) = ax.texts
@@ -1209,7 +1210,8 @@ def test_a_fallback_residue_is_drawn_labelled_and_counted(tmp_path, monkeypatch)
     assert label.get_position() == pytest.approx(
         (right + g.bar_fallback_gap * band, g.top + 2 * g.bar_fallback_size * band)
     )
-    assert label.get_va() == "top" and label.get_fontsize() == pytest.approx(0.005 * band)
+    assert label.get_verticalalignment() == "top"
+    assert label.get_fontsize() == pytest.approx(0.005 * band)
     plt.close(fig)
 
 
