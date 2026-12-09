@@ -51,7 +51,7 @@ from typing import Any
 from af.store import ExternalInput, PathsConfig, Provenance, Store, Work
 from af.util.config import load_config
 
-from . import archive, cdc, collisions, identity, ids, warnings
+from . import antigen_tags, archive, cdc, collisions, identity, ids, warnings
 from .model import Table
 from .passage import PassageParser
 from .reader import file_date as _file_date
@@ -191,6 +191,14 @@ def update(
     staged, staging, sets = _stage_sources(settings, rules, sources, store)
     tables, report, errors = _read_all(staged, rules)
     report[:0] = staging
+    # Before identity, collisions and the repeat check: a hand-added tag is part of an antigen's
+    # identity, so it must be on the row before anything pairs rows up (af.tables.antigen_tags).
+    ann_counts, ann_lines = antigen_tags.apply(tables, rules.antigen_annotations)
+    report.append(
+        f"antigen annotations added by hand (antigen_annotations.tsv): "
+        f"{sum(ann_counts.values())} rows, {len(ann_counts)} rules"
+    )
+    report.extend(ann_lines)
     tables, repeats = exact_repeats(tables)
     collided = collisions.add(tables)
     report.append(f"tests entered twice (dropped, the first kept): {len(repeats)}")
