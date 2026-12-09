@@ -150,7 +150,7 @@ def test_the_line_sends_checks_once_and_submits_every_job(tmp_path) -> None:
     (tmp_path / "s" / "stubs" / "sbatch").write_text(RECORDING_SBATCH.replace("{d}", str(tmp_path)))
     site = line.load_site(site_path)
     text = stepline.steps_line(spec, site, order="together")
-    assert "choices 1 CPU, 1G, 5 min" in text and "excluding n1,n2" in text
+    assert "choices 1 CPU, 1G, limit 5 min" in text and "excluding n1,n2" in text
     command = text.rstrip("\n").rsplit("\n", 1)[-1]
     done = run(command, env)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -169,6 +169,22 @@ def test_the_line_sends_checks_once_and_submits_every_job(tmp_path) -> None:
     status = run(stepline.status_line(spec, site).rstrip("\n").rsplit("\n", 1)[-1], env)
     # the mock site has no accounting command: a query that cannot run STOPs, never reads as done
     assert status.returncode == 2 and "sacct" in status.stdout, status.stdout
+
+
+def test_the_steps_line_sets_no_time_limit_unless_a_shape_names_one(tmp_path) -> None:
+    from af.ops import line, stepline
+
+    from .sites import make_site
+
+    spec = make_chain(tmp_path / "a")
+    site_path, _ = make_site(tmp_path / "s")
+    site_path.write_text(
+        site_path.read_text() + "[jobs.chains]\ncpus = 4\nmemory_gb = 2\n"
+        "[jobs.chain-choose]\ncpus = 1\nmemory_gb = 1\n"
+    )
+    text = stepline.steps_line(spec, line.load_site(site_path), order="together")
+    assert " -t " not in text and "--time" not in text
+    assert "Arms 4 CPU, 2G, NO time limit; choices 1 CPU, 1G, NO time limit" in text
 
 
 def test_the_line_needs_a_choose_shape_and_a_chain(tmp_path) -> None:

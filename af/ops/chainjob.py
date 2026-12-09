@@ -98,8 +98,11 @@ class ChainJobSpec:
     the selected files' names and hashes (:func:`tables_dir_digest`). The selection digest
     covers only the ids; this covers the bytes, in one line instead of a pin per file."""
     time_minutes: int | None = None
-    """This chain's SLURM time limit, over the site's [jobs.chains] one: chains run from two
-    hours to seventeen (07-v12, 6 Dec 2026), so no one limit fits them all."""
+    """This chain's SLURM time limit, over the site's [jobs.chains] one. Normally unset: a limit
+    is set only for a stated reason, argued from the chain's measured per-step cost, since one
+    guessed from habit stopped a good chain at its own limit."""
+    no_time_limit: bool = False
+    """No limit for this chain even when the site's [jobs.chains] names one (TOML has no null)."""
     cpus: int | None = None
     """This chain's CPUs, over the site's [jobs.chains] ones: one large chain can need more than
     the rest (00-v35, 6 Dec 2026: 24 for one, 16 for the others). The run config's ``threads``
@@ -108,6 +111,8 @@ class ChainJobSpec:
     def __post_init__(self) -> None:
         if self.time_minutes is not None and self.time_minutes < 1:
             raise ValueError("time_minutes must be at least 1")
+        if self.no_time_limit and self.time_minutes is not None:
+            raise ValueError("name at most one of time_minutes and no_time_limit = true")
         if self.cpus is not None and self.cpus < 1:
             raise ValueError("cpus must be at least 1")
         if self.kind != KIND:

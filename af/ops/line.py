@@ -50,7 +50,10 @@ JOB_FILE = "JOB"
 class JobShape:
     cpus: int
     memory_gb: int
-    time_minutes: int
+    time_minutes: int | None = None
+    """The scheduler's wall-time limit; None (the default) sets none. A partition with no
+    MaxTime then runs the job to its end: a limit guessed too short kills a good job (a chain
+    stopped at its own -t while the partition had no limit). Set one only for a stated reason."""
 
 
 @dataclass(frozen=True)
@@ -189,6 +192,15 @@ class Plan:
     runs it for every spec on the site before submitting any."""
 
 
+def time_limit(shape: JobShape) -> list[str]:
+    """The sbatch time option: none unless the shape names a limit."""
+    return [] if shape.time_minutes is None else ["-t", str(shape.time_minutes)]
+
+
+def limit_words(shape: JobShape) -> str:
+    return "NO time limit" if shape.time_minutes is None else f"limit {shape.time_minutes} min"
+
+
 def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
     """Load and check one spec (shape, pins, files) and say what its job is."""
     spec_path = Path(spec_path).resolve()
@@ -199,7 +211,11 @@ def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
         shape = JobShape(  # the spec's own CPUs and limit, over the site's
             spec.cpus if spec.cpus is not None else shape.cpus,
             shape.memory_gb,
-            spec.time_minutes if spec.time_minutes is not None else shape.time_minutes,
+            None
+            if spec.no_time_limit
+            else spec.time_minutes
+            if spec.time_minutes is not None
+            else shape.time_minutes,
         )
         _chain_fits(spec, shape.cpus)
     else:
@@ -213,7 +229,7 @@ def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
     job = check if check_only else f"{python} -m af.ops.job {shlex.quote(spec_path.name)}"
     sbatch = [
         "sbatch", "--parsable", "-p", site.partition,
-        "-c", str(shape.cpus), f"--mem={shape.memory_gb}G", "-t", str(shape.time_minutes),
+        "-c", str(shape.cpus), f"--mem={shape.memory_gb}G", *time_limit(shape),
         "-J", name, "-o", "job-%j.out",
     ]  # fmt: skip
     wrap = f'{job}; rc=$?; echo "JOB EXIT=$rc"; exit $rc'  # SLURM records the job's own status
@@ -308,7 +324,7 @@ def launch_line(
         f"# af.ops line for {spec_path.name} on {site.host}: {what}.",
         f"# Sends {sent} to {remote}/,",
         f"# then ONE SLURM job {name}, detached: {shape.cpus} CPU, {shape.memory_gb}G, "
-        f"limit {shape.time_minutes} min, partition {site.partition}, "
+        f"{limit_words(shape)}, partition {site.partition}, "
         f"excluding {exclude} and nodes running a job of ours{', on ' + node if node else ''}.",
         f"# Runs release {site.release}: python -m af.ops.job. Refuses if {remote} exists, "
         f"a job {name} is queued, under {site.min_free_gb} GB free, or a file changed since "
