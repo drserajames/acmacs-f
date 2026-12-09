@@ -56,7 +56,7 @@ from af.chain.engine import STEP_RECORD
 from af.ops import worklock
 from af.ops.job import NEW, JobError, Pin, peak_memory
 from af.store import Store, StoreError, busy
-from af.store.work import Work
+from af.store.work import WORK_FILE, Work
 from af.util.artefacts import sha256_path
 from af.util.config import load_config
 from af.util.launch import launch_record
@@ -403,6 +403,65 @@ def run(spec: ChainJobSpec, spec_path: Path) -> str:
         return _run_held(spec, spec_path, settings)
     finally:
         worklock.release(work, holder)
+
+
+CHAIN_ARM = {"first": "first", "inc": "incremental", "scr": "scratch", "choose": "choose"}
+"""af.ops.steps' job arms as ``python -m af.chain --arm`` names them; ``publish`` is :func:`run`."""
+
+
+def step_state(spec: ChainJobSpec) -> tuple[int, frozenset[str]]:
+    """How many steps the chain has, and which of its jobs the work area already holds
+    (af.chain.arms.n_steps, made_jobs). Read on the site, where the store and the work area are:
+    a seeded chain's step count needs its seed, and a resubmission plans only what is not made
+    (Q532). Writes nothing there: the store's tables are made into charts in a temporary
+    directory (the same bytes, so the arms' recorded table hashes still match), and a missing
+    work area means nothing is made."""
+    import tempfile
+
+    from af.chain.arms import made_jobs, n_steps
+    from af.chain.config import load_chain_config
+
+    settings = _run_settings(spec)
+    work = settings.paths.work
+    root = work / "chains" / spec.dataset
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = load_chain_config(spec.chain, Path(tmp), settings.paths.store)
+        if not ((work / WORK_FILE).is_file() and root.is_dir()):
+            return n_steps(cfg), frozenset()
+        return n_steps(cfg), frozenset(made_jobs(cfg, root))
+
+
+def run_step(spec: ChainJobSpec, step: int, arm: str) -> None:
+    """One job of a chain sent as per-step jobs (af.ops.steps): step ``step``'s ``arm``, through
+    af.chain's own ``--step/--arm``, which refuses an arm whose previous step is not made and a
+    second choice. The scheduler's dependencies order the jobs, so none of them waits.
+
+    Takes no work-area lock: both arms of a step run at once by design, each writing only its own
+    files, and the choice holds its own per-step lock. The whole-chain jobs (``first`` runs
+    alone, ``publish`` is :func:`run`, which takes the lock) are the only ones that may share the
+    area with nothing else."""
+    from af.chain.__main__ import main as chain_main
+    from af.chain.config import ChainConfigError
+    from af.chain.engine import ChainError
+
+    if arm not in CHAIN_ARM:
+        raise JobError(f"arm {arm!r}: known {', '.join(CHAIN_ARM)} (publish is the whole job)")
+    check(spec)
+    work = _run_settings(spec).paths.work
+    if arm == "first" and (not work.exists() or not any(work.iterdir())):
+        Work.create(work)
+    elif not (work / WORK_FILE).is_file():
+        raise JobError(f"{work} is not a work area: step 0's first job has not run")
+    argv = [str(spec.chain), str(spec.run_config), "--step", str(step), "--arm", CHAIN_ARM[arm]]
+    try:
+        status = chain_main(argv)
+    except (ChainError, ChainConfigError) as error:  # a refusal: a STOP line, not a traceback
+        raise JobError(f"step {step} {arm}: {error}") from error
+    except SystemExit as error:  # af.chain's own refusal of a part that is not one
+        raise JobError(f"step {step} {arm}: {error.code}") from error
+    if status != 0:
+        raise JobError(f"step {step} {arm} did not finish")
+    log.info("STEP JOB DONE: %s step %d %s", spec.dataset, step, arm)
 
 
 def _run_held(spec: ChainJobSpec, spec_path: Path, settings: RunSettings) -> str:

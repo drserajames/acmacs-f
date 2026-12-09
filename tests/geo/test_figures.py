@@ -322,3 +322,51 @@ def test_a_missing_coastline_is_an_error(tmp_path: Path) -> None:
             _doc(), "h3", lambda name: (1.0, 2.0), tmp_path / "missing.shp",
             tmp_path / "figures", {"serology": "v"},
         )  # fmt: skip
+
+
+def _shipped_doc(points: list[dict]) -> dict:
+    doc = _doc()
+    doc["periods"][0]["locations"] = [{"name": "ALPHA", "points": points}]
+    return doc
+
+
+TWO_FILLS = ColourScheme(
+    "shipped",
+    (
+        ColourRow("Clade R", "#aa0000", frozenset({"Clade R"})),
+        ColourRow("Clade R", "#bb0000", frozenset({"Clade R"})),
+    ),
+)
+
+
+def test_the_key_names_and_counts_dots_drawn_as_shipped() -> None:
+    """Q609: a catch-all dot and a clade drawn in its second row's fill are listed, counted and
+    kept out of the uncoloured total; the key still shows the first fill."""
+    key = clade_key(
+        _shipped_doc(
+            [
+                {"color": "#aa0000", "count": 3, "clade": "Clade R"},
+                {"color": "#bb0000", "count": 2, "clade": "Clade R"},
+                {"color": "#ffff80", "count": 1, "catch_all": True},
+                {"color": "transparent", "count": 1, "uncoloured": "not_sequenced"},
+            ]
+        ),
+        [TWO_FILLS],
+    )
+    assert [(e["legend"], e["colour"], e["window"]) for e in key["entries"]] == [
+        ("Clade R", "#aa0000", 5)
+    ]
+    assert key["as_shipped"] == [
+        {"kind": "catch_all", "drawn": "#ffff80", "per_month": {"2021-01": 1}, "window": 1},
+        {"kind": "label_second_fill", "clade": "Clade R", "key_colour": "#aa0000",
+         "drawn": "#bb0000", "per_month": {"2021-01": 2}, "window": 2},
+    ]  # fmt: skip
+    assert key["uncoloured"]["window"] == 1
+
+
+def test_a_clade_drawn_in_a_fill_no_row_with_its_label_has_is_an_error() -> None:
+    """Q609 allows only what the table explains: any other drawn colour the key lacks fails."""
+    doc = _shipped_doc([{"color": "#cc0000", "count": 1, "clade": "Clade R"}])
+    with pytest.raises(ValueError, match="no row with that label has that fill"):
+        clade_key(doc, [TWO_FILLS])
+    assert clade_key(_doc(), [TWO_FILLS])["as_shipped"] == []

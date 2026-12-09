@@ -28,6 +28,7 @@ from enum import Enum
 from typing import Any
 
 from af.geo.colours import (
+    BASIS_CATCH_ALL,
     BASIS_PLACEMENT,
     SCHEME_GAP_STATES,
     STATE_NO_ASSIGNMENT,
@@ -453,12 +454,17 @@ def _points(styles: Counter[DotStyle]) -> list[dict[str, Any]]:
     looks: Counter[DotStyle] = Counter()
     for style, n in styles.items():
         cls = style.state if style.colour is None and style.state in UNCOLOURED_CLASSES else ""
-        looks[DotStyle(style.label, style.colour, state=cls)] += n
+        basis = BASIS_CATCH_ALL if style.basis == BASIS_CATCH_ALL else ""
+        looks[DotStyle(style.label, style.colour, basis=basis, state=cls)] += n
     points = []
-    for style, n in sorted(looks.items(), key=lambda kv: (-kv[1], kv[0].label, kv[0].state)):
+    for style, n in sorted(
+        looks.items(), key=lambda kv: (-kv[1], kv[0].label, kv[0].state, kv[0].basis)
+    ):
         point: dict[str, Any] = {"color": style.colour or "transparent", "count": n}
         if style.label:
             point["clade"] = style.label
+        if style.basis == BASIS_CATCH_ALL:
+            point["catch_all"] = True  # drawn in the table's catch-all fill, as shipped (Q609)
         if style.state:
             point["uncoloured"] = style.state
         points.append(point)

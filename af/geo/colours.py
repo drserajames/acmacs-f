@@ -72,6 +72,10 @@ BASIS_PLACEMENT_BY_CONFIG = "tree placement, clade evidence recorded only"
 #: ... or a row of the round's own signature table (opt-in per round, Q567/Q587): no clade enters
 #: it, so a dot painted this way carries the table's label and nothing from af's clade store.
 BASIS_SIGNATURE = "signature table row"
+#: ... or that table's unlabelled catch-all row (any sequence): drawn in its fill, as shipped, but
+#: with no label, so no key row and no uncoloured class (Q609: the shipped legend has no row for
+#: it). The I7 point carries ``catch_all`` and the key counts it under ``as_shipped``.
+BASIS_CATCH_ALL = "signature table catch-all row"
 
 #: What decides a tree-labelled record's colour (``[colouring] paint_clade``). ``evidence`` (the
 #: default, Sarah 8 Oct 2026, Q124/Q124c): unobserved -> unsequenced, contradicted -> the deepest

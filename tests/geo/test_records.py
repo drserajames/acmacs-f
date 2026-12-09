@@ -347,3 +347,24 @@ def test_a_virus_is_counted_once_as_a_scheme_gap_and_not_when_it_is_painted() ->
     january, february = to_i7(result, "A(H3N2)")["periods"]
     assert january["scheme_gaps"] == [{"clade": "Q.2", "location": "Alpha", "points": 1}]
     assert february["scheme_gaps"] == []
+
+
+def test_a_catch_all_dot_is_marked_in_its_point() -> None:
+    """Q609: the I7 point of a dot the signature table's catch-all painted says so."""
+    from collections import Counter
+
+    from af.geo.colours import BASIS_CATCH_ALL, BASIS_SIGNATURE, DotStyle
+    from af.geo.records import _points
+
+    points = _points(
+        Counter(
+            {
+                DotStyle("", "#ffff80", BASIS_CATCH_ALL): 2,
+                DotStyle("one", "#111111", BASIS_SIGNATURE): 1,
+            }
+        )
+    )
+    assert points == [
+        {"color": "#ffff80", "count": 2, "catch_all": True},
+        {"color": "#111111", "count": 1, "clade": "one"},
+    ]
