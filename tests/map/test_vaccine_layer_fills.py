@@ -54,13 +54,20 @@ def _chart(entries: list[dict[str, Any]], layers: int = 1) -> Chart:
 
 
 def _run(chart: Chart, layout: Chart | None = None) -> tuple[list[str | None], dict[str, Any]]:
+    painted, record, _ = _run_all(chart, layout)
+    return painted, record
+
+
+def _run_all(
+    chart: Chart, layout: Chart | None = None
+) -> tuple[list[str | None], dict[str, Any], dict[int, str]]:
     layout = layout or chart
     scheme = scheme_from_chart(chart, SCHEME)
     labels = [clade_labels(a) for a in layout.antigens]
     cfg = MapConfig("example-lab", SCHEME, layout_stand_in=Path("x.ace"))
-    record = vaccine_layer_fills(chart, layout, scheme, labels, cfg)
+    record, as_is = vaccine_layer_fills(chart, layout, scheme, labels, cfg)
     painted = [(lambda r: r.legend if r else None)(scheme.paint(lb)) for lb in labels]
-    return painted, record
+    return painted, record, as_is
 
 
 def test_an_explicit_fill_repaints_the_vaccine_as_that_row_and_is_recorded() -> None:
@@ -94,7 +101,6 @@ def test_the_layer_is_carried_to_the_layout_chart_by_designation() -> None:
 @pytest.mark.parametrize(
     ("entries", "layers", "message"),
     [
-        ([{"T": {"!i": 0}, "F": "#123456"}], 1, "is the colour of 0 rows"),
         ([{"T": {"!i": 0}, "F": BLUE}], 2, "composes 2 vaccine layers"),
         ([{"T": {"!i": 0}, "F": BLUE}], 0, "composes 0 vaccine layers"),
         ([{"T": {"!i": 7}, "F": BLUE}], 1, "out of range"),
@@ -128,3 +134,44 @@ def test_off_by_default_and_read_from_the_colouring_table(tmp_path: Path) -> Non
     assert load_maps_config(write(tmp_path, on))[0].colouring.vaccine_layer_fills is True
     with pytest.raises(ValueError, match="true or false"):
         ColouringConfig("stand-in", vaccine_layer_fills="yes")  # type: ignore[arg-type]
+
+
+def test_a_fill_no_row_has_is_drawn_as_it_is_with_its_labels_unchanged() -> None:
+    painted, record, as_is = _run_all(_chart([{"T": {"!i": 0}, "F": "#123456"}]))
+    assert as_is == {0: "#123456"}
+    assert painted == ["X.1 77Q", "X.1", "X"]  # labels untouched: they still count in the legend
+    assert record["drawn_as_is"] == [{"antigen": "ag0", "fill": "#123456"}]
+    assert record["count"] == 0
+
+
+def test_a_map_without_an_as_is_fill_records_what_it_always_did() -> None:
+    _, record, as_is = _run_all(_chart([{"T": {"!i": 0}, "F": BLUE}]))
+    assert as_is == {} and "drawn_as_is" not in record
+
+
+def test_another_preparation_differing_only_in_passage_date_keeps_its_own_colour() -> None:
+    """ae's layer names ONE preparation by index; one of the same virus and passage, isolated on
+    another date, has the same designation and must not take the vaccine's fill."""
+    chart = _chart([{"T": {"!i": 0}, "F": BLUE}])
+    chart.antigens[0] = Antigen(_name(1), passage="E3 (2025-01-02)",
+                                extra={"T": {"C": ["X", "X.1", "X.1 77Q"], "V": True}})  # fmt: skip
+    chart.antigens[2] = Antigen(_name(1), passage="E3 (2025-03-04)",
+                                extra={"T": {"C": ["X", "X.1", "X.1 77Q"]}})  # fmt: skip
+    painted, record = _run(chart)
+    assert painted == ["X.1", "X.1", "X.1 77Q"]
+    assert record["changed"] == [{"antigen": "ag0", "from": "X.1 77Q", "to": "X.1"}]
+
+
+def test_a_point_with_its_own_fill_is_drawn_so_with_no_legend_row_and_counts_unchanged() -> None:
+    from af.map.style import ColourRow, ColourScheme, PointIn, Window, style_points
+
+    scheme = ColourScheme("s", (ColourRow("X", RED, frozenset({"X"})),))
+    points = [
+        PointIn("ag0", _name(1), "antigen", (0.0, 0.0), frozenset({"X"}), fill="#123456"),
+        PointIn("ag1", _name(2), "antigen", (1.0, 0.0), frozenset({"X"})),
+    ]
+    scene = style_points(points, scheme, Window("all", None), title="t")
+    own, other = scene.points
+    assert (own.colour, own.legend) == ("#123456", None)
+    assert (other.colour, other.legend) == (RED, "X")
+    assert scene.legend == [("X", RED, 2)]  # its labels still count in the legend

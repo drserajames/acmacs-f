@@ -155,6 +155,7 @@ def chart_points(
     sequences: Sequence[SequenceLink] | None = None,
     column_bases: Sequence[float] | None = None,
     dot_states: Sequence[str] | None = None,
+    fills: Mapping[int, str] | None = None,
 ) -> list[PointIn]:
     """One :class:`PointIn` per antigen then serum, ids "ag<i>" / "sr<j>".
 
@@ -172,6 +173,9 @@ def chart_points(
     recorded on the sera for the comparison, which gates on them per serum. None leaves them
     unrecorded rather than guessing: a base computed here from the chart alone would miss a
     projection's forced override, and a wrong base is worse than an absent one.
+
+    ``fills``: antigen index -> a colour no scheme row has, drawn as it is with no legend row
+    (a vaccine layer's own fill, :func:`af.map.build.vaccine_layer_fills`).
     """
     n = chart.n_antigens + chart.n_sera
     if xy.ndim != 2 or xy.shape[0] != n:
@@ -184,6 +188,9 @@ def chart_points(
     if sequenced is None:
         sequenced = [bool(a.extra.get("A")) for a in chart.antigens]
     hidden = hidden or {}
+    fills = fills or {}
+    if bad := [i for i in fills if not 0 <= i < chart.n_antigens]:
+        raise FigureError(f"fills name antigens {bad} of {chart.n_antigens}")
     reference = reference_flags(chart)
     points: list[PointIn] = []
     for i, a in enumerate(chart.antigens):
@@ -204,6 +211,7 @@ def chart_points(
                 sequence=sequences[i] if sequences is not None else None,
                 unsequenced_why=_unsequenced_why(i, sequenced, sequences, dot_states),
                 marker=marker_for("antigen", passage_class(a.passage, a.reassortant)),
+                fill=fills.get(i),
             )
         )
     for j, s in enumerate(chart.sera):
