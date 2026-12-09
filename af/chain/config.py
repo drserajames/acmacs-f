@@ -51,7 +51,8 @@ DISTINCT = "distinct"
 POOL = "pool"
 REPEAT_ROWS = (DISTINCT, POOL)
 """``[tables] repeat_rows``, how two antigen rows of one test with one identity become points
-(af.chain.tables): the first is the default, as af built them before pooling (Sarah, Q554, Q555 a)."""
+(af.chain.tables): the first is the default, as af built them before pooling (Sarah, Q554 and
+Q555 a)."""
 
 
 def check_repeat_rows(value: str) -> str:
