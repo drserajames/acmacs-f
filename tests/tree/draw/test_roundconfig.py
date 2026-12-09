@@ -127,20 +127,6 @@ def test_no_hide_min_edge_leaves_the_rule_off(tmp_path, published):
     assert job_for(tmp_path, published, "").config.hide.min_edge is None
 
 
-def test_a_round_sets_root_at_with_a_reason(tmp_path, published):
-    from af.tree.draw.figure import RootAt
-
-    row = f'root_at = {{ first = "{KEYS["a"]}", last = "{KEYS["c"]}", reason = "trunk" }}\n'
-    assert job_for(tmp_path, published, row).config.root_at == RootAt(KEYS["a"], KEYS["c"], "trunk")
-    assert job_for(tmp_path, published, "").config.root_at is None
-
-
-def test_root_at_needs_a_reason(tmp_path, published):
-    row = f'root_at = {{ first = "{KEYS["a"]}", last = "{KEYS["c"]}", reason = " " }}\n'
-    with pytest.raises(rc.RoundTreesError, match="root_at set without a reason"):
-        job_for(tmp_path, published, row)
-
-
 def write_keep(tmp_path: Path, text: str) -> None:
     (tmp_path / "config").mkdir(exist_ok=True)
     (tmp_path / "config" / "keep.txt").write_text(text)
@@ -216,3 +202,17 @@ def test_main_draws_the_figure(tmp_path, published, capsys):
     assert not (out / "tree" / "h3" / "book").exists()
     assert (out / "tree" / "h3" / "text" / "af" / "tree.txt").stat().st_size > 0
     assert capsys.readouterr().err.startswith("h3: 5 rows, ")
+
+
+def test_a_round_sets_root_at_with_a_reason(tmp_path, published):
+    from af.tree.draw.figure import RootAt
+
+    row = f'root_at = {{ first = "{KEYS["a"]}", last = "{KEYS["c"]}", reason = "trunk" }}\n'
+    assert job_for(tmp_path, published, row).config.root_at == RootAt(KEYS["a"], KEYS["c"], "trunk")
+    assert job_for(tmp_path, published, "").config.root_at is None
+
+
+def test_root_at_needs_a_reason(tmp_path, published):
+    row = f'root_at = {{ first = "{KEYS["a"]}", last = "{KEYS["c"]}", reason = " " }}\n'
+    with pytest.raises(rc.RoundTreesError, match="root_at set without a reason"):
+        job_for(tmp_path, published, row)
