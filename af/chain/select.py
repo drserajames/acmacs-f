@@ -175,16 +175,47 @@ class Selection:
     non_ferret_reason: str = ""
     # The markers file; default: <data repo>/rules/sera/non_ferret_markers.tsv next to chains/
     non_ferret_markers: Path | None = None
-    # Points left out by their sequence (af.chain.sequence_select), and the sequence versions
-    # they are decided on: every sequence dataset, pinned (dataset -> version id)
+    # Points chosen by their sequence (af.chain.sequence_select), and the sequence versions they
+    # are decided on: every sequence dataset, pinned (dataset -> version id).
+    # `by_sequence` (Q610) is the spelling to use: each rule says sense = "keep" or "remove" for
+    # the points its test matches. `remove_by_sequence` is the older spelling, kept working: it
+    # takes no sense, because it HAS one - it removes the candidates the test does NOT match (the
+    # vidrl B/Vic rule removes every candidate whose HA1 lacks the 162-164 deletion), which in the
+    # newer vocabulary is sense = "keep". Read `sequence_rules`, never either field.
+    by_sequence: list[SequenceRule] = field(default_factory=list)
     remove_by_sequence: list[SequenceRule] = field(default_factory=list)
     sequences: dict[str, str] = field(default_factory=dict)
 
+    @property
+    def sequence_rules(self) -> tuple[SequenceRule, ...]:
+        """Both spellings as one list, every rule carrying the sense a human chose."""
+        return (
+            *(replace(r, sense=r.sense or "keep") for r in self.remove_by_sequence),
+            *self.by_sequence,
+        )
+
     def __post_init__(self) -> None:
-        if self.remove_by_sequence and not self.sequences:
-            raise SelectError("select.remove_by_sequence needs [select.sequences] pinned")
-        if self.sequences and not self.remove_by_sequence:
-            raise SelectError("[select.sequences] pins sequences for no remove_by_sequence rule")
+        if self.by_sequence and self.remove_by_sequence:
+            raise SelectError(
+                "give select.by_sequence or the older select.remove_by_sequence, not both"
+            )
+        for rule in self.remove_by_sequence:
+            if rule.sense:
+                raise SelectError(
+                    f"select.remove_by_sequence ({rule.reason}) takes no sense: it removes the"
+                    " candidates the test does NOT match. Say select.by_sequence with sense ="
+                    f' "{rule.sense}" instead.'
+                )
+        for rule in self.by_sequence:
+            if not rule.sense:
+                raise SelectError(
+                    f'select.by_sequence ({rule.reason}) needs sense = "keep" (keep the points'
+                    ' the test matches, remove the rest) or sense = "remove" (the other way)'
+                )
+        if self.sequence_rules and not self.sequences:
+            raise SelectError("select.by_sequence needs [select.sequences] pinned")
+        if self.sequences and not self.sequence_rules:
+            raise SelectError("[select.sequences] pins sequences for no by_sequence rule")
         if self.non_ferret_sera not in ("exclude", "keep"):
             raise SelectError("select.non_ferret_sera must be exclude or keep")
         if self.non_ferret_sera == "keep" and not self.non_ferret_reason.strip():

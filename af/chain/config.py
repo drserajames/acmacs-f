@@ -421,7 +421,7 @@ class ChainConfig:
         # a rule could not tell the seed's own tables from later ones.
         if self.sequence_removals is not None and self.first_map is not None and not self.seeded:
             raise ChainConfigError(
-                f"{self.name}: select.remove_by_sequence needs [seed_chart] to be used with"
+                f"{self.name}: select.by_sequence needs [seed_chart] to be used with"
                 " first_map (the rules apply to the tables after the seed, not to the seed)"
             )
         round_only = [r.to_json() for r in self.remove if r.passage in ROUND_ONLY_PASSAGES]
@@ -520,7 +520,7 @@ def load_chain_config(
         policy = _sera_policy(path, s.select)
         removals = (
             _sequence_removals(path, s.select, tables, ref, tables_store, policy)
-            if s.select.remove_by_sequence
+            if s.select.sequence_rules
             else None
         )
         return ChainConfig(
@@ -544,9 +544,9 @@ def load_chain_config(
             stepped,
             list(t.rerun_from),
         )
-    if s.select.remove_by_sequence:
+    if s.select.sequence_rules:
         raise ChainConfigError(
-            f"{path}: select.remove_by_sequence needs tables from the store (their rows say which"
+            f"{path}: select.by_sequence needs tables from the store (their rows say which"
             " sequence each point is)"
         )
     if t.order != "date":
@@ -602,7 +602,7 @@ def _sequence_removals(
     store_root: Path,
     policy: SeraPolicy,
 ) -> SequenceRemovals:
-    """Decide `[[select.remove_by_sequence]]` on the chain's own tables (af.chain.sequence_select):
+    """Decide `[[select.by_sequence]]` on the chain's own tables (af.chain.sequence_select):
     the tables store's rows, the matcher's tables from the chain's data repo, and the pinned
     sequence versions, every one of which must be a published version of its dataset."""
     import json
@@ -650,9 +650,10 @@ def _sequence_removals(
         return {j for j in range(chart.n_sera) if j not in gone}
 
     inputs = store_inputs(tables, model, kept)
-    decisions = decide(select.remove_by_sequence, inputs, MatchRowSequencer(store, rules, pins))
+    rules_to_run = select.sequence_rules
+    decisions = decide(rules_to_run, inputs, MatchRowSequencer(store, rules, pins))
     return SequenceRemovals(
-        tuple(select.remove_by_sequence),
+        rules_to_run,
         decisions,
         {d: r.to_json() for d, r in sorted(pins.items())},
         tuple(i.to_json() for i in rules.inputs),
@@ -943,7 +944,7 @@ def config_to_json(cfg: ChainConfig) -> dict[str, Any]:
         **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
         **({"select_drop_cell": [r.to_json() for r in cfg.drop_cells]} if cfg.drop_cells else {}),
         **(
-            {"select_remove_by_sequence": cfg.sequence_removals.to_json()}
+            {"select_by_sequence": cfg.sequence_removals.to_json()}
             if cfg.sequence_removals is not None
             else {}
         ),

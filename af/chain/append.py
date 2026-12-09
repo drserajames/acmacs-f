@@ -26,7 +26,7 @@ want to re-run") when:
 - a prefix table is no longer selected: retired by the tables store (with or without a successor
   under the same source key), or left out by the chain file (exclude, date_from, date_to);
 - the step parameters changed (`check_settings`, when the steps are built): options, rules, or a
-  `[[select.remove_by_sequence]]` decision moved by a metadata version, a pin or a new table.
+  `[[select.by_sequence]]` decision moved by a metadata version, a pin or a new table.
 
 Each is acknowledged per case in the chain file, never automatically, and an acknowledgement that
 matches nothing pending is an error (design rule 1):
@@ -42,7 +42,7 @@ matches nothing pending is an error (design rule 1):
     decided = "..."
 
     [[tables.rerun_settings]]           # changed step parameters: re-run the chain from step 0
-    keys = ["select_remove_by_sequence"]
+    keys = ["select_by_sequence"]
     decided = "..."
 
 An acknowledgement lives for one run: once the re-run is published, delete it from the chain
@@ -329,7 +329,7 @@ def check_settings(
 
 def _setting_detail(key: str, was: Any, now: Any) -> str:
     """One changed parameter, in words; for the sequence rule, the decisions that moved."""
-    if key == "select_remove_by_sequence" and isinstance(was, dict) and isinstance(now, dict):
+    if key == "select_by_sequence" and isinstance(was, dict) and isinstance(now, dict):
         a = {tuple(r) for r in was.get("removed", [])}
         b = {tuple(r) for r in now.get("removed", [])}
         moved = [f"now removed: {' | '.join(r)}" for r in sorted(b - a)]

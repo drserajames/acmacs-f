@@ -220,7 +220,7 @@ class RoundSettings:
     previous: Path | None = None
     previous_chart: SeedChart | None = None
     # the ferret-only policy and `[[select.remove]]` (applied to the merged chart); drop_cell
-    # and remove_by_sequence are a chain's
+    # and by_sequence are a chain's
     select: Selection = field(default_factory=Selection)
 
 
@@ -327,10 +327,10 @@ def load_round_config(
             f"{path}: [previous_chart] af_only_tables is a chain's (a round merge steps nothing)"
         )
     sel = s.select
-    if sel.drop_cell or sel.remove_by_sequence:
+    if sel.drop_cell or sel.sequence_rules:
         raise ChainConfigError(
             f"{path}: [select] in a round merge takes the ferret-only policy and"
-            " [[select.remove]] only; drop_cell and remove_by_sequence are a chain's"
+            " [[select.remove]] only; drop_cell and by_sequence are a chain's"
         )
     if dataset is not None and s.tables.dataset != dataset.rsplit("/", 1)[0]:
         raise ChainConfigError(

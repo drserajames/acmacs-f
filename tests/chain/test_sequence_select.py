@@ -1,7 +1,8 @@
-"""`[[select.remove_by_sequence]]`: points seen only in a chain's early tables, kept or removed by
+"""`[[select.by_sequence]]`: points seen only in a chain's early tables, kept or removed by
 whether their HA has a deletion, decided once and applied to every table before the merge."""
 
 import dataclasses
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -10,9 +11,9 @@ from af.chain.config import ChainConfigError, config_to_json
 from af.chain.engine import run_chain
 from af.chain.select import SelectError, Selection
 from af.chain.sequence_select import (
-    DELETED,
+    MATCHED,
     NO_PROTEIN,
-    NOT_DELETED,
+    NOT_MATCHED,
     TIE_ALL,
     TIE_NONE,
     TIE_SPLIT,
@@ -24,6 +25,7 @@ from af.chain.sequence_select import (
     apply,
     decide,
     deleted,
+    substituted,
 )
 from af.chart.ace import read_chart
 
@@ -48,8 +50,12 @@ def rule(**changes):
         ({"what": "points"}, "what must be"),
         ({"reason": " "}, "needs a reason"),
         ({"tables_until": "31 Jan 2021"}, "YYYY-MM-DD"),
-        ({"deletion": []}, "1-based positions"),
+        ({"deletion": []}, "exactly one test"),
+        ({"deletion": [3], "aa": ["156K"]}, "exactly one test"),  # Q610: not both
         ({"deletion": [0]}, "1-based positions"),
+        ({"deletion": [], "aa": ["156k"]}, '"156K"'),  # lower case is not a residue
+        ({"deletion": [], "aa": ["K156"]}, '"156K"'),  # position first
+        ({"sense": "drop"}, "sense must be one of"),
         ({"unsequenced": "drop"}, "unsequenced must be"),
         ({"ties": "keep"}, "ties must be"),
     ],
@@ -84,7 +90,7 @@ def test_the_deletion_is_read_as_r5_reads_it_and_never_guessed():
 )
 def test_what_each_verdict_keeps(ties, unsequenced, kept):
     r = rule(ties=ties, unsequenced=unsequenced)
-    verdicts = [DELETED, NOT_DELETED, UNSEQUENCED_VERDICT, NO_PROTEIN, TIE_ALL, TIE_NONE, TIE_SPLIT]
+    verdicts = [MATCHED, NOT_MATCHED, UNSEQUENCED_VERDICT, NO_PROTEIN, TIE_ALL, TIE_NONE, TIE_SPLIT]
     assert [r.keeps(v) for v in verdicts] == kept
 
 
@@ -94,7 +100,7 @@ def test_closest_passage_decides_a_tie_by_the_ranked_candidate(tie):
     assert r.keeps(tie, ranked_deleted=True) is True
     assert r.keeps(tie, ranked_deleted=False) is False
     assert r.keeps(tie, ranked_deleted=None) is False  # no ranked protein: as unsequenced
-    assert r.keeps(DELETED, ranked_deleted=False) is True  # a chosen sequence is not a tie
+    assert r.keeps(MATCHED, ranked_deleted=False) is True  # a chosen sequence is not a tie
     # by-candidates leaves a split tie to `unsequenced`
     assert rule(ties="by-candidates").keeps(TIE_SPLIT) is False
     assert rule(ties="by-candidates", unsequenced="keep").keeps(TIE_SPLIT) is True
@@ -161,8 +167,8 @@ def test_verdicts_come_from_the_proteins_of_the_matched_sequences(tables):  # no
     proteins = {"E1": GAP, "E2": NO_GAP, "E4": GAP, "E5": NO_GAP}  # E3: matched, no protein
     got = {d.designation.split()[0]: (d.verdict, d.removed) for d in
            decide([rule(tables_until=until)], inputs, Sequencer(answers, proteins))}  # fmt: skip
-    assert got[names[0]] == (DELETED, False)
-    assert got[names[1]] == (NOT_DELETED, True)
+    assert got[names[0]] == (MATCHED, False)
+    assert got[names[1]] == (NOT_MATCHED, True)
     assert got[names[2]] == (NO_PROTEIN, True)
     assert got[names[3]] == (TIE_ALL, False)
     assert got[names[4]] == (TIE_NONE, True)
@@ -179,7 +185,7 @@ def test_a_serum_the_map_never_has_is_no_candidate(tables):  # noqa: F811
 
 def test_a_rule_with_no_candidates_is_an_error_unless_optional(tables):  # noqa: F811
     _, inputs = _inputs(tables)
-    with pytest.raises(SequenceSelectError, match="matches nothing"):
+    with pytest.raises(SequenceSelectError, match="no candidate"):
         decide([rule(tables_until="2000-01-01")], inputs, Sequencer({}, {}))
     assert decide([rule(tables_until="2000-01-01", optional=True)], inputs, Sequencer({}, {})) == ()
 
@@ -210,7 +216,7 @@ def test_a_chain_leaves_them_out_and_is_keyed_by_what_is_removed(tables, tmp_pat
     cfg, removals = _removals(tables)
     plain = run(cfg, tmp_path / "s")
     assert reused(plain) == [False] * 4
-    assert "select_remove_by_sequence" not in config_to_json(cfg)  # no rule: nothing written
+    assert "select_by_sequence" not in config_to_json(cfg)  # no rule: nothing written
     on = dataclasses.replace(cfg, sequence_removals=removals)
     results = run(on, tmp_path / "s")
     assert reused(results) == [False] * 4  # a selection changed: every step remade
@@ -220,7 +226,7 @@ def test_a_chain_leaves_them_out_and_is_keyed_by_what_is_removed(tables, tmp_pat
     merged = read_chart(results[-1].directory / "merge.ace")
     names = {a.designation() for a in merged.antigens}
     assert not names & {d.designation for d in removals.decisions if d.removed}
-    doc = config_to_json(on)["select_remove_by_sequence"]
+    doc = config_to_json(on)["select_by_sequence"]
     assert doc["counts"]["antigen"]["removed"] == len(results[0].record["removed_by_sequence"])
     assert doc["sequences"] == {"bvic": {"version": "x"}}
     # a pin that moves without changing a decision remakes nothing
@@ -244,8 +250,8 @@ def test_merge_all_records_what_each_table_lost(tables, tmp_path):  # noqa: F811
 
 def test_pins_and_rules_come_together():
     with pytest.raises(SelectError, match="needs \\[select.sequences\\]"):
-        Selection(remove_by_sequence=[rule()])
-    with pytest.raises(SelectError, match="for no remove_by_sequence rule"):
+        Selection(by_sequence=[rule(sense="keep")])
+    with pytest.raises(SelectError, match="for no by_sequence rule"):
         Selection(sequences={"bvic": "0" * 16})
 
 
@@ -260,7 +266,7 @@ def test_a_chain_of_directory_tables_cannot_use_it(tables, tmp_path):  # noqa: F
     chain.write_text(
         f'name = "x"\nseed = 1\n[tables]\ndirectory = "{tables}"\ngroup = "h9-hi-test-lab"\n'
         '[options]\nminimum_column_basis = "none"\n[select.sequences]\nbvic = "0000000000000000"\n'
-        '[[select.remove_by_sequence]]\nwhat = "both"\ntables_until = "2021-01-31"\n'
+        '[[select.by_sequence]]\nsense = "keep"\nwhat = "both"\ntables_until = "2021-01-31"\n'
         'deletion = [162, 163, 164]\nunsequenced = "remove"\nties = "by-candidates"\nreason = "t"\n'
     )
     with pytest.raises(ChainConfigError, match="needs tables from the store"):
@@ -327,4 +333,81 @@ def test_a_removal_in_a_later_table_keys_only_that_tables_step(tables, tmp_path)
     before, after = keys(removals), keys(more)
     assert before[:-1] == after[:-1]
     assert before[-1] != after[-1]
-    assert point.designation() in str(after[-1]["select_remove_by_sequence"]["removed"])
+    assert point.designation() in str(after[-1]["select_by_sequence"]["removed"])
+
+
+# ---- Q610: the sense, and the aa test ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sense, kept",
+    [  # matched, not-matched, unsequenced, no-protein, tie-all, tie-none, tie-split
+        ("keep", [True, False, False, False, True, False, False]),
+        ("remove", [False, True, False, False, False, True, False]),
+    ],
+)
+def test_sense_inverts_the_decision_but_not_the_no_answer_cases(sense, kept):
+    """`sense` says what happens to the points the test MATCHES. `unsequenced` and `ties` say what
+    to do when the test gives no answer, which is not the thing a sense inverts: both senses leave
+    an unsequenced point to `unsequenced = "remove"` here."""
+    r = rule(sense=sense)
+    verdicts = [MATCHED, NOT_MATCHED, UNSEQUENCED_VERDICT, NO_PROTEIN, TIE_ALL, TIE_NONE, TIE_SPLIT]
+    assert [r.keeps(v) for v in verdicts] == kept
+
+
+def test_the_two_senses_are_complementary_on_every_decided_verdict():
+    keep, remove = rule(sense="keep"), rule(sense="remove")
+    for v in (MATCHED, NOT_MATCHED, TIE_ALL, TIE_NONE):
+        assert keep.keeps(v) is not remove.keeps(v), v
+    for v in (UNSEQUENCED_VERDICT, NO_PROTEIN, TIE_SPLIT):  # no answer: both follow `unsequenced`
+        assert keep.keeps(v) == remove.keeps(v) is False
+
+
+def test_the_older_spelling_keeps_its_meaning_and_takes_no_sense():
+    """`remove_by_sequence` removes the candidates the test does NOT match, which is the newer
+    sense = "keep". The alias must not silently become "remove"."""
+    sel = Selection(remove_by_sequence=[rule()], sequences={"bvic": "v1"})
+    assert [r.sense for r in sel.sequence_rules] == ["keep"]
+    assert sel.sequence_rules[0].keeps(MATCHED) is True
+    with pytest.raises(SelectError, match="takes no sense"):
+        Selection(remove_by_sequence=[rule(sense="remove")], sequences={"bvic": "v1"})
+    with pytest.raises(SelectError, match="not both"):
+        Selection(
+            by_sequence=[rule(sense="keep")],
+            remove_by_sequence=[rule()],
+            sequences={"bvic": "v1"},
+        )
+
+
+@pytest.mark.parametrize(
+    "aa, protein, want",
+    [
+        (["3T"], "MKTILV", True),  # the residue is there
+        (["3T", "4I"], "MKTILV", True),  # every listed substitution must hold
+        (["3T", "4V"], "MKTILV", False),  # one reads a different residue
+        (["3A"], "MKTILV", False),
+        (["3T"], "MK--LV", False),  # a deletion is a READ residue that is not the one wanted
+        (["9T"], "MKTILV", None),  # past the end: unobservable
+        (["3T"], "MKXILV", None),  # X: the residue was not read
+        (["3T"], None, None),  # no protein at all
+    ],
+)
+def test_the_aa_test_reads_a_substitution(aa, protein, want):
+    assert substituted(protein, aa) is want
+    assert rule(deletion=[], aa=aa).test(protein) is want
+
+
+def test_a_keep_rule_that_matches_no_candidate_is_an_error_even_when_optional(tables):  # noqa: F811
+    """`optional` forgives an empty candidate set, never a test no candidate meets: under
+    sense = "keep" that would remove every candidate."""
+    cfg, inputs = _inputs(tables)
+    until = cfg.tables[0].date.isoformat()
+    names = [a.name for a in inputs[0].chart.antigens if a.name.startswith("TEST-10")]
+    answers = {n: "E1" for n in names}  # every candidate sequenced, and E1 carries no 9K
+    seq = Sequencer(answers, {"E1": NO_GAP})
+    keep = rule(tables_until=until, deletion=[], aa=["9K"], sense="keep", optional=True)
+    with pytest.raises(SequenceSelectError, match="would remove them all"):
+        decide([keep], inputs, seq)
+    # the same test under sense = "remove" removes nothing, and is not an error
+    got = decide([replace(keep, sense="remove")], inputs, Sequencer(answers, {"E1": NO_GAP}))
+    assert got and not any(d.removed for d in got if d.verdict == NOT_MATCHED)

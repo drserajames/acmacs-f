@@ -312,7 +312,7 @@ def chain_steps(cfg: ChainConfig, root: Path, mapper: Mapper) -> list[Step]:
     if cfg.options.merge_all:
         whole = dict(common)
         if cfg.sequence_removals is not None:
-            whole["select_remove_by_sequence"] = cfg.sequence_removals.to_parameters()
+            whole["select_by_sequence"] = cfg.sequence_removals.to_parameters()
         if _removes_sera(cfg):
             whole["non_ferret_sera"] = cfg.sera_policy.to_json()
         return [_merge_all_step_def(cfg, root, mapper, whole)]
@@ -412,7 +412,7 @@ def _table_policy_parameters(cfg: ChainConfig, table: TableRef) -> dict[str, Any
     chart = read_chart(table.path)
     out: dict[str, Any] = {}
     if cfg.sequence_removals is not None:
-        out["select_remove_by_sequence"] = cfg.sequence_removals.to_parameters(chart)
+        out["select_by_sequence"] = cfg.sequence_removals.to_parameters(chart)
     if (
         cfg.sera_policy.mode == "exclude"
         and non_ferret(chart, list(cfg.sera_policy.markers)).non_ferret

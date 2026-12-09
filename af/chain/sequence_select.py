@@ -35,6 +35,7 @@ are inputs of the published version. A rule with no candidates is an error unles
 from __future__ import annotations
 
 import datetime
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -45,12 +46,18 @@ from af.chart.model import Antigen, Chart, Serum
 WHAT = ("antigens", "sera", "both")
 UNSEQUENCED = ("keep", "remove")
 TIES = ("by-candidates", "closest-passage", "as-unsequenced")
+# What happens to the points the test MATCHES (Q610): "keep" keeps them and removes the rest,
+# "remove" removes them and keeps the rest. Never defaulted: see the module docstring.
+SENSES = ("keep", "remove")
 
-# A point's verdict. "deleted" keeps it, "not-deleted" removes it; the rest follow the rule.
-DELETED, NOT_DELETED = "deleted", "not-deleted"
+# A point's verdict: whether the rule's test matched. The names are the test's outcome, not the
+# decision - what the outcome DOES is the rule's `sense`.
+MATCHED, NOT_MATCHED = "matched", "not-matched"
 UNSEQUENCED_VERDICT = "unsequenced"  # no sequence matched (or no dataset covers it)
-NO_PROTEIN = "no-protein"  # a sequence matched, but its protein cannot be read at the positions
-TIE_ALL, TIE_NONE, TIE_SPLIT = "tie-all-deleted", "tie-none-deleted", "tie-split"
+NO_PROTEIN = "no-protein"  # a sequence matched, but its protein cannot be read where the test looks
+TIE_ALL, TIE_NONE, TIE_SPLIT = "tie-all-matched", "tie-none-matched", "tie-split"
+
+AA_SUB = re.compile(r"(\d+)([A-Z])")  # "156K": 1-based mature-HA position, then the residue
 
 Key = tuple[str, str, tuple[str, ...], str]  # name, reassortant, annotations, passage or serum id
 
@@ -63,28 +70,52 @@ class SequenceSelectError(ValueError):
 class SequenceRule:
     what: str
     tables_until: str  # ISO date
-    deletion: list[int]
     unsequenced: str
     ties: str
     reason: str
+    # The test: EXACTLY ONE of these. `deletion` lists 1-based mature-HA positions that must ALL
+    # be deleted; `aa` lists substitutions as "<position><residue>" (156K), all of which must hold.
+    deletion: list[int] = field(default_factory=list)
+    aa: list[str] = field(default_factory=list)
+    # "keep" or "remove", for the points the test matches. "" means the caller has not said yet:
+    # af.chain.select fills it in for the older `remove_by_sequence` spelling and refuses it for
+    # the newer `by_sequence` one, so no rule ever runs without a sense a human chose.
+    sense: str = ""
     optional: bool = False
 
     def __post_init__(self) -> None:
-        name = f"select.remove_by_sequence ({self.reason or 'no reason'})"
+        name = f"select.by_sequence ({self.reason or 'no reason'})"
         if self.what not in WHAT:
             raise SequenceSelectError(f"{name}: what must be one of {WHAT}, not {self.what!r}")
         if not self.reason.strip():
-            raise SequenceSelectError("select.remove_by_sequence: every rule needs a reason")
+            raise SequenceSelectError("select.by_sequence: every rule needs a reason")
         try:
             datetime.date.fromisoformat(self.tables_until)
         except ValueError as e:
             raise SequenceSelectError(f"{name}: tables_until must be YYYY-MM-DD") from e
-        if not self.deletion or any(p < 1 for p in self.deletion):
+        if bool(self.deletion) == bool(self.aa):
+            raise SequenceSelectError(
+                f"{name}: give exactly one test, deletion = [...] or aa = [...]"
+            )
+        if any(p < 1 for p in self.deletion):
             raise SequenceSelectError(f"{name}: deletion lists 1-based positions")
+        for sub in self.aa:
+            if not AA_SUB.fullmatch(sub):
+                raise SequenceSelectError(
+                    f'{name}: aa takes "<position><residue>" like "156K", not {sub!r}'
+                )
+        if self.sense not in ("", *SENSES):
+            raise SequenceSelectError(f"{name}: sense must be one of {SENSES}")
         if self.unsequenced not in UNSEQUENCED:
             raise SequenceSelectError(f"{name}: unsequenced must be one of {UNSEQUENCED}")
         if self.ties not in TIES:
             raise SequenceSelectError(f"{name}: ties must be one of {TIES}")
+
+    def test(self, aa: str | None) -> bool | None:
+        """Whether this rule's test holds on one aligned protein; None = unobservable."""
+        if self.deletion:
+            return deleted(aa, self.deletion)
+        return substituted(aa, self.aa)
 
     @property
     def until(self) -> datetime.date:
@@ -94,31 +125,35 @@ class SequenceRule:
         return self.what == "both" or self.what == kind
 
     def keeps(self, verdict: str, ranked_deleted: bool | None = None) -> bool:
-        """Whether a point with `verdict` stays. A name tie (the matcher found several sequences
-        and chose none, after its exact-passage step):
-        - "by-candidates": kept when every candidate has the deletion, removed when none has; a
-          split (or a candidate with no protein) is no answer;
+        """Whether a point with `verdict` stays, under this rule's `sense`. A name tie (the
+        matcher found several sequences and chose none, after its exact-passage step):
+        - "by-candidates": decided when every candidate matches the test, or none does; a split
+          (or a candidate with no protein) is no answer;
         - "closest-passage": as the candidate ae's rank takes (best passage rank, then lowest
           EPI_ISL; `af.seq.matching.ae_ranked`), whose protein is `ranked_deleted`; the same
           pick Sarah's Q217 colours a tie by. No ranked candidate, or no protein, is no answer;
         - "as-unsequenced": every tie is no answer.
-        No answer follows `unsequenced`."""
-        if verdict == DELETED:
-            return True
-        if verdict == NOT_DELETED:
-            return False
+        No answer follows `unsequenced`, whatever the sense: `unsequenced` and `ties` say what to
+        do when the test gives NO ANSWER, which is not the thing a sense inverts."""
+        keep_matches = self.sense != "remove"  # "" is the older spelling's sense (see the field)
+        if verdict == MATCHED:
+            return keep_matches
+        if verdict == NOT_MATCHED:
+            return not keep_matches
         if verdict in (TIE_ALL, TIE_NONE, TIE_SPLIT):
             if self.ties == "by-candidates" and verdict != TIE_SPLIT:
-                return verdict == TIE_ALL
+                return keep_matches if verdict == TIE_ALL else not keep_matches
             if self.ties == "closest-passage" and ranked_deleted is not None:
-                return ranked_deleted
+                return ranked_deleted if keep_matches else not ranked_deleted
         return self.unsequenced == "keep"
 
     def to_json(self) -> dict[str, Any]:
         return {
             "what": self.what,
+            "sense": self.sense or "keep",
             "tables_until": self.tables_until,
             "deletion": list(self.deletion),
+            "aa": list(self.aa),
             "unsequenced": self.unsequenced,
             "ties": self.ties,
             "reason": self.reason,
@@ -242,21 +277,21 @@ def decide(
         found = _candidates(rule, tables)
         if not found and not rule.optional:
             raise SequenceSelectError(
-                f"select.remove_by_sequence ({rule.reason}): no point is seen only in tables up"
-                f" to {rule.tables_until}; a rule that matches nothing is an error"
+                f"select.by_sequence ({rule.reason}): no point is seen only in tables up"
+                f" to {rule.tables_until}; a rule with no candidate is an error"
             )
         matches = {c: sequencer.match(row) for c, row in found.items()}
+        kept_any = False
         wanted = sorted(
             {k for m in matches.values() for k in [*_sequence_keys(m), _ranked_key(m)] if k}
         )
         proteins = sequencer.proteins(wanted)
         for (what, key, table_id, designation), m in matches.items():
-            verdict, sequences = _verdict(m, proteins, rule.deletion)
+            verdict, sequences = _verdict(m, proteins, rule)
             ranked = _ranked_key(m)
-            ranked_deleted = (
-                None if ranked is None else deleted(proteins.get(ranked), rule.deletion)
-            )
+            ranked_deleted = None if ranked is None else rule.test(proteins.get(ranked))
             removed = not rule.keeps(verdict, ranked_deleted)
+            kept_any = kept_any or verdict == MATCHED
             earlier = out.get((what, key))
             if earlier is not None and (earlier.removed or not removed):
                 continue  # a point removed by any rule is removed; the first verdict is kept
@@ -264,6 +299,14 @@ def decide(
                 what, key, designation, table_id, verdict, removed, sequences, ranked,
                 ranked_deleted,
             )  # fmt: skip
+        if found and rule.sense == "keep" and not kept_any:
+            # `optional` forgives an empty CANDIDATE set, never a test that no candidate meets:
+            # under sense = "keep" that removes every candidate, which is worse than an error.
+            raise SequenceSelectError(
+                f'select.by_sequence ({rule.reason}): sense = "keep", but no candidate of the'
+                f" {len(found)} seen only in tables up to {rule.tables_until} matches the test;"
+                " that would remove them all"
+            )
     return tuple(sorted(out.values(), key=lambda d: (d.what, d.designation)))
 
 
@@ -332,18 +375,42 @@ def deleted(aa: str | None, positions: Sequence[int]) -> bool | None:
     return True if all(c == "-" for c in calls) else None
 
 
+def substituted(aa: str | None, subs: Sequence[str]) -> bool | None:
+    """Whether the protein carries every substitution in `subs` ("156K"), as `af.seq.select`'s
+    aa rule reads one: 1-based mature HA, the residue compared exactly.
+
+    True: every listed position reads its listed residue. False: one reads a DIFFERENT residue,
+    which the substitution is not. None (unobservable) otherwise: no protein, a position past its
+    end, or "X" where a residue was not read - the same rule as `deleted`, so a point is never
+    removed on missing evidence. A deletion ("-") at a listed position is a READ residue that is
+    not the one wanted, so it is False, not unobservable: the locus was observed."""
+    if aa is None:
+        return None
+    calls: list[bool | None] = []
+    for sub in subs:
+        m = AA_SUB.fullmatch(sub)
+        if m is None:  # the rule validated this; belt and braces
+            return None
+        pos, want = int(m.group(1)), m.group(2)
+        got = aa[pos - 1] if len(aa) >= pos else None
+        calls.append(None if got in (None, "X") else got == want)
+    if any(c is False for c in calls):
+        return False
+    return True if all(c is True for c in calls) else None
+
+
 def _verdict(
-    m: Any, proteins: Mapping[tuple[str, str], str | None], positions: Sequence[int]
+    m: Any, proteins: Mapping[tuple[str, str], str | None], rule: SequenceRule
 ) -> tuple[str, tuple[tuple[str, str], ...]]:
     keys = tuple(_sequence_keys(m))
     if not keys:
         return UNSEQUENCED_VERDICT, ()
-    tested = [deleted(proteins.get(k), positions) for k in keys]
+    tested = [rule.test(proteins.get(k)) for k in keys]
     known = [t for t in tested if t is not None]
     if m.chosen is not None:
         if not known:
             return NO_PROTEIN, keys
-        return (DELETED if known[0] else NOT_DELETED), keys
+        return (MATCHED if known[0] else NOT_MATCHED), keys
     if not known:
         return NO_PROTEIN, keys
     if len(known) < len(tested):

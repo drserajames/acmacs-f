@@ -388,7 +388,7 @@ def test_cell_drops_and_sequence_rules_stay_a_chains(area):
         'decided = "d"\n'
     )
     path = write_round(area, "r", "previous-simple", [tid(2)], 3, extra=drop)
-    with pytest.raises(ChainConfigError, match="drop_cell and remove_by_sequence are a chain's"):
+    with pytest.raises(ChainConfigError, match="drop_cell and by_sequence are a chain's"):
         load(area, path)
 
 

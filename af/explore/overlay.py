@@ -46,13 +46,13 @@ walks up to the directory holding `chains/`:
 
 - `[select] non_ferret_markers`, when the file does not state it: `<data root>/rules/sera/
   non_ferret_markers.tsv`, whose contents and sha go into the map's `SeraPolicy`;
-- the matcher's rules, for `[select] remove_by_sequence`.
+- the matcher's rules, for `[select] by_sequence` (either spelling).
 
 So an effective file in a scratch directory either fails for want of a `chains/` above it or,
 written under some OTHER data repo, silently reads THAT repo's markers. `overlay` therefore
 resolves both against the BASE's location at merge time: the markers path is pinned into the
 merged mapping (absolute, unless the files already state one), and a base that uses
-`remove_by_sequence` is REFUSED, because the matcher's rules have no config key to pin them with
+A sequence rule is REFUSED, because the matcher's rules have no config key to pin them with
 and explore must not guess a data root. `write_effective` then refuses to write anywhere with a
 `chains/` directory above it, so nothing can resolve against the wrong tree by accident.
 
@@ -185,9 +185,10 @@ def replaced_lists(base_data: dict[str, Any], variant_data: dict[str, Any]) -> d
 
 
 def _refuse_sequence_rules(base: Path, variant: Path, merged: dict[str, Any]) -> None:
-    """`[select] remove_by_sequence` needs the matcher's rules, which production finds from the
+    """`[select] by_sequence` needs the matcher's rules, which production finds from the
     config's own location and no key can pin. Explore refuses rather than guess a data root."""
-    if merged.get("select", {}).get("remove_by_sequence"):
+    sel = merged.get("select", {})
+    if sel.get("by_sequence") or sel.get("remove_by_sequence"):
         raise ConfigError(
             f"{base} + {variant}",
             [

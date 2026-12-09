@@ -103,7 +103,7 @@ SAME = 1e-9  # column bases closer than this are the same (they are log2 values 
 # Config entries that must agree between the chain file and the version it published: they decide
 # how a table is prepared and mapped. Paths are not compared (a version is read where it is).
 COMPARED = (
-    "name", "seed", "options", "select_remove", "select_drop_cell", "select_remove_by_sequence",
+    "name", "seed", "options", "select_remove", "select_drop_cell", "select_by_sequence",
     "selection", "seed_chart",
 )  # fmt: skip
 

@@ -288,13 +288,13 @@ def test_changed_step_parameters_stop_the_month_until_accepted(monthly):
 
 
 def test_a_moved_sequence_decision_is_named_in_the_settings_refusal():
-    """03's case: a metadata version or a pin moves a remove_by_sequence decision, which re-keys
+    """03's case: a metadata version or a pin moves a by_sequence decision, which re-keys
     every step; the refusal names what moved."""
     from af.chain.append import _setting_detail
 
-    was = {"rules": [1], "removed": [["antigen", "TEST-1 E1", "not-deleted"]]}
-    now = {"rules": [1], "removed": [["antigen", "TEST-2 E1", "tie-none-deleted"]]}
-    text = _setting_detail("select_remove_by_sequence", was, now)
+    was = {"rules": [1], "removed": [["antigen", "TEST-1 E1", "not-matched"]]}
+    now = {"rules": [1], "removed": [["antigen", "TEST-2 E1", "tie-none-matched"]]}
+    text = _setting_detail("select_by_sequence", was, now)
     assert "2 decision(s) moved" in text
     assert "now removed: antigen | TEST-2 E1 | tie-none-deleted" in text
     assert "now kept: antigen | TEST-1 E1 | not-deleted" in text
