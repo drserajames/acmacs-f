@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from af.chart.merge import reference_flags  # af.map.figure re-exports it
 from af.chart.model import Antigen, Chart, Serum, Titres
 from af.map.colouring import ChartColours
 from af.map.figure import (
@@ -13,7 +14,6 @@ from af.map.figure import (
     chart_scene,
     draw_axes,
     frame_around,
-    reference_flags,
 )
 from af.map.render import DEFAULT_LOOK, draw_scene
 from af.map.style import ColourRow, ColourScheme
@@ -57,7 +57,7 @@ def test_reference_antigens_come_from_the_charts_flags_else_from_its_sera() -> N
     # present reported no reference antigen on any of them (Feb h1-cdc, af's one-step and AD's
     # shipped alike: 6,240 of 6,505 antigens with a T holding only C, 276 by the rule).
     for a in c.antigens:
-        a.extra["T"] = {"C": ["3C.2a1b.2a.2"]}
+        a.extra["T"] = {"C": ["X.1"]}
     assert reference_flags(c) == [True, False, False]
     # A chart carrying the flags (ae's export) is read as it says, even where the rule differs.
     c.antigens[1].extra["T"] = {"R": True}
