@@ -360,6 +360,33 @@ def test_a_chain_spec_may_carry_its_own_time_limit(tmp_path) -> None:
         chainjob.load_chain_spec(spec_path)
 
 
+def test_no_time_limit_unless_one_is_named(tmp_path) -> None:
+    """A partition with no MaxTime runs a job to its end, and a limit guessed too short killed a
+    good chain at its own -t (9 Dec 2026). A site shape without time_minutes sets no -t; a spec
+    may also say no_time_limit = true over a site that names one, but not both settings."""
+    from .sites import make_site
+
+    spec_path = make_chain(tmp_path)
+    site, env = make_site(tmp_path / "s")
+    site.write_text(site.read_text() + "[jobs.chains]\ncpus = 16\nmemory_gb = 8\n")
+    text = line.launch_line(spec_path, line.load_site(site))
+    command = text.rstrip("\n").rsplit("\n", 1)[-1]
+    assert "-c 16 --mem=8G -J " in command and " -t " not in command
+    assert "NO time limit" in text and "limit " not in text.replace("NO time limit", "")
+    spec_path.write_text("time_minutes = 300\n" + spec_path.read_text())
+    assert "--mem=8G -t 300 " in line.launch_line(spec_path, line.load_site(site))
+
+    site.write_text(site.read_text() + "time_minutes = 4320\n")
+    spec_path.write_text(
+        spec_path.read_text().replace("time_minutes = 300", "no_time_limit = true")
+    )
+    text = line.launch_line(spec_path, line.load_site(site))
+    assert " -t " not in text.rstrip("\n").rsplit("\n", 1)[-1] and "NO time limit" in text
+    spec_path.write_text("time_minutes = 60\n" + spec_path.read_text())
+    with pytest.raises(Exception, match="at most one of time_minutes and no_time_limit"):
+        chainjob.load_chain_spec(spec_path)
+
+
 def test_a_spec_sets_its_own_cpus_and_its_threads_must_fit(tmp_path) -> None:
     """00-v35/00-v36, 6 Dec: one chain needs 24 CPUs where the others take the site's 16, and a
     run config asking for more threads than the job is given is refused, not oversubscribed."""
