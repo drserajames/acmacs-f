@@ -238,3 +238,18 @@ def test_hide_year_only_needs_a_reason(tmp_path, published):
 def test_no_hide_year_only_leaves_the_rule_off(tmp_path, published):
     """V and V2 keep matching the shipped pages, which draw year-only leaves."""
     assert job_for(tmp_path, published, "").config.hide.year_only is False
+
+
+def test_a_round_bar_carries_ad_fallback_and_it_is_off_by_default(tmp_path, published):
+    rows = 'dash_bars = [{pos = 2, colours = {K = "transparent"}, fallback = true}]\n'
+    (bar,) = job_for(tmp_path, published, rows).config.dash_bars
+    assert isinstance(bar, rc.DashBar) and bar.fallback
+    rows = 'dash_bars = [{pos = 2, colours = {K = "transparent"}}]\n'
+    (bar,) = job_for(tmp_path, published, rows).config.dash_bars
+    assert isinstance(bar, rc.DashBar) and not bar.fallback
+
+
+def test_fallback_on_a_selector_bar_is_refused(tmp_path, published):
+    rows = 'dash_bars = [{rules = [{aa = ["2N"], colour = "#e72f27"}], fallback = true}]\n'
+    with pytest.raises(rc.RoundTreesError, match="fallback is for position bars"):
+        job_for(tmp_path, published, rows)
