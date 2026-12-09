@@ -143,3 +143,34 @@ def test_the_batch_runs_in_zsh_too(tmp_path) -> None:
     assert done.returncode == 0 and "BATCH SUBMITTED 2 of 2" in done.stdout, done.stdout
     for name in ("chain-job-check", "dir-job-check"):
         assert "JOB EXIT=0" in _wait(tmp_path / "s" / "site" / "ops" / name)
+
+
+@pytest.mark.skipif(shutil.which("shasum") is None, reason="no shasum here")
+def test_a_checksum_list_cut_short_or_with_an_unreadable_line_fails(tmp_path) -> None:
+    """07, 9 Dec: ``shasum -c`` skips a line it cannot parse with a warning and exits 0, and checks
+    only the files a list names. The count refuses a missing line; --strict a malformed one."""
+    import subprocess
+
+    from af.util.artefacts import sha256_path
+
+    for name in ("a", "b"):
+        (tmp_path / name).write_text(name)
+    good = [f"{sha256_path(tmp_path / n)}  {n}\n" for n in ("a", "b")]
+    cases = {
+        "good": "".join(good),
+        "short": good[0],
+        "extra": "".join(good) + "not a checksum line\n",
+        "malformed": good[0] + "not a checksum line\n",
+    }
+    rc = {}
+    for case, text in cases.items():
+        (tmp_path / f"{case}.sha256").write_text(text)
+        check = (
+            f"{batch._lines_are(f'{case}.sha256', 2)} "
+            f"&& shasum -a 256 -c --strict {case}.sha256 >/dev/null 2>&1"
+        )
+        rc[case] = subprocess.run(["/bin/sh", "-c", check], cwd=tmp_path, check=False).returncode
+    assert rc["good"] == 0
+    assert rc["short"] != 0 and rc["extra"] != 0 and rc["malformed"] != 0, rc
+    plain = "shasum -a 256 -c malformed.sha256 >/dev/null 2>&1"
+    assert subprocess.run(["/bin/sh", "-c", plain], cwd=tmp_path, check=False).returncode == 0

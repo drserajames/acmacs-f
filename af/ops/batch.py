@@ -99,7 +99,8 @@ def _script(jobs: list[Plan], site: Site, remote_batch: str) -> str:
         stem = job.spec_path.stem
         sums = q(f"{remote_batch}/{stem}.sha256")
         lines += [
-            f"( cd {q(job.remote)} && sha256sum -c --quiet {sums} ) "
+            f"( cd {q(job.remote)} && {_lines_are(sums, len(job.files))} "
+            f"&& sha256sum -c --quiet --strict {sums} ) "
             f"|| {{ echo {q(f'STOP: {stem}: the copies differ')}; fail=1; }}",
             f"if printf '%s\\n' \"$queued\" | grep -qx {q(job.name)}; then "
             f"echo {q(f'STOP: {job.name} is already queued or running')}; fail=1; fi",
@@ -125,17 +126,28 @@ def _script(jobs: list[Plan], site: Site, remote_batch: str) -> str:
     return "\n".join(lines)
 
 
+def _lines_are(path: str, n: int) -> str:
+    """A shell test that the checksum list ``path`` (already quoted) has exactly ``n`` lines.
+    ``-c`` checks only the lines it can read: a list cut short, or one with a line it cannot
+    parse, would pass for the files it still names. ``--strict`` refuses the unreadable line;
+    the count refuses the missing one (07, 9 Dec, stub-proved)."""
+    return f'[ "$(grep -c . {path})" = {n} ]'
+
+
 def _command(
     jobs: list[Plan], site: Site, batch_dir: Path, remote_batch: str, check_only: bool
 ) -> str:
     q = shlex.quote
     ssh = "ssh -o ServerAliveInterval=30"
     manifest = sha256_path(batch_dir / MANIFEST)
+    controls = len((batch_dir / MANIFEST).read_text().splitlines())
     local = [
         f"shasum -a 256 {MANIFEST} | grep -q '^{manifest} '",
-        f"shasum -a 256 -c {MANIFEST} >/dev/null",
+        f"{_lines_are(MANIFEST, controls)} && shasum -a 256 -c --strict {MANIFEST} >/dev/null",
         *(
-            f"( cd {q(str(job.spec_path.parent))} && shasum -a 256 -c "
+            f"( cd {q(str(job.spec_path.parent))} && "
+            f"{_lines_are(q(str(batch_dir / (job.spec_path.stem + '.sha256'))), len(job.files))} "
+            f"&& shasum -a 256 -c --strict "
             f"{q(str(batch_dir / (job.spec_path.stem + '.sha256')))} >/dev/null )"
             for job in jobs
         ),

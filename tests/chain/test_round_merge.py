@@ -64,13 +64,15 @@ def area(tmp_path):
     return SimpleNamespace(root=tmp_path, previous=tmp_path / "previous.ace", run=run)
 
 
-def write_round(a, variant, shape, sources, expected, *, previous=True, bridge=True, extra=""):
+def write_round(
+    a, variant, shape, sources, expected, *, previous=True, bridge=True, extra="", table_lines=""
+):
     path = a.root / "chains" / DATASET / f"{variant}.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     text = f'name = "{variant}"\nseed = 3\nshape = "{shape}"\n'
     if previous:
         text += f'previous = "{a.previous}"\n'
-    text += f'[tables]\ndataset = "{DATASET}"\nsources = {json.dumps(sources)}\n'
+    text += f'[tables]\ndataset = "{DATASET}"\nsources = {json.dumps(sources)}\n' + table_lines
     text += '[options]\nstarts = 3\nminimum_column_basis = "none"\ngrid_test = false\n' + extra
     text += f"[acceptance]\nexpected_sources = {expected}\n"
     if previous:
@@ -426,3 +428,51 @@ def test_the_diagnostics_pair_the_kept_previous_points_with_the_map(area):
         s.designation() for s in chosen.sera[: kept.n_sera]
     ]
     assert "stress_per_term_change" in _step(results)["diagnostics"]
+
+
+# ----------------------------------------------------------------------
+# [tables] directory: AD/ae's own .ace tables instead of the store's (V2, Q562)
+
+
+def _table_directory(a):
+    """The store's tables as files `<group>-<date>.ace` in a directory, byte for byte."""
+    _, refs = tables_from_store(a.root / "store", DATASET, a.root / "copy-inputs", set())
+    directory = a.root / "ae-tables"
+    directory.mkdir()
+    for t in refs:
+        (directory / f"{t.table_id}.ace").write_bytes(t.path.read_bytes())
+    return directory
+
+
+def test_a_round_read_from_a_directory_is_the_store_round(area):
+    store_round = write_round(area, "round-store", "previous-incremental", REPEATING, 6)
+    directory = _table_directory(area)
+    dir_round = write_round(
+        area, "round-dir", "previous-incremental", REPEATING, 6,
+        table_lines=f'directory = "{directory}"\n',
+    )  # fmt: skip
+    from_store, from_dir = run(area, store_round, "a"), run(area, dir_round, "b")
+    for s, d in zip(from_store, from_dir, strict=True):
+        assert (s.directory / CHOSEN).read_bytes() == (d.directory / CHOSEN).read_bytes()
+        assert s.record.get("start_stresses") == d.record.get("start_stresses")
+    assert from_dir[-1].record["start_stresses"]  # the merge step relaxed, and was compared
+    cfg = load(area, dir_round)
+    assert cfg.tables_source is None and cfg.tables_directory == directory
+    assert [t.path.parent for t in cfg.sources] == [directory] * len(REPEATING)
+    doc = json.loads((area.root / "b" / "chain.json").read_text())
+    assert doc["config"]["tables_directory"] == str(directory)
+    assert doc["config"]["tables_source"] is None
+    # a round read from the store keeps the record it always had
+    store_doc = json.loads((area.root / "a" / "chain.json").read_text())
+    assert "tables_directory" not in store_doc["config"]
+
+
+def test_an_id_the_directory_lacks_is_fatal_and_named(area):
+    directory = _table_directory(area)
+    (directory / f"{tid(3)}.ace").unlink()
+    path = write_round(
+        area, "round-dir", "previous-incremental", REPEATING, 6,
+        table_lines=f'directory = "{directory}"\n',
+    )  # fmt: skip
+    with pytest.raises(ChainConfigError, match=rf"1 of 3 listed table ids are not in {directory}"):
+        load(area, path)

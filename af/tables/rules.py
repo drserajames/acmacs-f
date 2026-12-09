@@ -29,6 +29,10 @@ class Rule:
     line: int  # 1-based line in the TSV, for messages
     values: dict[str, str]
     hits: int = 0
+    #: set when a rule cannot apply to the corpus being read at all, rather than failing to match
+    #: within it (af.tables.antigen_tags): a dated rule whose window lies entirely after the last
+    #: table its scope could cover. Reported and counted, but not an unmatched-rule error.
+    not_applicable: bool = False
     _regex: re.Pattern[str] | None = field(default=None, repr=False)
 
     def __getitem__(self, key: str) -> str:
@@ -115,7 +119,9 @@ class RuleTable:
         return None
 
     def unmatched(self) -> list[Rule]:
-        return [r for r in self.rules if r.hits == 0 and not r.optional]
+        """Rules that matched nothing and should have (design rule 1). A rule marked
+        ``not_applicable`` is left out: it could not have matched this corpus at all."""
+        return [r for r in self.rules if r.hits == 0 and not r.optional and not r.not_applicable]
 
 
 class Rules:

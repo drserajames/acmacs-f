@@ -38,9 +38,35 @@ from .rules import Rule, RuleTable
 ROWS = ("reference", "any")
 
 
+def not_applicable(tables: list[Table], rule: Rule) -> bool:
+    """Could this rule's window have covered anything in this corpus?
+
+    Two ways a window can miss a corpus entirely, and neither is "matched nothing" in the sense of
+    design rule 1 (00-v47, 9 Dec 2026):
+
+    - it starts AFTER the last table its lab and subtype could cover — the normal state of a tag
+      written for recent tables when an older cut is read (a validation round, a historical
+      rebuild);
+    - it is CLOSED and ends BEFORE the first such table — the normal state once a window has been
+      closed and a later cut is read, which is where a tag goes after the lab switches back.
+
+    Either is reported and counted, not an error.
+
+    A scope that matches NO table of the corpus is deliberately NOT treated this way: a lab or
+    subtype naming nothing is much more likely to be a mistyped rule than a cut, and design rule 1
+    should still catch it.
+    """
+    dates = [t.date for t in tables if table_rules_in_scope_ignoring_dates(rule, t)]
+    if not dates:
+        return False
+    too_late = rule["date_from"] > max(dates)
+    too_early = bool(rule["date_to"]) and rule["date_to"] < min(dates)
+    return too_late or too_early
+
+
 def apply(tables: list[Table], table_rules: RuleTable) -> tuple[Counter[str], list[str]]:
     """Add each rule's annotation to the antigen rows it names. Returns the per-rule counts and
-    one report line per rule, for the run report."""
+    the report lines (applied rules, then any rule this corpus is too early for)."""
     counts: Counter[str] = Counter()
     for table in tables:
         for antigen in table.antigens:
@@ -59,6 +85,14 @@ def apply(tables: list[Table], table_rules: RuleTable) -> tuple[Counter[str], li
         for r in table_rules.rules
         if counts[r.where]
     ]
+    for rule in table_rules.rules:
+        if not counts[rule.where] and not_applicable(tables, rule):
+            rule.not_applicable = True
+            lines.append(
+                f"  {rule.where}: not applicable to this corpus"
+                f" (window {rule['date_from']}..{rule['date_to'] or 'open'} does not meet"
+                f" any table in its scope)"
+            )
     return counts, lines
 
 
@@ -73,12 +107,17 @@ def _applies(rule: Rule, table: Table, name: str, passage: str, reference: bool)
     return _passage_matches(rule, passage)
 
 
+def table_rules_in_scope_ignoring_dates(rule: Rule, table: Table) -> bool:
+    """Lab and subtype only: which tables a rule's scope COULD cover, whatever its window."""
+    if rule["lab"] != "*" and rule["lab"].casefold() != table.lab.casefold():
+        return False
+    return rule["subtype"] == "*" or rule["subtype"].casefold() == table.subtype.casefold()
+
+
 def table_rules_in_scope(rule: Rule, table: Table) -> bool:
     """Lab, subtype and the date window. Dates are ISO, so they compare as strings (design
     rule 7: no arithmetic on dates, and nothing depends on today)."""
-    if rule["lab"] != "*" and rule["lab"].casefold() != table.lab.casefold():
-        return False
-    if rule["subtype"] != "*" and rule["subtype"].casefold() != table.subtype.casefold():
+    if not table_rules_in_scope_ignoring_dates(rule, table):
         return False
     if table.date < rule["date_from"]:
         return False

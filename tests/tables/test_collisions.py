@@ -85,10 +85,10 @@ def test_rows_without_a_row_number_are_named_by_position():
     assert w.startswith("antigen #0 and #1 share")
 
 
-def test_the_warning_finds_exactly_what_the_chart_would_pool():
-    """One identity, two copies of the fact would drift: the check must agree with the
-    chain's own repeat handling on the same table. Since Q551 (9 Dec 2026) the chart pools
-    every such pair into one point, so the warnings are exactly the pooled repeats."""
+def test_the_warning_finds_exactly_the_repeats_the_chart_handles():
+    """One identity, two copies of the fact would drift: the warning must find exactly the
+    repeats the chain's own handling finds on the same table — each a DISTINCT point, as AD and
+    ae do it (Q554)."""
     t = table(
         antigen(10),
         antigen(11, harvest="2030-01-01"),
@@ -99,8 +99,7 @@ def test_the_warning_finds_exactly_what_the_chart_would_pool():
         antigen(16, harvest="2030-01-01"),
     )
     made = table_chart_report(t)
-    assert len(collisions.warnings(t)) == len(made.merged) == 2
-    assert made.distinct_marked == []  # no antigen is kept apart any more
+    assert len(collisions.warnings(t)) == len(made.distinct_marked) == 2
 
 
 def test_add_appends_to_each_table_and_counts():

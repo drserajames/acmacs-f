@@ -1022,23 +1022,38 @@ def _vaccine_layer(styles: dict[str, Any], scheme_name: str, folder: str) -> tup
     return refs[0], list(layer.get("A", ()))
 
 
+def layer_identity(a: Any) -> str:
+    """A preparation exactly as a style entry names it: the designation WITH the passage's date.
+
+    Why not :func:`designation`: it strips the date, and several preparations of one virus can
+    differ only in that date. ae's vaccine layer names ONE of them by index, so carrying the
+    entry by designation would paint the others with the vaccine's fill too.
+    """
+    return " ".join(p for p in (a.name, a.reassortant, *a.annotations, a.passage) if p)
+
+
 def vaccine_layer_fills(
     scheme_chart: Chart,
     chart: Chart,
     scheme: ColourScheme,
     labels: list[frozenset[str]],
     cfg: MapConfig,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[int, str]]:
     """Paint each antigen the scheme chart's vaccine layer fills explicitly as the scheme row of
     that fill: ``labels`` are changed in place to that row's, so dot, legend and I7 agree.
 
     Why: ae draws the vaccine layer after the clade rows, so a vaccine's drawn colour is the
     layer's fill wherever the layer sets one, whatever its clade labels select. A layer entry
     names its antigen by index in the chart that carries the style; it is carried to the layout
-    chart by designation (as the stand-in's labels are). Exact (design rule 1): a fill no scheme
-    row has, a fill two rows share, an antigen the layout chart lacks, or one designation given
-    two fills is an error. Only explicit fills by antigen are read; other layer entries (the
-    marker size, outline and label of every vaccine) are af's own vaccine marks.
+    chart by :func:`layer_identity` (the preparation itself, passage date included), so another
+    preparation of the same virus keeps its own colour.
+
+    A fill that is the colour of NO scheme row is drawn as it is, with no legend row, as ae
+    draws it: returned as ``{antigen index: fill}`` for the points, its labels left unchanged
+    (they still count in the legend as they did). Exact (design rule 1): a fill two rows share,
+    an antigen the layout chart lacks, or one preparation given two fills is an error. Only
+    explicit fills by antigen are read; other layer entries (the marker size, outline and label
+    of every vaccine) are af's own vaccine marks.
     """
     layer_name, entries = _vaccine_layer(
         scheme_chart.extra.get("R") or {}, cfg.clade_scheme, cfg.folder
@@ -1054,22 +1069,27 @@ def vaccine_layer_fills(
         index, fill = select["!i"], str(m["F"]).lower()
         if not isinstance(index, int) or not 0 <= index < scheme_chart.n_antigens:
             raise BuildError(f"{cfg.folder}: {layer_name}: antigen index {index!r} out of range")
-        key = designation(scheme_chart.antigens[index])
+        key = layer_identity(scheme_chart.antigens[index])
         if fills.setdefault(key, fill) != fill:
-            raise BuildError(f"{cfg.folder}: {layer_name}: one designation given two fills")
+            raise BuildError(f"{cfg.folder}: {layer_name}: one preparation given two fills")
     by_key: dict[str, list[int]] = {}
     for i, a in enumerate(chart.antigens):
-        by_key.setdefault(designation(a), []).append(i)
+        by_key.setdefault(layer_identity(a), []).append(i)
     changed, agreed = [], 0
+    as_is: dict[int, str] = {}
     for key, fill in fills.items():
         rows = rows_by_colour.get(fill, [])
-        if len(rows) != 1:
+        if len(rows) > 1:
             raise BuildError(
                 f"{cfg.folder}: {layer_name}: fill {fill} is the colour of {len(rows)} rows of"
-                f" scheme {scheme.name!r}; expected exactly one"
+                f" scheme {scheme.name!r}; expected at most one"
             )
         if key not in by_key:
             raise BuildError(f"{cfg.folder}: {layer_name}: an antigen the layout chart lacks")
+        if not rows:
+            for i in by_key[key]:
+                as_is[i] = fill
+            continue
         row = rows[0]
         for i in by_key[key]:
             before = scheme.paint(labels[i])
@@ -1080,13 +1100,16 @@ def vaccine_layer_fills(
             changed.append(
                 {"antigen": f"ag{i}", "from": before.legend if before else None, "to": row.legend}
             )
-    return {
+    record = {
         "layer": layer_name,
         "fills": len(fills),
         "agreed": agreed,
         "changed": changed,
         "count": len(changed),
     }
+    if as_is:  # only when there are any, so a map without one records what it always did
+        record["drawn_as_is"] = [{"antigen": f"ag{i}", "fill": f} for i, f in sorted(as_is.items())]
+    return record, as_is
 
 
 # ---------------------------------------------------------------- one map
@@ -1181,6 +1204,7 @@ def build_map(
         raise BuildError(f"{cfg.folder}: chart has no projection to draw")
     sequenced: list[bool]
     layer_fills: dict[str, Any] | None = None
+    fills_as_is: dict[int, str] = {}  # vaccine-layer fills no scheme row has, drawn as they are
     if colours is not None:
         try:
             coloured = colours.for_chart(chart, cfg.clade_scheme)
@@ -1197,7 +1221,7 @@ def build_map(
         dots = ()
         scheme, labels = _stand_in_colours(chart, cfg, inputs)
         if config.colouring.vaccine_layer_fills:
-            layer_fills = vaccine_layer_fills(
+            layer_fills, fills_as_is = vaccine_layer_fills(
                 read_chart(cfg.scheme_stand_in) if cfg.scheme_stand_in else chart,
                 chart, scheme, labels, cfg,
             )  # fmt: skip
@@ -1442,6 +1466,7 @@ def build_map(
     points = chart_points(
         chart, xy, labels=labels, sequenced=sequenced, hidden=hidden, sequences=sequences,
         column_bases=column_bases, dot_states=[d.state for d in dots] if dots else None,
+        fills=fills_as_is,
     )  # fmt: skip
     passages = unparsed_passages(points)
     if passages["no_passage"] or passages["unreadable"]:

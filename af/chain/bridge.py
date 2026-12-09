@@ -221,6 +221,27 @@ def seed_split(seed_dates: Sequence[datetime.date], tables: Sequence[TableRef]) 
     return SeedSplit(in_seed, af_only, post_seed)
 
 
+def seed_coverage(
+    seed_dates: Sequence[datetime.date], tables: Sequence[TableRef]
+) -> list[datetime.date]:
+    """The dates of the seed layers that no chain table covers, one entry per uncovered layer.
+
+    A layer is covered when :func:`seed_split` pairs a table with it: the nth table of a date
+    takes the nth source of that date. A date with two layers and one table is therefore short
+    by one, and the date appears once here.
+
+    An uncovered layer is one the chain cannot account for: its titres are in the seed and
+    in no table, so nothing checks what the seed holds there and the step's declaration cannot
+    name the table it came from. It happens two ways, which this function does not distinguish
+    (the chain config does, by requiring the uncovered dates to be declared): the store really
+    lacks the table, or the table exists under a name the directory route did not read. It cost
+    three published chains to find, so the chain refuses to start on an undeclared one.
+    """
+    split = seed_split(seed_dates, tables)
+    short = Counter(seed_dates) - Counter(t.date for t, _ in split.in_seed)
+    return sorted(short.elements())
+
+
 # ----------------------------------------------------------------------
 # pairing one store table with one seed layer
 

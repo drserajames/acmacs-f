@@ -269,6 +269,12 @@ class SeedChart:
     in step 0 rather than refused.
     In those Feb maps the raw sibling's projections are a different, lower-stress layout, so a
     chain that took coordinates from there would quietly not be the map the round drew.
+
+    `uncovered_layer_dates`: the seed layers no chain table covers, one date per layer, declared
+    once someone has looked at them (a seed that read one table twice holds two layers for it).
+    The chain refuses to start unless these match the uncovered layers it finds, exactly
+    (af.chain.bridge.seed_coverage). A declaration, not a setting: it changes no map, so it is
+    kept out of `to_json`, which keys every step and is compared with the published version.
     """
 
     bridge: bool
@@ -278,6 +284,7 @@ class SeedChart:
     bake_transformation: bool = True
     stress_tolerance: float = STRESS_TOLERANCE
     source_dates_from: Path | None = None
+    uncovered_layer_dates: tuple[datetime.date, ...] = ()
 
     def __post_init__(self) -> None:
         if self.projection < 0:
@@ -297,9 +304,16 @@ class SeedChart:
             raise ChainConfigError(
                 "[seed_chart] drop_serum_id_prefix and af_only_tables apply only with bridge = true"
             )
+        if bad := [d for d in self.uncovered_layer_dates if isinstance(d, datetime.datetime)]:
+            raise ChainConfigError(
+                f"[seed_chart] uncovered_layer_dates are dates, not times: {bad[0].isoformat()}"
+            )
 
     def to_json(self) -> dict[str, Any]:
+        """How the seed becomes the chain: part of every step's key, so a field added here would
+        remake every published seeded step. The declaration is not part of it."""
         doc = asdict(self)
+        del doc["uncovered_layer_dates"]
         # a Path is not JSON; the chain record keeps the resolved path as text, as first_map does
         doc["source_dates_from"] = (
             None if self.source_dates_from is None else str(self.source_dates_from)
@@ -336,8 +350,6 @@ class TableRef:
     repeat_drops: tuple[str, ...] = ()
     # Different samples sharing an identity key in the test; later ones marked DISTINCT
     distinct_marked: tuple[str, ...] = ()
-    # Repeated antigen rows the table's chart pooled into one point (af.chain.tables rule B)
-    repeats_merged: tuple[str, ...] = ()
 
 
 @dataclass
@@ -846,7 +858,12 @@ def _date(text: str | None) -> datetime.date | None:
     return None if text is None else datetime.date.fromisoformat(text)
 
 
-_TABLE_NAME = re.compile(r"^(?P<group>.+)-(?P<date>\d{8})(?:\.(?P<suffix>\d+))?\.ace$")
+# af writes a date's second table as `<group>-<date>.2.ace`; AD and whocc-tables write the same
+# table as `<group>-<date>_002.ace`, and AD's own source lists mark it `"D": "<date>.2"`. Both
+# spellings are read here, with the same meaning: `_002` is suffix 2.
+_TABLE_NAME = re.compile(
+    r"^(?P<group>.+)-(?P<date>\d{8})(?:\.(?P<suffix>\d+)|_(?P<ad_suffix>\d+))?\.ace$"
+)
 
 
 def tables_from_directory(
@@ -862,12 +879,30 @@ def tables_from_directory(
     nothing is a mistake in the config (design rule 1).
     """
     everything: list[TableRef] = []
-    for path in Path(directory).glob(f"{group}-*.ace"):
+    for path in sorted(Path(directory).glob(f"{group}-*.ace")):
         m = _TABLE_NAME.match(path.name)
-        if not m or m["group"] != group:
-            continue
+        if m is None:
+            # Skipping a name this pattern does not know used to be silent, and that hid AD's
+            # `<group>-<date>_002.ace` tables from every chain that read a directory: the chain
+            # ran, a step short, and said nothing (design rules 1 and 4). The glob means the
+            # name starts with this group's own prefix, so it is meant to be one of its tables.
+            raise ChainConfigError(
+                f"{path.name}: not a table name for {group}. A chain reads"
+                f" <group>-<date>.ace, <group>-<date>.N.ace or <group>-<date>_00N.ace from"
+                f" {directory}; rename it or move it out of the directory."
+            )
+        if m["group"] != group:
+            continue  # another group whose name begins with this one's
         date = datetime.datetime.strptime(m["date"], "%Y%m%d").date()
-        everything.append(TableRef(path.name[: -len(".ace")], path, date, int(m["suffix"] or 1)))
+        suffix = int(m["suffix"] or m["ad_suffix"] or 1)
+        clash = next((t for t in everything if (t.date, t.suffix) == (date, suffix)), None)
+        if clash is not None:
+            raise ChainConfigError(
+                f"{clash.path.name} and {path.name} in {directory} are both table {suffix} of"
+                f" {date}: one table cannot be read twice, and which titres are meant is"
+                " ambiguous. Keep one spelling of the name."
+            )
+        everything.append(TableRef(path.name[: -len(".ace")], path, date, suffix))
     unmatched = set(exclude) - {t.table_id for t in everything}
     if unmatched:
         raise ChainConfigError(f"exclusions match no table: {sorted(unmatched)}")
@@ -889,6 +924,15 @@ def config_to_json(cfg: ChainConfig) -> dict[str, Any]:
         "seed": cfg.seed,
         "first_map": None if cfg.first_map is None else str(cfg.first_map),
         **({"seed_chart": cfg.seed_chart.to_json()} if cfg.seed_chart is not None else {}),
+        **(
+            {
+                "seed_uncovered_layer_dates": [
+                    d.isoformat() for d in cfg.seed_chart.uncovered_layer_dates
+                ]
+            }
+            if cfg.seed_chart is not None and cfg.seed_chart.uncovered_layer_dates
+            else {}
+        ),
         "tables_source": cfg.tables_source,
         "options": option_parameters(cfg.options),
         **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
@@ -924,7 +968,6 @@ def config_to_json(cfg: ChainConfig) -> dict[str, Any]:
                 "warnings": list(t.warnings),
                 **({"repeat_drops": list(t.repeat_drops)} if t.repeat_drops else {}),
                 **({"distinct_marked": list(t.distinct_marked)} if t.distinct_marked else {}),
-                **({"repeats_merged": list(t.repeats_merged)} if t.repeats_merged else {}),
             }
             for t in cfg.tables
         ],

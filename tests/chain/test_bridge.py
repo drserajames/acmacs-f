@@ -19,6 +19,7 @@ from af.chain.bridge import (
     BridgeError,
     bridge_seed,
     declaration_fragment,
+    seed_coverage,
     seed_layer_dates,
     seed_source_dates,
     seed_split,
@@ -29,6 +30,7 @@ from af.chain.config import (
     MapOptions,
     SeedChart,
     TableRef,
+    config_to_json,
     load_chain_config,
     tables_from_directory,
 )
@@ -567,3 +569,124 @@ def test_source_dates_from_resolves_and_serialises(tmp_path):
     assert sc.to_json()["source_dates_from"] == str(tmp_path / "downloaded.raw.ace")
     assert json.dumps(sc.to_json())  # a Path would raise here
     assert SeedChart(bridge=True).to_json()["source_dates_from"] is None
+
+
+# ----------------------------------------------------------------------
+# seed coverage: a seed layer no chain table covers
+
+
+def test_seed_coverage_names_each_uncovered_layer():
+    """The nth table of a date covers its nth layer: two layers and one table leave one short."""
+    seed_dates = [d("20210110"), d("20210110"), d("20210210"), d("20210310")]
+    tables = [ref("20210110"), ref("20210210"), ref("20210401")]
+    assert seed_coverage(seed_dates, tables) == [d("20210110"), d("20210310")]
+    assert seed_coverage([d("20210210")], tables) == []
+
+
+def read_twice(tmp_path) -> datetime.date:
+    """Give the seed a second copy of its first layer, as a seed that read one table twice does."""
+    seed = read_chart(tmp_path / "seed.ace")
+    seed.info["S"] = [seed.info["S"][0], *seed.info["S"]]
+    seed.titres.layers = [seed.titres.layers[0], *seed.titres.layers]
+    write_chart(seed, tmp_path / "seed.ace")
+    return seed_layer_dates(seed, tmp_path / "seed.ace", None).dates[0]
+
+
+def test_engine_refuses_an_undeclared_uncovered_layer(seeded):
+    tmp_path, refs, _ = seeded
+    date = read_twice(tmp_path)
+    with pytest.raises(ChainConfigError, match=f"1 seed layer.s. no table covers: {date}"):
+        run_chain(seeded_config(tmp_path, refs), tmp_path / "a", StubOptimiser())
+    assert not (tmp_path / "a").exists()  # refused before anything ran
+
+
+def test_engine_refuses_a_seed_table_the_chain_did_not_read(seeded):
+    """The failure that cost three published chains: the store has the table, the chain's table
+    list does not, and the chain used to step on regardless."""
+    tmp_path, refs, _ = seeded
+    missing = refs[1]
+    with pytest.raises(ChainConfigError, match=f"no table covers: {missing.date}"):
+        run_chain(
+            seeded_config(tmp_path, [t for t in refs if t != missing]),
+            tmp_path / "a",
+            StubOptimiser(),
+        )
+
+
+def test_a_declared_uncovered_layer_runs_and_a_stale_one_is_refused(seeded):
+    tmp_path, refs, _ = seeded
+    date = read_twice(tmp_path)
+    out = run_chain(
+        seeded_config(tmp_path, refs, uncovered_layer_dates=(date,)),
+        tmp_path / "a",
+        StubOptimiser(),
+    )
+    assert [r.record["table_id"] for r in out][1:] == [t.table_id for t in refs[3:]]
+    with pytest.raises(ChainConfigError, match="1 declared uncovered layer.s. a table does cover"):
+        run_chain(
+            seeded_config(tmp_path, refs, uncovered_layer_dates=(date, refs[2].date)),
+            tmp_path / "b",
+            StubOptimiser(),
+        )
+
+
+def test_the_declaration_keys_no_step_and_is_recorded(tmp_path):
+    """Every step's key holds SeedChart.to_json, and carry compares it with the published one: a
+    declaration in it would remake every published seeded step. It is in the chain record."""
+    declared = SeedChart(bridge=True, uncovered_layer_dates=(d("20210110"), d("20210110")))
+    assert declared.to_json() == SeedChart(bridge=True).to_json()
+    assert "uncovered_layer_dates" not in declared.to_json()
+    make_tables(tmp_path / "t", GROUP, n_tables=2)
+    refs = tables_from_directory(tmp_path / "t", GROUP)
+    cfg = ChainConfig(GROUP, refs, seed=1, first_map=tmp_path / "seed.ace", seed_chart=declared)
+    assert config_to_json(cfg)["seed_uncovered_layer_dates"] == ["2021-01-10", "2021-01-10"]
+    plain = dataclasses.replace(cfg, seed_chart=SeedChart(bridge=True))
+    assert "seed_uncovered_layer_dates" not in config_to_json(plain)
+
+
+def test_the_declaration_is_read_from_the_chain_file(tmp_path):
+    make_tables(tmp_path / "t", GROUP, n_tables=2)
+    (tmp_path / "seed.ace").write_text("{}")
+    f = tmp_path / "chain.toml"
+    f.write_text(
+        f'name = "{GROUP}"\nseed = 1\nfirst_map = "seed.ace"\n'
+        f'[tables]\ndirectory = "t"\ngroup = "{GROUP}"\n'
+        '[options]\nminimum_column_basis = "none"\n'
+        "[seed_chart]\nbridge = true\nuncovered_layer_dates = [2021-01-10, 2021-01-10]\n"
+        + select_block(tmp_path)
+    )
+    sc = load_chain_config(f).seed_chart
+    assert sc is not None and sc.uncovered_layer_dates == (d("20210110"), d("20210110"))
+    with pytest.raises(ChainConfigError, match="dates, not times"):
+        SeedChart(bridge=True, uncovered_layer_dates=(datetime.datetime(2021, 1, 10, 0, 0),))
+
+
+# ----------------------------------------------------------------------
+# table names a chain reads from a directory
+
+
+def test_directory_reads_the_underscore_spelling_of_a_second_table(tmp_path):
+    paths = make_tables(tmp_path / "t", GROUP, n_tables=2)
+    date = paths[1].name[len(GROUP) + 1 : -len(".ace")]
+    (tmp_path / "t" / f"{GROUP}-{date}_002.ace").write_bytes(paths[1].read_bytes())
+    (tmp_path / "t" / f"{GROUP}-other-20210101.ace").write_bytes(paths[0].read_bytes())
+    refs = tables_from_directory(tmp_path / "t", GROUP)
+    assert [(t.table_id, t.suffix) for t in refs] == [
+        (paths[0].name[: -len(".ace")], 1),
+        (f"{GROUP}-{date}", 1),
+        (f"{GROUP}-{date}_002", 2),
+    ]  # and the other group whose name begins with this one's is not read
+
+
+def test_directory_refuses_an_unknown_name_and_two_spellings_of_one_table(tmp_path):
+    paths = make_tables(tmp_path / "t", GROUP, n_tables=1)
+    date = paths[0].name[len(GROUP) + 1 : -len(".ace")]
+    second = tmp_path / "t" / f"{GROUP}-{date}.2.ace"
+    second.write_bytes(paths[0].read_bytes())
+    (tmp_path / "t" / f"{GROUP}-{date}_002.ace").write_bytes(paths[0].read_bytes())
+    with pytest.raises(ChainConfigError, match="both table 2"):
+        tables_from_directory(tmp_path / "t", GROUP)
+    second.unlink()
+    (tmp_path / "t" / f"{GROUP}-{date}-copy.ace").write_bytes(paths[0].read_bytes())
+    with pytest.raises(ChainConfigError, match="not a table name"):
+        tables_from_directory(tmp_path / "t", GROUP)

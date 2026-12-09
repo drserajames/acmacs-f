@@ -127,6 +127,13 @@ def test_no_hide_min_edge_leaves_the_rule_off(tmp_path, published):
     assert job_for(tmp_path, published, "").config.hide.min_edge is None
 
 
+def test_a_round_sets_the_dash_legend_side_in_its_geometry(tmp_path, published):
+    rows = 'geometry = { legend_side = "right", legend_gap = 2.5 }\n'
+    g = job_for(tmp_path, published, rows).config.geometry
+    assert (g.legend_side, g.legend_gap) == ("right", 2.5)
+    assert job_for(tmp_path, published, "").config.geometry.legend_side == "above"
+
+
 def write_keep(tmp_path: Path, text: str) -> None:
     (tmp_path / "config").mkdir(exist_ok=True)
     (tmp_path / "config" / "keep.txt").write_text(text)
@@ -202,3 +209,32 @@ def test_main_draws_the_figure(tmp_path, published, capsys):
     assert not (out / "tree" / "h3" / "book").exists()
     assert (out / "tree" / "h3" / "text" / "af" / "tree.txt").stat().st_size > 0
     assert capsys.readouterr().err.startswith("h3: 5 rows, ")
+
+
+def test_a_round_sets_root_at_with_a_reason(tmp_path, published):
+    from af.tree.draw.figure import RootAt
+
+    row = f'root_at = {{ first = "{KEYS["a"]}", last = "{KEYS["c"]}", reason = "trunk" }}\n'
+    assert job_for(tmp_path, published, row).config.root_at == RootAt(KEYS["a"], KEYS["c"], "trunk")
+    assert job_for(tmp_path, published, "").config.root_at is None
+
+
+def test_root_at_needs_a_reason(tmp_path, published):
+    row = f'root_at = {{ first = "{KEYS["a"]}", last = "{KEYS["c"]}", reason = " " }}\n'
+    with pytest.raises(rc.RoundTreesError, match="root_at set without a reason"):
+        job_for(tmp_path, published, row)
+
+
+def test_hide_year_only_needs_a_reason(tmp_path, published):
+    """Q522 (c), Sarah 9 Dec 2026: Track N hides year-precision leaves, with a reason on record."""
+    with pytest.raises(rc.RoundTreesError, match="hide_year_only set without a hide_year_only_re"):
+        job_for(tmp_path, published, "hide_year_only = true\n")
+    job = job_for(
+        tmp_path, published, 'hide_year_only = true\nhide_year_only_reason = "Q522 (c)"\n'
+    )
+    assert job.config.hide.year_only is True
+
+
+def test_no_hide_year_only_leaves_the_rule_off(tmp_path, published):
+    """V and V2 keep matching the shipped pages, which draw year-only leaves."""
+    assert job_for(tmp_path, published, "").config.hide.year_only is False

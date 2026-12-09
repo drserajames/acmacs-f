@@ -83,6 +83,63 @@ class LabelPin:
     leaves: int | None = None
 
 
+@dataclass(frozen=True)
+class RootAt:
+    """Draw the figure from the MRCA of two leaves, not from the tree's root: what lies outside
+    that subtree (an outgroup, an old backbone a page does not show) is not drawn, and depths
+    are measured from the MRCA. Named by leaf ids, as a label pin's node is (design rule 2);
+    recorded in the I7 and the draw report.
+
+    Opt-in, per subtype, in a round's figure config: af's default (``FigureConfig.root_at``
+    None) draws from the tree's own root, and nothing sets this by itself."""
+
+    first: str  # leaf id
+    last: str  # leaf id
+    reason: str
+
+
+class RootAtError(ValueError):
+    """A root_at that names a leaf the tree does not have, or the tree's own root."""
+
+
+def rooted(tree: DrawTree, root_at: RootAt | None) -> tuple[DrawTree, dict[str, Any] | None]:
+    """``tree`` cut at ``root_at``'s MRCA, and the record of the cut; unchanged with None."""
+    if root_at is None:
+        return tree, None
+    at = {leaf: i for i, leaf in enumerate(tree.leaf_id) if leaf}
+    missing = [x for x in (root_at.first, root_at.last) if x not in at]
+    if missing:
+        raise RootAtError(f"root_at names leaf id(s) the tree does not have: {missing}")
+    node = _mrca(tree, at[root_at.first], at[root_at.last])
+    if node == 0:  # design rule 1: a cut that changes nothing is a stale setting
+        raise RootAtError(
+            f"root_at {root_at.first} .. {root_at.last}: their MRCA is the tree's own root"
+        )
+    sub = tree.subtree(node)
+    record = {
+        "first": root_at.first,
+        "last": root_at.last,
+        "reason": root_at.reason,
+        "leaves": len(sub.leaves()),
+        "leaves_outside": len(tree.leaves()) - len(sub.leaves()),
+        "depth_below_tree_root": sum(tree.edge[j] for j in [node, *tree.ancestors(node)][:-1]),
+        "root_branch_substitutions": list(tree.aa_subs[node]),
+    }
+    return sub, record
+
+
+def cut_for_figure(
+    tree: DrawTree, config: FigureConfig, flags: Mapping[str, list[str]] | None
+) -> tuple[DrawTree, Mapping[str, list[str]] | None, dict[str, Any] | None]:
+    """The tree a figure or book draws (cut at ``config.root_at``), the flags of its leaves
+    only, so a flag hide rule matching nothing drawn still fails, and the cut's record."""
+    sub, root = rooted(tree, config.root_at)
+    if root is None or flags is None:
+        return sub, flags, root
+    ids = {leaf for leaf in sub.leaf_id if leaf}
+    return sub, {k: v for k, v in flags.items() if k in ids}, root
+
+
 class LabelPinError(ValueError):
     """A label pin that cannot apply: a leaf the tree does not have, a pin matching no label
     and not optional, two pins on one label, or a hand pin on a label hidden by hand."""
@@ -134,6 +191,8 @@ class FigureConfig:
     # <stem>.labels.html, the editor (af.tree.draw.editor), from this drawing, and each label's
     # node and box in the draw report (aa_label_layout). "": no editor.
     label_editor: str = ""
+    # Draw from the MRCA of two leaves instead of the tree's root (RootAt); None: the whole tree.
+    root_at: RootAt | None = None
     # Horizontal sections, what the figure RECORDS: "hz" partitions the rows into lettered bands
     # (hz_partition), listed in the I7's tree.sections, the draw report's hz and the book's band
     # index; "none" lists none, for a page drawn with no horizontal section switched on, so a
@@ -162,6 +221,7 @@ def make_figure(
     ``flags`` (leaf id -> reasons, from the tree store) are counted, never acted on: whether a
     flagged leaf is drawn is a hide rule's decision, not the flag's.
     """
+    tree, flags, root = cut_for_figure(tree, config, flags)
     layout, ts, selection, hz = arrange(tree, parents, config, flags)
     shown = {cs.clade for cs in selection.shown}
     unknown = sorted(set(config.clade_label_sizes) - shown)
@@ -242,7 +302,7 @@ def make_figure(
     write_i7(
         pdf,
         config.title,
-        tree_block(tree, layout, hz, ts, config.marked_ids, depth_unit),
+        tree_block(tree, layout, hz, ts, config.marked_ids, depth_unit, root),
         inputs,
         store_refs=store_refs,
     )
@@ -311,6 +371,8 @@ def make_figure(
         report["label_pins"] = pin_report
     if drawn.layout is not None:
         report["aa_label_layout"] = drawn.layout
+    if root is not None:  # only when set, so other figures keep their bytes
+        report["root_at"] = root
     if drawn.clade_names_horizontal is not None:  # only when asked, so other figures keep bytes
         report["clade_names_horizontal"] = drawn.clade_names_horizontal
     if config.sections != "hz":  # only when set, so other figures keep their bytes
@@ -474,12 +536,10 @@ def arrange(
 ) -> tuple[Layout, TimeSeries, Selection, list[HzBand]]:
     """Rows, time window, clade selection and lettered bands: shared by the figure and the
     leaf book, so a row and a band letter mean the same leaf in both."""
-    hide = HideRules(
-        config.hide.min_edge,
-        config.hide.names | config.overrides.hide_leaves,
-        config.hide.flag_reasons,
-        config.hide.keep_ids,
-    )
+    # Rebuilt (not reused) only to fold the round's named overrides into the name set; every
+    # other rule must be carried across BY KEYWORD, or a rule added to HideRules is silently
+    # dropped on every figure while the round config still accepts it.
+    hide = replace(config.hide, names=config.hide.names | config.overrides.hide_leaves)
     layout = compute_layout(tree, hide, flags)
     ts = compute_timeseries(
         [tree.date[i] for i in layout.leaf_nodes],

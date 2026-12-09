@@ -25,7 +25,7 @@ from af.util.fonts import load_fonts
 
 from .aa_labels import LabelHide, LabelParams
 from .defaults import load_defaults
-from .figure import FigureConfig, LabelPin, legacy_clade_display
+from .figure import FigureConfig, LabelPin, RootAt, legacy_clade_display
 from .hand import load_hand_labels
 from .layout import HideRules
 from .model import DrawTree
@@ -140,6 +140,11 @@ class SubtypeTrees:
     # hide_min_edge_reason.
     hide_min_edge: float | None = None
     hide_min_edge_reason: str = ""
+    # Hide every leaf whose date_precision is "year" (HideRules.year_only). Track N sets it
+    # (Q522 (c), Sarah 9 Dec 2026); V and V2 leave it off so their pages keep matching the
+    # shipped ones. Needs hide_year_only_reason. A setting that hides no leaf is an error.
+    hide_year_only: bool = False
+    hide_year_only_reason: str = ""
     # Draw only the leaves listed in this file (HideRules.keep_ids): one leaf id per line, "#"
     # comments; every other leaf is hidden and counted. Relative to this file; needs
     # keep_leaves_reason.
@@ -155,6 +160,10 @@ class SubtypeTrees:
     # beside this one, owned by whoever moves the labels. It wins over the rows above on the same
     # label. Named only once the file exists (a named file that is missing stops the build).
     hand_labels: Path | None = None
+    # Draw from the MRCA of two leaves, not the tree's root (figure.RootAt: first, last leaf ids
+    # and a reason): for a tree whose shown leaves all hang off a long trunk to an old root, which
+    # the page would otherwise spend most of its width on. Off unless set.
+    root_at: RootAt | None = None
 
 
 @dataclass(frozen=True)
@@ -299,9 +308,13 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
         raise RoundTreesError(f"{subtype}: sections set without a sections_reason")
     if c.hide_min_edge is not None and not c.hide_min_edge_reason.strip():
         raise RoundTreesError(f"{subtype}: hide_min_edge set without a hide_min_edge_reason")
+    if c.hide_year_only and not c.hide_year_only_reason.strip():
+        raise RoundTreesError(f"{subtype}: hide_year_only set without a hide_year_only_reason")
     if c.keep_leaves is not None and not c.keep_leaves_reason.strip():
         raise RoundTreesError(f"{subtype}: keep_leaves set without a keep_leaves_reason")
     keep = read_keep_leaves(subtype, c.keep_leaves) if c.keep_leaves is not None else None
+    if c.root_at is not None and not c.root_at.reason.strip():
+        raise RoundTreesError(f"{subtype}: root_at set without a reason")
     fig = FigureConfig(
         c.title,
         config.window_start,
@@ -311,6 +324,7 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
             flag_reasons=frozenset(c.hide_flags),
             names=frozenset(r.name for r in c.hide_leaves),
             keep_ids=keep,
+            year_only=c.hide_year_only,
         ),
         overrides=load_overrides(overrides, subtype),
         dash_bars=[
@@ -340,6 +354,7 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
         leaf_names=config.leaf_names,
         clade_display=clade_display(config, subtype, s),
         fonts=load_fonts(config.figures) if config.figures is not None else None,
+        root_at=c.root_at,
     )
     if c.sections is not None:  # not set: af's default, as the round scripts left it
         fig = dataclasses.replace(fig, sections=c.sections)

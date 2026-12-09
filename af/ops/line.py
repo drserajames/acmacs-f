@@ -241,7 +241,7 @@ def launch_line(
     )
     on_site = (
         f"cd {shlex.quote(remote)} || exit 2; "
-        f"printf {shlex.quote(hashes)} | sha256sum -c --quiet "
+        f"printf {shlex.quote(hashes)} | sha256sum -c --quiet --strict "
         "|| { echo 'STOP: copies differ'; exit 3; }; "
         "q=$(squeue -h -o '%u %j' | awk -v u=\"$USER\" '$1 == u {print $2}' "
         f"| grep -x {shlex.quote(name)}); "

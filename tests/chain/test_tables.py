@@ -19,6 +19,7 @@ from af.chart.ace import chart_json_bytes, write_chart
 from af.chart.merge import antigen_key
 from af.store.store import Provenance, Store
 from af.tables.model import Antigen, Serum, Table, canonical_json
+from af.util.config import ConfigError
 
 from .sera_markers import select_block
 from .stub_optimiser import StubOptimiser
@@ -130,6 +131,30 @@ def test_chain_file_reads_tables_from_the_run_configs_store(tmp_path):
         load_chain_config(chain, tmp_path / "inputs")
 
 
+def test_a_chain_file_asking_for_pooling_is_refused(tmp_path):
+    """Pooling repeated antigen rows left master (Sarah, 9 Dec 2026: "Pooling should be on a
+    separate branch for investigation post TC1"; branch ``pooling-investigation``). A spec
+    written for it between 8 and 9 Dec must fail here rather than run with the setting ignored,
+    which would give a map silently unlike the one the spec asks for."""
+    publish(tmp_path / "store", [make_table(0), _with_repeats(1)])
+    chain = tmp_path / "chain.toml"
+
+    def load(extra: str):
+        chain.write_text(
+            f'name = "x"\nseed = 1\n[tables]\ndataset = "{DATASET}"\n{extra}'
+            + '[options]\nminimum_column_basis = "none"\n'
+            + select_block(tmp_path)
+        )
+        return load_chain_config(chain, tmp_path / "inputs", tables_store=tmp_path / "store")
+
+    plain = load("")
+    assert "repeat_rows" not in config_to_json(plain)["selection"]
+    assert len(plain.tables[1].distinct_marked) == 3  # every repeat its own point
+    # The refusal comes from the config loader, which rejects any key the schema lacks.
+    with pytest.raises(ConfigError, match=r"tables\.repeat_rows: unknown key"):
+        load('repeat_rows = "pool"\n')
+
+
 def test_chain_file_naming_a_store_is_refused(tmp_path):
     publish(tmp_path / "store", [make_table(0)])
     chain = tmp_path / "chain.toml"
@@ -230,30 +255,85 @@ def _with_repeats(k: int) -> Table:
     return t
 
 
-def test_repeats_always_pool_and_a_disagreeing_cell_goes_to_star():
-    """Q551 (9 Dec 2026): repeated antigen rows of one test are one point, as between tables;
-    a cell whose pooled readings have SD > 1 becomes `*`, counted and listed. Sera are not
-    pooled (Q450)."""
-    from af.chain.tables import table_chart_and_repeats, table_chart_report
-    from af.chart.merge import MergeOptions, MergeType, find_duplicates, merge
+def _as_ae_marks(t: Table) -> bytes:
+    """The chart AD/ae make of a table, and af made before 8 Dec 2026: every row as written,
+    each later sample with an earlier one's identity annotated DISTINCT."""
+    return chart_json_bytes(_pre_pooling_chart(t))
+
+
+def test_every_repeated_row_is_its_own_distinct_point():
+    """Q554 (9 Dec 2026): repeats are made as AD and ae make them, each row a point and the later
+    ones DISTINCT, byte for byte the chart af built before pooling existed, so every chain
+    published on that code keeps its steps."""
+    from af.chain.tables import table_chart_report
+    from af.chart.merge import find_duplicates
 
     made = table_chart_report(_with_repeats(0))
-    chart, marked = table_chart_and_repeats(_with_repeats(0))
-    test1 = [a for a in chart.antigens if a.name == "TEST-1" and a.passage.startswith("MDCK1")]
-    assert [a.annotations for a in test1] == [()]  # one point, never DISTINCT
-    assert test1[0].lab_ids == ("LABX#1", "LABX#2", "LABX#3")  # it names all three samples
-    assert str(chart.titres.table[1][3]) == "*"  # 320, 80 and 2560 pooled: SD > 1
-    assert [s.annotations for s in chart.sera if s.serum_id == "LOT1"] == [(), ("DISTINCT",)]
-    assert marked == made.distinct_marked and len(marked) == 1 and "LOT1" in marked[0]
-    agree, disagree = made.merged
-    assert "LABX#1 / LABX#2" in agree and "no cell dropped" in agree
-    assert "5 sera in both, log2 spread median +0.0 max 2.0" in agree
-    assert "LABX#3" in disagree and "4 cells dropped, SD > 1" in disagree
-    assert sum(" → * (" in d and "TEST-1" in d for d in made.drops) >= 4  # listed, never silent
-    assert find_duplicates(chart) == []  # the merge accepts it
-    merged, _ = merge(table_chart(make_table(1)), chart, MergeOptions(merge_type=MergeType.SIMPLE))
-    mdck = [a for a in merged.antigens if a.name == "TEST-1" and a.passage.startswith("MDCK1")]
-    assert len(mdck) == 1  # the pooled point merges with table 0's
+    test1 = [a for a in made.chart.antigens if a.name == "TEST-1" and a.passage.startswith("MDCK1")]
+    assert [a.annotations for a in test1] == [(), ("DISTINCT",), ("DISTINCT",)]
+    assert chart_json_bytes(made.chart) == _as_ae_marks(_with_repeats(0))
+    assert made.reader_merged == 0  # none of these rows carries a reader's repeat marker
+    assert len(made.distinct_marked) == 3  # two antigens and the serum, each listed
+    assert sum("LABX#2" in m or "LABX#3" in m for m in made.distinct_marked) == 2
+    assert find_duplicates(made.chart) == []  # the merge accepts it
+
+
+# sha256 of each test table's chart as af 371d1c6 built it: af/chain/tables.py there is the same
+# file as in releases ff60ec0, 698dbc2 and a98f8a2, which built every chain published before
+# pooling existed. Measured 9 Dec 2026 (07-chains-v17) by running that code on these tables.
+PRE_POOLING_CHARTS = {
+    "with_repeats": "3493477f3f31e230d78074f5bf65fb0dd2b14e3fd0eeaf6966bdcb9d53e75367",
+    "repeat_table": "c24e578d745de0452eba5f037b493c1f89db79a59dd60c5431779d278c10dc98",
+    "repeat_table_80": "f531647f297b1ee21f24e19034f3701dbfec2fcc1f87c92cbdff80d10c28bbf9",
+}
+
+
+def test_charts_are_the_pre_pooling_charts_byte_for_byte():
+    """The parity gate (Q554): a chart is the one the pre-pooling releases wrote, so a chain they
+    published keeps every step. Also measured on all 2,354 tables of the Dec store
+    (0 differences); this pins it on tables any checkout has."""
+    import hashlib
+
+    from af.chain.tables import table_chart_report
+
+    def sha(t: Table) -> str:
+        return hashlib.sha256(chart_json_bytes(table_chart_report(t).chart)).hexdigest()
+
+    assert sha(_with_repeats(0)) == PRE_POOLING_CHARTS["with_repeats"]
+    assert sha(make_repeat_table(0)) == PRE_POOLING_CHARTS["repeat_table"]
+    assert sha(make_repeat_table(0, "80")) == PRE_POOLING_CHARTS["repeat_table_80"]
+
+
+def test_the_steps_of_a_chain_made_before_pooling_are_kept(tmp_path):
+    """The carry gate (Q554): a chain whose table charts were written before pooling existed is
+    reused step for step. Measured for real on h3gp-cnic from-feb-r2: 19 steps, 0 remade."""
+    opts = MapOptions(scratch_starts=3, incremental_starts=2, grid_test=False)
+    publish(tmp_path / "store", [make_table(0), _with_repeats(1), make_table(2)])
+    inputs = tmp_path / "inputs"
+
+    def run() -> list[bool]:
+        _, tables = tables_from_store(tmp_path / "store", DATASET, inputs, set())
+        cfg = ChainConfig("h9-hi-turkey-testlab", tables, opts, seed=1)
+        return [r.reused for r in run_chain(cfg, tmp_path / "chains", optimiser=StubOptimiser())]
+
+    _, tables = tables_from_store(tmp_path / "store", DATASET, inputs)
+    for t, made in zip(tables, [make_table(0), _with_repeats(1), make_table(2)], strict=True):
+        write_chart(_pre_pooling_chart(made), t.path)  # the files a pre-pooling release left
+    before = [t.path.stat().st_mtime_ns for t in tables]
+    assert run() == [False, False, False]
+    assert [t.path.stat().st_mtime_ns for t in tables] == before  # the default rewrote none
+    assert run() == [True, True, True]
+
+
+def _pre_pooling_chart(t: Table):
+    """The chart a pre-pooling release made of a table: every row, later repeats DISTINCT."""
+    from af.chain.tables import _mark_repeats
+    from af.chart.merge import serum_key
+
+    chart = _table_chart(t)
+    _mark_repeats(chart.antigens, antigen_key, "AG")
+    _mark_repeats(chart.sera, serum_key, "SR")
+    return chart
 
 
 def _marked(t: Table, rows: list[int], titres: list[list[str]]) -> Table:
@@ -269,23 +349,33 @@ def _marked(t: Table, rows: list[int], titres: list[list[str]]) -> Table:
     return t
 
 
-def test_a_reader_marked_repeat_is_pooled_as_the_reader_pooled_it():
-    """A row the reader marks as a repeat test of an earlier row's preparation is pooled back
-    whatever the readings, sorted as the reader sorted a pooled cell, so the chart and the cells
-    reported dropped are exactly those of the table as it was stored with the cell pooled."""
+def test_by_default_a_reader_marked_repeat_is_pooled_as_the_reader_pooled_it():
+    """By default a reader-marked repeat (CDC) is pooled back exactly as the reader pooled it
+    before it kept the rows, whichever route it came by, so every CDC chart is the one af
+    always built (Sarah, Q555 (a): "Leave both CDC maps as built"; 8 Dec CDC parity: 951
+    tables, 0 differences). An unmarked same-key row in the same table is still DISTINCT."""
     from af.chain.tables import repeat_drops, table_chart_report
 
-    marked = _marked(make_table(0), [30, 40], [["1280", "20", "<10", "40"], ["40"] * 4])
-    made = table_chart_report(marked)
-    old = make_table(0)
-    for j, extra in enumerate([["1280", "40"], ["20", "40"], ["<10", "40"], ["40", "40"]]):
-        old.titres[1][j] = sorted(
-            old.titres[1][j] + extra, key=lambda r: (int(r.lstrip("<>")), "<" not in r)
+    for reader in ("af.tables.cdc", "af.tables.cdc_xlsx"):
+        marked = _marked(make_table(0), [30, 40], [["1280", "20", "<10", "40"], ["40"] * 4])
+        marked.provenance = {"reader": reader}
+        made = table_chart_report(marked)
+        old = make_table(0)
+        for j, extra in enumerate([["1280", "40"], ["20", "40"], ["<10", "40"], ["40", "40"]]):
+            old.titres[1][j] = sorted(
+                old.titres[1][j] + extra, key=lambda r: (int(r.lstrip("<>")), "<" not in r)
+            )
+        assert chart_json_bytes(made.chart) == chart_json_bytes(_table_chart(old))
+        assert made.reader_merged == 2 and made.distinct_marked == []
+        assert made.drops == repeat_drops(old) and len(made.drops) == 3
+        first = marked.antigens[1]
+        twin = Antigen(
+            first.name, first.raw_name, passage=first.passage, passage_date=first.passage_date
         )
-    assert old.titres[1][1] == ["20", "40", "80"] and old.titres[1][2] == ["<10", "40", "160"]
-    assert chart_json_bytes(made.chart) == chart_json_bytes(_table_chart(old))
-    assert made.reader_merged == 2 and made.merged == [] and made.distinct_marked == []
-    assert made.drops == repeat_drops(old) and len(made.drops) == 3  # SD of the logs > 1
+        marked.antigens.append(twin)
+        marked.titres.append([["40"] for _ in marked.sera])
+        made = table_chart_report(marked)
+        assert made.reader_merged == 2 and len(made.distinct_marked) == 1  # unmarked: DISTINCT
 
 
 @pytest.mark.parametrize(
@@ -316,22 +406,11 @@ def test_a_table_the_reader_pooled_itself_is_unchanged():
     t = make_table(0)
     t.antigens[1].source = {"row": 2, "repeated_rows": [30, 40]}
     made = table_chart_report(t)
-    assert made.reader_merged == 0 and made.merged == [] and made.distinct_marked == []
+    assert made.reader_merged == 0 and made.distinct_marked == []
     assert chart_json_bytes(made.chart) == chart_json_bytes(_table_chart(make_table(0)))
     t.antigens[2].source = {"row": 30}  # one of them IS here, but does not say so: fatal
     with pytest.raises(RepeatRowsError, match="lists repeated rows"):
         table_chart_report(t)
-
-
-def test_a_row_the_table_marks_distinct_is_not_pooled():
-    from af.chain.tables import table_chart_report
-
-    t = make_repeat_table(0, "80")
-    t.antigens[-1].annotations = ["DISTINCT"]
-    made = table_chart_report(t)
-    assert made.merged == [] and made.distinct_marked == []
-    test0 = [a for a in made.chart.antigens if a.name == "TEST-0" and a.passage.startswith("MDCK1")]
-    assert [a.annotations for a in test0] == [(), ("DISTINCT",)]
 
 
 def test_a_table_without_repeats_is_unchanged():
@@ -345,18 +424,16 @@ def test_a_table_without_repeats_is_unchanged():
 def test_distinct_marks_reach_the_chain_record(tmp_path):
     publish(tmp_path / "store", [make_table(0), _with_repeats(1)])
     ref, tables = tables_from_store(tmp_path / "store", DATASET, tmp_path / "inputs")
-    assert [len(t.distinct_marked) for t in tables] == [0, 1]  # the serum (Q450)
-    assert [len(t.repeats_merged) for t in tables] == [0, 2]
-    assert len(tables[1].repeat_drops) >= 4 and not tables[0].repeat_drops
+    assert [len(t.distinct_marked) for t in tables] == [0, 3]  # two antigens and the serum
+    assert not tables[1].repeat_drops
     cfg = ChainConfig(name="x", tables=tables)
     [_, record] = config_to_json(cfg)["tables"]
-    assert len(record["distinct_marked"]) == 1 and len(record["repeats_merged"]) == 2
-    assert record["repeat_drops"] == list(tables[1].repeat_drops)
+    assert len(record["distinct_marked"]) == 3
 
 
 def make_repeat_table(k: int, titre: str = "1280") -> Table:
-    """Two antigens with one identity key, always pooled into one point. With the default titre
-    the pooled cells disagree (SD > 1) and become `*`; with an agreeing titre ("80") they merge."""
+    """Two antigens with one identity key: two points by default, one when pooled. Pooled, with
+    the default titre the cells disagree (SD > 1) and become `*`; with "80" they merge."""
     table = make_table(k)
     first = table.antigens[0]
     table.antigens.append(
@@ -379,7 +456,7 @@ def test_a_marked_table_is_written_once(tmp_path):
     publish(tmp_path / "store", [make_repeat_table(0)])
     inputs = tmp_path / "inputs"
     _, first = tables_from_store(tmp_path / "store", DATASET, inputs)
-    assert first[0].repeats_merged  # a pooled repeat is what used to force the rewrite
+    assert first[0].distinct_marked  # a marked repeat is what used to force the rewrite
     path = first[0].path
     before = (path.stat().st_mtime_ns, path.read_bytes())
     _, again = tables_from_store(tmp_path / "store", DATASET, inputs)
@@ -408,34 +485,3 @@ def test_an_unreadable_cached_chart_is_replaced(tmp_path):
     first[0].path.write_bytes(good[: len(good) // 2])  # truncated, as a killed writer once left
     _, again = tables_from_store(tmp_path / "store", DATASET, inputs)
     assert again[0].path.read_bytes() == good
-
-
-def test_a_chart_cached_before_pooling_is_replaced(tmp_path):
-    """An af before 8 Dec 2026 cached a repeat as a DISTINCT point under the same file name (the
-    name carries the table's map hash, which pooling does not change): it must be rewritten."""
-    from af.chain.tables import _mark_repeats
-
-    publish(tmp_path / "store", [make_repeat_table(0, "80")])
-    inputs = tmp_path / "inputs"
-    _, first = tables_from_store(tmp_path / "store", DATASET, inputs)
-    assert first[0].repeats_merged and not first[0].distinct_marked
-    pooled = first[0].path.read_bytes()
-    old = _table_chart(make_repeat_table(0, "80"))
-    _mark_repeats(old.antigens, antigen_key, "AG")  # as cached before pooling
-    write_chart(old, first[0].path)
-    assert first[0].path.read_bytes() != pooled
-    _, again = tables_from_store(tmp_path / "store", DATASET, inputs)
-    assert again[0].path.read_bytes() == pooled
-
-
-def test_a_cell_one_row_cannot_merge_alone_does_not_split_the_pair():
-    """Several disagreeing readings within the first row make that cell `*` whatever the second
-    row says: that is not a disagreement between the rows, so they still pool."""
-    from af.chain.tables import table_chart_report
-
-    t = make_repeat_table(0, "80")
-    t.titres[0][2] = ["20", "1280"]  # the first row alone: SD of the logs 3 > 1.0
-    t.titres[-1][1] = []  # and the second row does not read serum 1 at all
-    made = table_chart_report(t)
-    assert len(made.merged) == 1 and made.distinct_marked == []
-    assert any("20 80 1280 → * (sd-too-big)" in d for d in made.drops)

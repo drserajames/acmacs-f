@@ -37,7 +37,14 @@ import numpy as np
 
 from af.chain import adjust, bridge, carry, select, sequence_select
 from af.chain.backend import DEFAULT_MOVE_LOWER_RULE, Optimiser, default_optimiser, map_order
-from af.chain.config import ChainConfig, MapOptions, TableRef, config_to_json, option_parameters
+from af.chain.config import (
+    ChainConfig,
+    ChainConfigError,
+    MapOptions,
+    TableRef,
+    config_to_json,
+    option_parameters,
+)
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
 from af.chain.seed import (
     DRAWN,
@@ -456,6 +463,7 @@ def run_chain(
     root: Path | None = None,
     site: str | None = None,
     continues: carry.Continuation | None = None,
+    mapper: Mapper | None = None,
 ) -> list[StepResult]:
     """Run or resume a chain into `store_root/<name>/`; returns every step, skipped or remade.
 
@@ -464,8 +472,15 @@ def run_chain(
     tables are compared first, and the chain stops before anything runs if it would remake a
     published step that no `[[tables.rerun_from]]` allows; then, in an empty work area, its
     steps whose keys are today's are carried in instead of remade.
+
+    `mapper`: what makes the maps, when not the optimiser itself (default: `Mapper(optimiser,
+    split, site)`). af.chain.arms passes one that hands back arms made in their own jobs.
     """
     optimiser = optimiser or default_optimiser()
+    if mapper is not None and (mapper.optimiser is not optimiser or split is not None):
+        raise ChainError(f"{cfg.name}: a mapper is given with its own optimiser and no split")
+    if cfg.seeded:
+        check_seed_coverage(cfg)
     # The rules act on every table whose titres reach the map. Without a seed that is all of
     # them (the first table is step 0's own map); with one it is the tables after the seed, whose
     # points the chain merges, and never the seed's own tables, already in the shipped map.
@@ -479,7 +494,7 @@ def run_chain(
     # `root` is the chain's own directory (af.store.Work: <work>/chains/<dataset>); without
     # it, <store_root>/<name>. Pipeline state goes in <root>/state (DatasetWork.state).
     root = Path(root) if root is not None else Path(store_root) / cfg.name
-    steps = chain_steps(cfg, root, Mapper(optimiser, split, site))
+    steps = chain_steps(cfg, root, mapper or Mapper(optimiser, split, site))
     if cfg.append_published is not None:  # a monthly chain: its published steps' keys stand
         from af.chain.append import check_settings
         from af.pipeline.record import canonical
@@ -781,6 +796,40 @@ def seed_dates(cfg: ChainConfig, seed: Chart) -> bridge.SeedDates:
     assert cfg.first_map is not None
     dates_from = cfg.seed_chart.source_dates_from if cfg.seed_chart is not None else None
     return bridge.seed_layer_dates(seed, cfg.first_map, dates_from)
+
+
+def check_seed_coverage(cfg: ChainConfig) -> None:
+    """Refuse a seeded chain with a seed layer no table covers, unless the chain file declares
+    it (`[seed_chart] uncovered_layer_dates`, one entry per layer; af.chain.bridge.seed_coverage).
+
+    Such a layer's titres are in the seed and in no table, so nothing checks them and no step can
+    name the table they came from. Three published chains stepped on in that state, a table short,
+    and said nothing: the store had the tables under a name the directory route did not read. The
+    declaration must match exactly, so a declared date that a table now covers is refused as
+    stale (design rule 1). Chains only: a round merge's previous map is expected to hold tables
+    the round does not list, and it does not come through here."""
+    assert cfg.first_map is not None and cfg.seed_chart is not None
+    dates = seed_dates(cfg, read_chart(cfg.first_map)).dates
+    found = Counter(bridge.seed_coverage(dates, cfg.tables))
+    declared = Counter(cfg.seed_chart.uncovered_layer_dates)
+    if found == declared:
+        return
+    problems = []
+    if undeclared := sorted((found - declared).elements()):
+        problems.append(
+            f"{len(undeclared)} seed layer(s) no table covers:"
+            f" {', '.join(d.isoformat() for d in undeclared)}"
+        )
+    if stale := sorted((declared - found).elements()):
+        problems.append(
+            f"{len(stale)} declared uncovered layer(s) a table does cover:"
+            f" {', '.join(d.isoformat() for d in stale)}"
+        )
+    raise ChainConfigError(
+        f"{cfg.name}: {'; '.join(problems)} (seed {cfg.first_map}). Nothing was run. Find the"
+        " missing table (a name the directory does not read?) or, once a layer is understood,"
+        " list it in [seed_chart] uncovered_layer_dates, one entry per layer."
+    )
 
 
 def stepped_tables(cfg: ChainConfig, split: bridge.SeedSplit | None = None) -> list[TableRef]:
@@ -1122,6 +1171,80 @@ def _seed_layout(cfg: ChainConfig, chart: Chart, source_tables: int) -> tuple[Ch
     return chart, record
 
 
+ARMS = ("incremental", "scratch")
+
+
+@dataclass(frozen=True)
+class StepProblem:
+    """What both arms of a merge step map, and what its choice records: the previous chosen map
+    merged with the step's table. A function of those two files and the config alone, so an arm
+    run in its own job (af.ops per-step jobs) maps exactly the problem the chain would."""
+
+    previous: Chart
+    prepared: PreparedTable
+    merged: Chart
+    report: MergeReport
+    arrays: dict
+    seed: int
+
+
+def step_problem(
+    cfg: ChainConfig, *, index: int, previous_path: Path, table_ref: TableRef
+) -> StepProblem:
+    previous = read_chart(previous_path)
+    prepared = prepare_table(cfg, table_ref)
+    merged, report = merge(previous, prepared.chart, _merge_options(cfg, index=index))
+    return StepProblem(
+        previous=previous,
+        prepared=prepared,
+        merged=merged,
+        report=report,
+        arrays=scratch_arrays(merged, cfg.options),
+        seed=_step_seed(cfg, index, [previous_path, table_ref.path]),
+    )
+
+
+def _arm_call(cfg: ChainConfig, problem: StepProblem, arm: str) -> tuple[int, int, Any]:
+    """An arm's starts, seed and starting layout: incremental from the merged chart's layout,
+    disconnected points left to the optimiser; scratch from nothing, on its own seed."""
+    o = cfg.options
+    if arm == "incremental":
+        start = problem.merged.projections[0].layout.copy()
+        start[problem.arrays["disconnected"]] = np.nan
+        return o.incremental_starts, problem.seed, start
+    if arm == "scratch":
+        return o.scratch_starts, problem.seed ^ 0x5DEECE66D, None
+    raise ChainError(f"unknown arm {arm!r}: one of {', '.join(ARMS)}")
+
+
+def run_arm(
+    cfg: ChainConfig,
+    problem: StepProblem,
+    runner: Runner,
+    *,
+    index: int,
+    arm: str,
+    mapper: Mapper,
+) -> list[dict]:
+    """One arm of merge step `index`: its maps, best first. Makes nothing on disk itself (a
+    split mapper keeps its chunks in its own work directory)."""
+    o = cfg.options
+    n_starts, seed, start = _arm_call(cfg, problem, arm)
+    return mapper.make(
+        runner,
+        f"{cfg.name}/{index:04d}/{arm}",
+        problem.arrays,
+        n_starts,
+        o.dimensions,
+        seed,
+        start,
+        move_groups=o.move_groups,
+        resolve_best=o.resolve_best,
+        move_lower=o.move_lower,
+        move_lower_rule=o.move_lower_rule,
+    )
+
+
 def _merge_step(
     cfg: ChainConfig,
     directory: Path,
@@ -1133,45 +1256,47 @@ def _merge_step(
     mapper: Mapper,
     af_only: bool = False,
 ) -> None:
+    problem = step_problem(cfg, index=index, previous_path=previous_path, table_ref=table_ref)
+    write_chart(problem.merged, directory / "merge.ace")
+    maps = {arm: run_arm(cfg, problem, runner, index=index, arm=arm, mapper=mapper) for arm in ARMS}
+    choose_step(
+        cfg,
+        directory,
+        problem,
+        maps,
+        index=index,
+        previous_path=previous_path,
+        table_ref=table_ref,
+        mapper=mapper,
+        af_only=af_only,
+    )
+
+
+def choose_step(
+    cfg: ChainConfig,
+    directory: Path,
+    problem: StepProblem,
+    maps: dict[str, list[dict]],
+    *,
+    index: int,
+    previous_path: Path,
+    table_ref: TableRef,
+    mapper: Mapper,
+    af_only: bool = False,
+) -> None:
+    """Keep the lower-stress arm (ties to incremental; `step_choice = "incremental"` keeps it
+    whatever the stresses) and write the step: both arms' maps, the chosen one, the record."""
     o = cfg.options
     optimiser = mapper.optimiser
-    previous = read_chart(previous_path)
-    prepared = prepare_table(cfg, table_ref)
-    table, sera, removed = prepared.chart, prepared.sera, prepared.removed
-    by_sequence, dropped = prepared.by_sequence, prepared.dropped
-    merged, report = merge(previous, table, _merge_options(cfg, index=index))
-    write_chart(merged, directory / "merge.ace")
-    arrays = scratch_arrays(merged, o)
-    seed = _step_seed(cfg, index, [previous_path, table_ref.path])
-    start = merged.projections[0].layout.copy()
-    start[arrays["disconnected"]] = np.nan
-    label = f"{cfg.name}/{index:04d}"
-    all_incremental = mapper.make(
-        runner,
-        f"{label}/incremental",
-        arrays,
-        o.incremental_starts,
-        o.dimensions,
-        seed,
-        start,
-        move_groups=o.move_groups,
-        resolve_best=o.resolve_best,
-        move_lower=o.move_lower,
-        move_lower_rule=o.move_lower_rule,
+    previous, merged, report, arrays = (
+        problem.previous,
+        problem.merged,
+        problem.report,
+        problem.arrays,
     )
-    all_scratch = mapper.make(
-        runner,
-        f"{label}/scratch",
-        arrays,
-        o.scratch_starts,
-        o.dimensions,
-        seed ^ 0x5DEECE66D,
-        None,
-        move_groups=o.move_groups,
-        resolve_best=o.resolve_best,
-        move_lower=o.move_lower,
-        move_lower_rule=o.move_lower_rule,
-    )
+    all_incremental, all_scratch = maps["incremental"], maps["scratch"]
+    sera, removed = problem.prepared.sera, problem.prepared.removed
+    by_sequence, dropped = problem.prepared.by_sequence, problem.prepared.dropped
     inc_chart = _map_chart(
         merged,
         _projections(

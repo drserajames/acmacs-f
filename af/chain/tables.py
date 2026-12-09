@@ -11,18 +11,23 @@ identity works as in today's chains:
 * repeated readings of one cell in one test are merged with the lispmds rules, which is
   how ae's CDC reader collapsed them (eu-ae: whocc-cdc-tsv-ace -> titer_merge);
 * two antigen rows of one test with the same identity key (name, annotations, reassortant,
-  passage) are always one point: their readings are pooled cell by cell and each cell goes
-  through ``merge_titres``, exactly as tables are merged with each other, so a cell whose pooled
-  readings spread too far (SD > 1, ``DROPPING``) becomes `*` (Sarah, Q551, 9 Dec 2026: "The
-  within table rule should be the same as the between table rule: * if SD>1"). Such a cell is
-  not silent: ``repeat_drops`` lists it with its readings, the pooled row's record counts the
-  cells the pooling dropped, and the chain review flags the table. A row the lab reader marks as
-  a repeat test of an earlier row's preparation (``source["repeats_row"]``) is pooled back into
-  it as the reader pooled it before it kept the rows. Every pooled repeat is listed per table
-  with the per-serum log2 spread between the rows. A row the table itself already marks DISTINCT
-  (an AD/ae input) stays apart. The lab id never decides: it is not unique, and labs leave it
-  out. (Until Q551 a repeat whose pooling dropped a cell was kept apart as a DISTINCT point;
-  that rule was for one VIDRL antigen and is withdrawn.)
+  passage) are each their own point, the later ones annotated DISTINCT so the merge keeps them
+  apart, and each is listed per table. This is how af built every map, and it is AD and ae's
+  behaviour (Sarah, Q554, 9 Dec 2026: "stick with the AD/ae-style approach to repeat rows for
+  TC1"). Pooling such rows into one point was built and then taken out of master (Sarah, 9 Dec
+  2026: "Pooling should be on a separate branch for investigation post TC1"); the branch
+  ``pooling-investigation`` holds it, with its tests and its measurements.
+
+  Rows a reader marks as repeat tests of one preparation (``source["repeats_row"]``, CDC) are a
+  different matter and are still pooled back here, exactly as the reader pooled them before it
+  kept the rows, so a CDC chart is the one af always built (Sarah, Q555 (a), 9 Dec 2026: "Leave
+  both CDC maps as built"). That is the reader's own documented decision about its own rows, not
+  a rule af applies to a collision it has inferred. AD's charts differ in one respect, recorded
+  as a known difference: ae kept apart the repeats of the CDC workbook route, which af pools
+  (7 rows in the Dec maps). Cells this pooling turns into `*` are listed by ``repeat_drops``.
+
+  A row the table itself already marks DISTINCT (an AD/ae input) stays apart, and the lab id
+  never decides: it is not unique, and labs leave it out.
 * repeated sera are unchanged (Q450): a later serum with an earlier one's key is DISTINCT.
 """
 
@@ -32,15 +37,13 @@ import datetime
 import hashlib
 import json
 import lzma
-import math
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from af.chain.config import ChainConfigError, TableRef
 from af.chart.ace import chart_json_bytes, content_hash, write_chart
-from af.chart.control import log_num
 from af.chart.merge import DROPPING, antigen_key, serum_key
 from af.chart.model import Antigen, Chart, Serum, Titres, empty_table
 from af.chart.titre import Titre, merge_titres
@@ -59,27 +62,25 @@ class RepeatRowsError(ChainConfigError):
 
 @dataclass
 class RepeatRows:
-    """A table's antigen rows after its repeated rows are pooled (see the module docstring)."""
+    """A table's antigen rows, with the rows a reader marked as repeats of one of them pooled
+    back into it (see the module docstring)."""
 
     antigens: list[TableAntigen]
     titres: list[list[list[str]]]
-    merged: list[str] = field(default_factory=list)  # repeats pooled, with spread and drops
     reader_merged: int = 0  # rows the reader marked as repeat tests of one preparation, pooled
 
 
 def merge_repeat_rows(table: Table) -> RepeatRows:
-    """Pool the repeated antigen rows of one test (module docstring); sera are untouched.
+    """The antigen rows of one test, with each reader-marked repeat pooled back into the row the
+    reader names; sera are untouched. Repeated rows the reader has not marked are left as they
+    are and marked DISTINCT later, on the chart (``table_chart_report``).
 
     A pooled cell's readings are sorted as the CDC reader sorts them (``_reading_order``), so a
-    reader-marked repeat rebuilds exactly the cell the reader used to pool. A later unmarked
-    repeat is pooled into its key's first row; the cells the pooling drops are counted against
-    that row as pooled so far."""
+    reader-marked repeat rebuilds exactly the cell the reader used to pool."""
     _check_markers(table)
-    key_of = [antigen_key(_chart_antigen(a)) for a in table.antigens]
     by_row = {a.source["row"]: i for i, a in enumerate(table.antigens) if "row" in a.source}
     out = RepeatRows([], [])
     place: dict[int, int] = {}  # table row -> its row in `out`
-    first: dict[tuple, int] = {}  # identity key -> row in `out` holding its first sample
     pooled: set[int] = set()
     for i, a in enumerate(table.antigens):
         readings = table.titres[i]
@@ -88,29 +89,6 @@ def merge_repeat_rows(table: Table) -> RepeatRows:
             out.titres[t] = [x + y for x, y in zip(out.titres[t], readings, strict=True)]
             out.reader_merged += 1
             pooled.add(t)
-            continue
-        own = "DISTINCT" in a.annotations  # the table already keeps it apart
-        k = None if own else first.get(key_of[i])
-        if k is None:
-            if not own:
-                first[key_of[i]] = len(out.antigens)
-        else:
-            spread = _spread(out.titres[k], readings)
-            dropped = _pooled_drops(out.titres[k], readings)
-            ids = f"{' '.join(out.antigens[k].lab_ids) or '-'} / {' '.join(a.lab_ids) or '-'}"
-            dates = (
-                ""
-                if a.date == out.antigens[k].date
-                else f"; dates {out.antigens[k].date} / {a.date}"
-            )
-            where = f"AG {_chart_antigen(a).designation()} ({ids}{dates})"
-            kept = out.antigens[k]
-            lab_ids = [*kept.lab_ids, *(x for x in a.lab_ids if x not in kept.lab_ids)]
-            out.antigens[k] = replace(kept, lab_ids=lab_ids)
-            out.titres[k] = [x + y for x, y in zip(out.titres[k], readings, strict=True)]
-            drops = f"{dropped} cells dropped, SD > 1" if dropped else "no cell dropped"
-            out.merged.append(f"{where}: repeated, pooled into one point ({drops}; {spread})")
-            pooled.add(k)
             continue
         place[i] = len(out.antigens)
         out.antigens.append(a)
@@ -159,40 +137,6 @@ def _check_markers(table: Table) -> None:
             )
 
 
-def _pooled_drops(a: list[list[str]], b: list[list[str]]) -> int:
-    """Cells that become `*` (``DROPPING``) because the two rows were pooled, although each
-    row's own readings merge: both rows read the cell, and the disagreement is between them.
-    A cell one row cannot merge on its own (several readings in one row that disagree) is `*`
-    whether or not the rows pool; ``repeat_drops`` reports every `*` cell either way."""
-    n = 0
-    for x, y in zip(a, b, strict=True):
-        if _reads(x) and _reads(y) and not _drops(x) and not _drops(y) and _drops(x + y):
-            n += 1
-    return n
-
-
-def _reads(readings: list[str]) -> bool:
-    return any(not Titre.parse(r).is_missing for r in readings)
-
-
-def _drops(readings: list[str]) -> bool:
-    return len(readings) > 1 and merge_titres([Titre.parse(r) for r in readings])[1] in DROPPING
-
-
-def _spread(a: list[list[str]], b: list[list[str]]) -> str:
-    """Per-serum log2 difference (later minus earlier) of the rows' own cells, as the 8 Dec
-    census measured it: the median (upper) and the largest absolute difference."""
-    d = []
-    for x, y in zip(a, b, strict=True):
-        la, lb = log_num([str(cell_titre(x))])[0], log_num([str(cell_titre(y))])[0]
-        if math.isfinite(la) and math.isfinite(lb):
-            d.append(lb - la)
-    if not d:
-        return "no serum read in both rows"
-    median, top = sorted(d)[len(d) // 2], max(abs(x) for x in d)
-    return f"{len(d)} sera in both, log2 spread median {median:+.1f} max {top:.1f}"
-
-
 def _reading_order(reading: str) -> tuple[int, int, str]:
     """How the CDC reader orders a pooled cell (``af.tables.cdc._titre_order``); a reading that
     is not a number goes last, as written."""
@@ -206,7 +150,7 @@ def repeat_drops(table: Table, rows: RepeatRows | None = None) -> list[str]:
 
     Without this they would be a silent missing titre (the chain only ever sees the merged
     cell). Measurement only: the merge itself is unchanged (Sarah, Q64: keep sd_limit). Read
-    after the repeated rows are pooled, so a reader-marked repeat reports its cell as before.
+    after the reader-marked repeats are pooled, so such a repeat reports its cell as before.
     """
     rows = rows or merge_repeat_rows(table)
     out = []
@@ -240,22 +184,20 @@ def table_chart(table: Table) -> Chart:
 @dataclass
 class TableChart:
     chart: Chart
-    distinct_marked: list[str]  # repeated sera, kept apart (Q450); antigens always pool
-    merged: list[str]  # antigen repeats pooled by the rule
+    distinct_marked: list[str]  # repeats kept apart: antigens and sera alike (Q450, Q554)
     drops: list[str]  # cells the merge turned into `*` (`repeat_drops`)
     reader_merged: int  # rows the reader marked as repeat tests of one preparation, pooled
 
 
 def table_chart_report(table: Table) -> TableChart:
-    """The chart with its repeated antigen rows pooled (module docstring), and the record of
-    what was done. Every later serum with an earlier one's key (serum id included) is annotated
-    DISTINCT, so the merge keeps them apart (Q450)."""
+    """The chart and the record of what was done to its repeated rows (module docstring).
+    Every later sample with an earlier one's key (a serum's id included) is annotated DISTINCT,
+    so the merge keeps them apart."""
     rows = merge_repeat_rows(table)
     chart = _chart(table, rows.antigens, rows.titres)
-    if (left := _mark_repeats(chart.antigens, antigen_key, "AG")) != []:
-        raise AssertionError(f"repeated antigens left after pooling: {left}")  # a bug here
-    marked = _mark_repeats(chart.sera, serum_key, "SR")
-    return TableChart(chart, marked, rows.merged, repeat_drops(table, rows), rows.reader_merged)
+    marked = _mark_repeats(chart.antigens, antigen_key, "AG")
+    marked += _mark_repeats(chart.sera, serum_key, "SR")
+    return TableChart(chart, marked, repeat_drops(table, rows), rows.reader_merged)
 
 
 def table_chart_and_repeats(table: Table) -> tuple[Chart, list[str]]:
@@ -330,12 +272,12 @@ def _needs_write(path: Path, chart: Chart, repeats: bool) -> bool:
     """Whether this table's chart file has to be written.
 
     Absent: always. Present and the table has no repeated row: never — the name carries the
-    map hash, so the content is settled. Present and the table HAS repeats (sera marked DISTINCT,
-    antigens pooled by the rule or by the reader's marker): only if the bytes differ, because the
-    name cannot say how an older af treated them (one cached before marking could never merge; one
-    cached before 8 Dec 2026 kept every repeat apart, and one cached before Q551 on 9 Dec 2026 kept
-    apart a repeat whose pooling dropped a cell). Rewriting every marked table on every
-    load made concurrent loaders of one shared inputs directory race over the file.
+    map hash, so the content is settled. Present and the table HAS repeats (rows marked DISTINCT,
+    or antigens pooled by the reader's marker): only if the bytes differ, because the name cannot
+    say how an older af treated them (one cached before marking could never merge; ones cached
+    between 8 and 9 Dec 2026 pooled unmarked repeats, which master no longer does). Rewriting
+    every marked table on every load made concurrent loaders of one shared inputs directory race
+    over the file.
 
     An unreadable file is replaced rather than fatal: it is a cache, rebuilt here exactly from
     the store, which has already verified the table's content hash.
@@ -375,13 +317,13 @@ def tables_from_store(
     for table_id, entry in index.items():
         if table_id in exclude:
             continue
-        path = inputs_dir / f"{table_id}.{entry['map_hash'][:16]}.ace"
         text = (version / "tables" / f"{table_id}.json").read_text(encoding="utf-8")
         table = Table.from_json(json.loads(text))  # verifies the content hash
         if table.map_hash() != entry["map_hash"]:
             raise ChainConfigError(f"{table_id}: map hash differs from the store's index")
         made = table_chart_report(table)
-        repeats = bool(made.distinct_marked or made.merged or made.reader_merged)
+        path = inputs_dir / f"{table_id}.{entry['map_hash'][:16]}.ace"
+        repeats = bool(made.distinct_marked or made.reader_merged)
         if _needs_write(path, made.chart, repeats):
             write_chart(made.chart, path)
         date = datetime.date.fromisoformat(entry["date"])
@@ -395,7 +337,6 @@ def tables_from_store(
                 tuple(table.warnings),
                 tuple(made.drops),
                 tuple(made.distinct_marked),
-                tuple(made.merged),
             )
         )
     if not refs:

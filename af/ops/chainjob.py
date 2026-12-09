@@ -165,6 +165,7 @@ def check(spec: ChainJobSpec) -> None:
         _tables(store, spec.tables, failed)
     ids = selected_table_ids(spec.chain, run.paths.store)
     _continuation(spec, run.paths.store, failed)
+    _seed_coverage(spec, run.paths.store, failed)
     if len(ids) != spec.sources:
         failed.append(f"the chain selects {len(ids)} tables, not the spec's {spec.sources}")
     digest = gates.selection_digest(ids)
@@ -220,6 +221,26 @@ def _continuation(spec: ChainJobSpec, store_root: Path, failed: list[str]) -> No
             " remake 0, new %d",
             spec.dataset, p.version, len(p.steps), plan.new_tables,
         )  # fmt: skip
+
+
+def _seed_coverage(spec: ChainJobSpec, store_root: Path, failed: list[str]) -> None:
+    """The preflight refuses a seeded chain that run_chain would refuse: a seed layer no table
+    covers, or a declared one a table now covers (af.chain.engine.check_seed_coverage). Checked
+    here as well, so a batch's pre-check on the login node stops it instead of an allocation
+    that starts and stops at once. A new chain and a continuation alike: both start there."""
+    import tempfile
+
+    from af.chain.bridge import BridgeError
+    from af.chain.config import ChainConfigError, load_chain_config
+    from af.chain.engine import check_seed_coverage
+
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            cfg = load_chain_config(spec.chain, Path(tmp), store_root)
+            if cfg.seeded:
+                check_seed_coverage(cfg)
+        except (BridgeError, ChainConfigError) as error:
+            failed.append(str(error))
 
 
 def _existing_work(work: Path, dataset: str, failed: list[str]) -> None:

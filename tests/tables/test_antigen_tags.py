@@ -59,16 +59,24 @@ def table(*antigens: Antigen, date: str = "2030-01-02") -> Table:
 
 
 def test_the_tag_keeps_two_rows_of_one_name_apart_in_the_chart(tmp_path):
-    """The whole point: without the rule the two rows are one antigen; with it they are two."""
-    before = table(antigen(reference=True), antigen())
-    assert len({a.designation() for a in table_chart_report(before).chart.antigens}) == 1
+    """The whole point: without the rule the two rows are one sample repeated; with it they are
+    two different antigens.
+
+    Counted as repeat EVENTS rather than as points, because the vocabulary of a repeat has
+    moved under this test twice (pooled into one point, then kept apart as DISTINCT) while its
+    claim did not: one repeat without the tag, none with it. Not asserted on
+    ``{a.designation()}``, which includes annotations, so a DISTINCT-marked repeat already
+    counts as two before the tag is applied and the test would pass either way (03-tables)."""
+    before = table_chart_report(table(antigen(reference=True), antigen()))
+    assert len(before.distinct_marked) == 1  # one repeat of one identity
+    assert [bool(a.annotations) for a in before.chart.antigens] == [False, True]  # the 2nd marked
 
     after = table(antigen(reference=True), antigen())
     counts, lines = antigen_tags.apply([after], rules(tmp_path, ROW))
     made = table_chart_report(after)
     assert sum(counts.values()) == 1
-    assert len({a.designation() for a in made.chart.antigens}) == 2
-    assert made.merged == []  # nothing was pooled: they are different antigens now
+    assert made.distinct_marked == []  # no repeat at all: the two identities differ
+    assert [a.annotations for a in made.chart.antigens] == [("Q1Q",), ()]
     assert "1 antigen rows" in lines[0] and "the lab said" in lines[0]
 
 
@@ -139,3 +147,60 @@ def test_the_tag_is_added_once_however_many_rules_could_add_it(tmp_path):
 )
 def test_a_row_that_cannot_mean_what_it_says_is_refused(tmp_path, bad, says):
     assert any(says in p for p in antigen_tags.check(rules(tmp_path, bad)))
+
+
+def test_a_corpus_too_early_for_the_window_is_not_applicable_not_an_error(tmp_path):
+    """00-v47, 9 Dec 2026: a rule whose window starts after the corpus's last table of its
+    lab and subtype cannot apply here, so it is reported and counted, not an unmatched-rule
+    error. Otherwise every older cut (a validation round, a historical rebuild) would refuse
+    to publish because of a tag written for recent tables."""
+    table_rules = rules(tmp_path, ROW)
+    early = table(antigen(reference=True), date="2029-12-31")  # before date_from 2030-01-02
+    counts, lines = antigen_tags.apply([early], table_rules)
+    assert sum(counts.values()) == 0
+    assert table_rules.rules[0].not_applicable is True
+    assert table_rules.unmatched() == []  # design rule 1 does not fire
+    assert "not applicable to this corpus" in lines[-1]
+
+
+def test_a_rule_inside_the_corpus_that_matches_nothing_still_errors(tmp_path):
+    """The other half of the ruling: in window, matched nothing, so rule 1 still applies."""
+    table_rules = rules(tmp_path, ROW)
+    inside = table(antigen(name="A(H3N2)/EXAMPLETOWN/9/2030", reference=True), date="2030-01-05")
+    antigen_tags.apply([inside], table_rules)
+    assert table_rules.rules[0].not_applicable is False
+    assert [r.where for r in table_rules.unmatched()] == ["antigen_annotations.tsv:2"]
+
+
+def test_a_scope_matching_no_table_still_errors(tmp_path):
+    """A lab or subtype that names nothing is a mistyped rule, not an early cut: rule 1 keeps it."""
+    table_rules = rules(tmp_path, ROW)
+    other = table(antigen(reference=True), date="2029-12-31")
+    other.lab = "LABY"
+    antigen_tags.apply([other], table_rules)
+    assert table_rules.rules[0].not_applicable is False
+    assert [r.where for r in table_rules.unmatched()] == ["antigen_annotations.tsv:2"]
+
+
+def test_a_corpus_entirely_after_a_closed_window_is_not_applicable(tmp_path):
+    """The mirror of the too-early case (00-v47, 9 Dec 2026): once a window has been CLOSED,
+    a later cut cannot reach it either. Only a closed window counts - an open one (empty
+    date_to) always reaches forward, so it can never be too early."""
+    closed = ROW.replace("\t2030-01-02\t\t", "\t2030-01-02\t2030-01-31\t")
+    table_rules = rules(tmp_path, closed)
+    later = table(antigen(reference=True), date="2030-06-01")
+    counts, lines = antigen_tags.apply([later], table_rules)
+    assert sum(counts.values()) == 0
+    assert table_rules.rules[0].not_applicable is True
+    assert table_rules.unmatched() == []
+    assert "not applicable to this corpus" in lines[-1]
+
+
+def test_an_open_window_is_never_too_early(tmp_path):
+    """An open window reaches every later table, so a later corpus that still matches nothing
+    is a genuine design-rule-1 failure and must keep erroring."""
+    table_rules = rules(tmp_path, ROW)  # date_to empty
+    later = table(antigen(name="A(H3N2)/EXAMPLETOWN/9/2030", reference=True), date="2030-06-01")
+    antigen_tags.apply([later], table_rules)
+    assert table_rules.rules[0].not_applicable is False
+    assert [r.where for r in table_rules.unmatched()] == ["antigen_annotations.tsv:2"]
