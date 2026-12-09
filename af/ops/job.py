@@ -387,4 +387,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # ``python -m af.ops.job`` runs this file as ``__main__``, a second copy of the module, while
+    # chainjob raises the JobError of ``af.ops.job``. This copy's main would catch only its own
+    # JobError, a different class, so every chain refusal escaped as a traceback with no STOP
+    # line. The imported main catches the class that chainjob raises.
+    from af.ops.job import main as _main
+
+    sys.exit(_main())

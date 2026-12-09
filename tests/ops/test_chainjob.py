@@ -170,6 +170,33 @@ def test_the_job_cli_and_the_line_take_a_chain_spec(tmp_path) -> None:
     assert "-c 4 --mem=2G -t 9" in text
 
 
+def test_a_refusal_run_as_a_module_prints_stop(tmp_path) -> None:
+    """As o runs it: ``python -m af.ops.job`` makes job.py ``__main__``, while chainjob raises
+    af.ops.job's JobError. A refused chain check must end in a STOP line and exit 1, not a
+    traceback, because the o lines grep for STOP."""
+    import os
+    import subprocess
+    import sys
+
+    spec_path = make_chain(tmp_path)
+    spec_path.write_text(spec_path.read_text().replace(f'dataset = "{CHAIN}"', 'dataset = "a/b/c"'))
+    # the child resolves af exactly as this process did (repo root, editable install)
+    path = os.pathsep.join(entry for entry in sys.path if entry)
+    done = subprocess.run(
+        [sys.executable, "-m", "af.ops.job", str(spec_path), "--check"],
+        cwd=tmp_path,
+        env={"PYTHONPATH": path, "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    stop = [x for x in done.stdout.splitlines() if x.startswith("STOP: ")]
+    assert stop and "1 check(s) failed" in stop[0], done.stdout
+    assert f"the chain file is {CHAIN}, not the spec's a/b/c" in done.stdout
+
+
 def test_a_seeded_chain_must_pin_its_seed_chart(tmp_path) -> None:
     """07-v12, 6 Dec: the seed is a chart, not a table; the selection digest does not cover it."""
     import shutil
