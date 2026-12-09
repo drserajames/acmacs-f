@@ -104,3 +104,33 @@ class DrawTree:
             out.append(p)
             p = self.parent[p]
         return out
+
+    def subtree(self, root: int) -> DrawTree:
+        """The tree under node ``root``, with ``root`` as node 0, in the same pre-order.
+
+        The new root's own branch is not drawn, as a root's never is: its length is 0 and its
+        substitutions are dropped (the caller records them)."""
+        keep = [root]
+        under = {root}
+        for i in range(root + 1, len(self.parent)):  # pre-order: descendants follow the node
+            if self.parent[i] in under:
+                under.add(i)
+                keep.append(i)
+        new = {old: k for k, old in enumerate(keep)}
+
+        def col(values: list) -> list:
+            return [values[i] for i in keep]
+
+        return DrawTree(
+            parent=[-1] + [new[self.parent[i]] for i in keep[1:]],
+            edge=[0.0] + col(self.edge)[1:],
+            leaf_id=col(self.leaf_id),
+            name=col(self.name),
+            date=col(self.date),
+            date_precision=col(self.date_precision),
+            continent=col(self.continent),
+            clade=col(self.clade),
+            aa=col(self.aa),
+            aa_subs=[[]] + col(self.aa_subs)[1:],
+            subtype=self.subtype,
+        )

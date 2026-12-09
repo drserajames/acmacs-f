@@ -85,6 +85,11 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "depth scale (not gated)": ("ratio of tree depths, reference / new", "T1"),
     "depth p95 abs diff (not gated)": ("tree depth units", "T1"),
     "depth p95 abs diff scaled (not gated)": ("reference tree depth units", "T1"),
+    # the drawn page's shape (compare.treepage; Q574)
+    "tree right margin (pt)": ("points, |new - reference| right margin", "T2"),
+    "tree fill x extent (frac)": ("fraction of the reference tree's drawn width", "T2"),
+    "tree depth p25 (frac)": ("fraction of the deepest drawn leaf", "T2"),
+    "tree top bare run (pt)": ("points longer than the reference's", "T2"),
     # geo
     "dots by location, frac diff": ("fraction of dots", "T2"),
     "dots by clade, frac diff": ("fraction of dots", "T2"),

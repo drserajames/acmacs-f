@@ -34,7 +34,7 @@ from matplotlib.collections import LineCollection  # noqa: E402
 
 from af.store import StoreRef  # noqa: E402
 
-from .figure import FigureConfig, arrange  # noqa: E402
+from .figure import FigureConfig, arrange, cut_for_figure  # noqa: E402
 from .layout import Layout  # noqa: E402
 from .model import DrawTree  # noqa: E402
 from .render import CONTINENT_COLOURS, UNKNOWN_COLOUR  # noqa: E402
@@ -213,6 +213,7 @@ def make_book(
     """Write the leaf book ``pdf`` and its report (``<stem>.book.json``); return the report."""
     g = geometry or BookGeometry()
     started = time.monotonic()
+    tree, flags, root = cut_for_figure(tree, config, flags)
     layout, _ts, _selection, hz = arrange(tree, parents, config, flags)
     rows = [int(i) for i in layout.leaf_nodes]
     widths, longest, smaller = _fit_columns(tree, rows, g)
@@ -325,6 +326,7 @@ def make_book(
         "clades": clades_index,
         "continents_not_in_legend": _unknown_continents(tree, rows),
         "font_pt": g.font,
+        **({"root_at": root} if root is not None else {}),  # only when set: other books keep bytes
         **_smaller_report(tree, smaller),
         "x_scale": "per page, scale bar in " + (depth_unit or "tree units"),
         "seconds": round(time.monotonic() - started, 1),

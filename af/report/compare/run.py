@@ -42,7 +42,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.report.compare import ae_hash, geo, maps, pagedraw, pagetext, provenance, sidebyside, trees
+from af.report.compare import (
+    ae_hash,
+    geo,
+    maps,
+    pagedraw,
+    pagetext,
+    provenance,
+    sidebyside,
+    treepage,
+    trees,
+)
 from af.report.compare import stat as stat_compare
 from af.report.compare.tables import (
     TABLE_CHECKS,
@@ -109,6 +119,13 @@ class TreeLimits:
     leaves_jaccard_min: float | None = None
     order_spearman_min: float | None = None
     section_jaccard_min: float | None = None
+    # The drawn page's shape against shipped's (compare.treepage; Q574, 9 Dec 2026): right
+    # margin and bare top run in points, x extent and tip depth p25 as fractions. None reports
+    # and never gates.
+    page_right_margin_diff_max: float | None = None
+    page_x_extent_rel_diff_max: float | None = None
+    page_tip_depth_p25_diff_max: float | None = None
+    page_bare_top_run_excess_max: float | None = None
 
 
 @dataclass(frozen=True)
@@ -675,6 +692,7 @@ def compare_report(
             res = trees.compare_figures(ref_doc, new, clade_set, hashes)
             res["matching"].update(source)
             res["topology"] = tree_topology(ref_doc, new, store, limits.tree.collapse_mutations)
+            res["page"] = treepage.measure(ref_doc, ref_path, new, Path(fig["i7"]))
             checks = tree_checks(res, limits.tree)
             apply_expected(slot, checks, limits.expected)
             status = slot_status(checks)
@@ -860,7 +878,7 @@ TREE_CHECKS = ("leaves jaccard", "order spearman", "clade ARI (tree)", "section 
                "time series same", "sections resolved", "large split transfer min",
                "large split exact recovery (not gated)", "depth scale (not gated)",
                "depth p95 abs diff (not gated)",
-               "depth p95 abs diff scaled (not gated)")  # fmt: skip
+               "depth p95 abs diff scaled (not gated)", *treepage.CHECKS)  # fmt: skip
 
 
 def tree_checks(res: dict[str, Any], lim: TreeLimits) -> list[dict[str, Any]]:
@@ -884,7 +902,29 @@ def tree_checks(res: dict[str, Any], lim: TreeLimits) -> list[dict[str, Any]]:
         ),  # fmt: skip
         *_topology_checks(res.get("topology", {"tested": False, "why": "not compared"}), lim),
         *_depth_checks(res.get("depth", {"tested": False, "reason": "not compared"})),
+        *_page_checks(res.get("page", {"tested": False, "why": "not compared"}), lim),
     ]
+
+
+def _page_checks(page: dict[str, Any], lim: TreeLimits) -> list[dict[str, Any]]:
+    """The page's shape against shipped's (:mod:`af.report.compare.treepage`).
+
+    A limit that is set but could not be tested FAILS, naming why, as the topology gate does: a
+    page whose figure cannot be read must not pass a shape check by default."""
+    limits = {"tree right margin (pt)": ("right_margin_diff", lim.page_right_margin_diff_max),
+              "tree fill x extent (frac)": ("x_extent_rel_diff", lim.page_x_extent_rel_diff_max),
+              "tree depth p25 (frac)": ("tip_depth_p25_diff", lim.page_tip_depth_p25_diff_max),
+              "tree top bare run (pt)": ("bare_top_run_excess",
+                                         lim.page_bare_top_run_excess_max)}  # fmt: skip
+    out = []
+    for name, (key, limit) in limits.items():
+        if page.get("tested"):
+            out.append(_check(name, page[key], "<=", limit))
+        else:
+            out.append({"check": name, "value": float("nan"), "limit": limit,
+                        "ok": None if limit is None else False,
+                        "not_tested": page.get("why") or "page not compared"})  # fmt: skip
+    return out
 
 
 def _topology_checks(topo: dict[str, Any], lim: TreeLimits) -> list[dict[str, Any]]:

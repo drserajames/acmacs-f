@@ -34,6 +34,7 @@ def tree_block(
     ts: TimeSeries,
     marked_ids: frozenset[str] = frozenset(),
     depth_unit: str = "",
+    root: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The I7 `tree` block. Every leaf is listed, drawn or not (`order` is null if not drawn).
 
@@ -44,6 +45,10 @@ def tree_block(
     ``sections`` are the lettered bands (the reference extractor reads the same from the shipped
     trees), each named by its first and last leaf's strain name so the two sides compare like
     for like; the clade brackets are in the draw report.
+
+    ``root``: the figure is drawn from a subtree (figure.RootAt), recorded with its two leaves
+    and how many leaves lie outside it; only the subtree's leaves are listed, with depths from
+    its root.
     """
     order = {int(node): row for row, node in enumerate(layout.leaf_nodes)}
     leaves = []
@@ -84,6 +89,8 @@ def tree_block(
     }
     if depth_unit:
         block["depth_unit"] = depth_unit
+    if root is not None:
+        block["root"] = dict(root)
     return block
 
 
