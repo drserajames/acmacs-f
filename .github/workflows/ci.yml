@@ -158,5 +158,5 @@ jobs:
         run: |
           set -o pipefail
           skip=""
-          if [ "$RUNNER_OS" = macOS ]; then skip="--skip-tool pdflatex --skip-tool pdftoppm --skip-tool pdftotext --skip-tool qpdf"; fi
+          if [ "$RUNNER_OS" = macOS ]; then skip="--skip-tool pdfinfo --skip-tool pdflatex --skip-tool pdftoppm --skip-tool pdftotext --skip-tool qpdf"; fi
           python -m pytest -m tool --require-tools $skip -rs | tee tools.log
