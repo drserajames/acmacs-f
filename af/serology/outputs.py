@@ -133,6 +133,7 @@ def make_geo_and_stat(
     schemes: Mapping[str, str] | None = None,
     signatures: SignatureFile | None = None,
     signature_rows: Mapping[str, str] | None = None,
+    catch_all_label: str | None = None,
     empty_subtypes: Collection[str] = (),
 ) -> OutputsReport:
     """Write ``geo/<st>-records.json`` and ``stat/`` for a window, and return each subtype's geo
@@ -142,6 +143,8 @@ def make_geo_and_stat(
     ``signatures`` with ``signature_rows`` (subtype row -> table key) colours from a round's own
     signature tables instead of from clades (opt-in, Q567/Q587): the only colour source here
     that reads no clade store at all. It needs ``matching``, and excludes the other two.
+    ``catch_all_label``: the key's word for a table's unlabelled catch-all row (Q618), whose
+    dots are otherwise drawn with no key row and refused by the key.
 
     ``empty_subtypes``: table subtypes drawn even when the window has no dots for them (blank
     maps, as ae drew an empty month), for a caller that expects a page whatever the data; any
@@ -172,7 +175,7 @@ def make_geo_and_stat(
         if matching is None or signature_rows is None:
             raise ValueError("signatures needs matching rules and signature_rows (row -> table)")
         style_of = _signature_styles(
-            store, con, preps, signatures, signature_rows, matching, report
+            store, con, preps, signatures, signature_rows, matching, report, catch_all_label
         )
     elif store_colours is not None:
         # the maps' one read of the join and the user's tables (design rule 6)
@@ -391,6 +394,7 @@ def _signature_styles(
     signature_rows: Mapping[str, str],
     matching: MatchingRules,
     report: OutputsReport,
+    catch_all_label: str | None = None,
 ) -> Any:
     """Match antigens to sequences, and give each preparation its style from its row's table.
 
@@ -405,8 +409,10 @@ def _signature_styles(
     styles = {}
     for row, table_key in signature_rows.items():
         table = signatures.table_for(row, table_key)
-        styles[row], report.colours[row] = signature_styles(links, aligned.get_pair, table)
-        report.colour_schemes[row] = legend_scheme(table_key, table)
+        styles[row], report.colours[row] = signature_styles(
+            links, aligned.get_pair, table, catch_all_label
+        )
+        report.colour_schemes[row] = legend_scheme(table_key, table, catch_all_label)
         report.colour_provenance[row] = {
             "source": "signature_table",
             "scheme": table_key,
@@ -415,6 +421,7 @@ def _signature_styles(
             "signature_table": {"path": str(signatures.path), "sha256": signatures.sha256},
             "datasets": [row],
             "rows_in_table": len(table.rows),
+            **({"catch_all_label": catch_all_label} if catch_all_label else {}),
         }
     rows = {p.key(): _row_of(p, links) for p in preps}
     report.uncoloured_subtypes = sorted({r for r in rows.values() if r} - set(signature_rows))
