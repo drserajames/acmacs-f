@@ -448,7 +448,8 @@ def _placement(counts: GeoCounts, subtype: str, month: Month) -> list[dict[str, 
 
 
 def _points(styles: Counter[DotStyle]) -> list[dict[str, Any]]:
-    """Point groups at one location, the largest first (drawn at the centre). Dots that look
+    """Point groups at one location, the largest first. Which is drawn at the centre is the
+    look's (:func:`af.geo.render.group_order`, Q620: AD's, by drawn colour). Dots that look
     the same are one group: an uncoloured dot's class (Q215) is drawn, its evidence state is
     not. The class's own fill and ring are the figure's look's (af.geo.figures adds them)."""
     looks: Counter[DotStyle] = Counter()

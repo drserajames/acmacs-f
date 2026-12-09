@@ -271,11 +271,11 @@ def test_uncoloured_classes_are_drawn_and_keyed_apart(tmp_path: Path) -> None:
         )  # fmt: skip
     folder = tmp_path / "figures" / "geo" / "h3" / "2021-01" / "af"
     points = json.loads((folder / "figure.i7.json").read_text())["geo"]["locations"][0]["points"]
-    assert points[1:] == [
-        {"color": "transparent", "count": 3, "uncoloured": "not_sequenced",
-         "edge": "#a0a0a0", "edge_width": 0.5},
+    assert points[1:] == [  # packing order, AD's (Q620): the ring with no fill outermost
         {"color": "#ffffff", "count": 1, "uncoloured": "clade_not_defined",
          "edge": "#404040", "edge_width": 0.6},
+        {"color": "transparent", "count": 3, "uncoloured": "not_sequenced",
+         "edge": "#a0a0a0", "edge_width": 0.5},
     ]  # fmt: skip
     pdf = (folder / "figure.pdf").read_bytes()
     assert re.search(rb"\s0\.25098\d* G\s", pdf)  # the #404040 ring (a grey: one value)

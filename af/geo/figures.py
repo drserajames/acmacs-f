@@ -24,7 +24,14 @@ from typing import Any
 from af.geo.colours import placement_warning, scheme_gap_report, unpainted_warning
 from af.geo.placement import Placement
 from af.geo.records import CLADE_NOT_DEFINED, CLADE_NOT_IN_SCHEME, NOT_SEQUENCED
-from af.geo.render import Coordinates, Hiding, Look, render_period, uncoloured_style
+from af.geo.render import (
+    Coordinates,
+    Hiding,
+    Look,
+    group_order,
+    render_period,
+    uncoloured_style,
+)
 from af.geo.style import look_record
 from af.map.style import ColourScheme as MapColourScheme
 from af.report.i7 import I7_NAME, I7_VERSION, validate
@@ -42,11 +49,12 @@ def uncoloured_swatch(look: Look, cls: str) -> dict[str, Any]:
 
 
 def _with_swatches(locations: Sequence[Mapping[str, Any]], look: Look) -> list[dict[str, Any]]:
-    """The month's locations, each uncoloured point carrying its class's drawn colour and ring."""
+    """The month's locations, each uncoloured point carrying its class's drawn colour and ring,
+    and each location's points in the order they are packed (:func:`group_order`, Q620)."""
     out = []
     for location in locations:
         points = []
-        for point in location["points"]:
+        for point in group_order(location["points"], look):
             if "uncoloured" in point:
                 swatch = uncoloured_swatch(look, point["uncoloured"])
                 point = {**point, "color": swatch["fill"], "edge": swatch["edge"],
