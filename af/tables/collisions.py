@@ -2,8 +2,9 @@
 
 A chart identifies an antigen by name, annotations, reassortant and passage with its harvest
 date (af.chart.merge.antigen_key). Two rows of one test that agree on all of it become one
-point when the table is charted, or are kept apart when their readings cannot be pooled
-(af.chain.tables). Either way the table is where the question belongs: were they one preparation
+point when the table is charted, their readings pooled cell by cell, a cell whose readings
+disagree (SD > 1) becoming `*` (af.chain.tables; Sarah, Q551). The table is still where the
+question belongs: were they one preparation
 tested twice, or two that the lab's labels do not tell apart? A lab id cannot answer it (it
 is not unique, and is not part of the identity), so the warning names both rows and says which
 carries an id, for a reader to judge.

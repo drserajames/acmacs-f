@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from af.chain.tables import table_chart_and_repeats
+from af.chain.tables import table_chart_report
 from af.tables import collisions, warnings
 from af.tables.model import Antigen, Serum, Table
 
@@ -85,9 +85,10 @@ def test_rows_without_a_row_number_are_named_by_position():
     assert w.startswith("antigen #0 and #1 share")
 
 
-def test_the_warning_finds_exactly_what_the_chart_would_mark_distinct():
+def test_the_warning_finds_exactly_what_the_chart_would_pool():
     """One identity, two copies of the fact would drift: the check must agree with the
-    chain's own repeat marking on the same table."""
+    chain's own repeat handling on the same table. Since Q551 (9 Dec 2026) the chart pools
+    every such pair into one point, so the warnings are exactly the pooled repeats."""
     t = table(
         antigen(10),
         antigen(11, harvest="2030-01-01"),
@@ -97,8 +98,9 @@ def test_the_warning_finds_exactly_what_the_chart_would_mark_distinct():
         antigen(15, name="A(H3N2)/EXAMPLETOWN/8/2030"),
         antigen(16, harvest="2030-01-01"),
     )
-    _, marked = table_chart_and_repeats(t)
-    assert len(collisions.warnings(t)) == len(marked) == 2
+    made = table_chart_report(t)
+    assert len(collisions.warnings(t)) == len(made.merged) == 2
+    assert made.distinct_marked == []  # no antigen is kept apart any more
 
 
 def test_add_appends_to_each_table_and_counts():
