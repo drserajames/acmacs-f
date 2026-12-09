@@ -48,6 +48,9 @@ def build_review(chain_root: Path, thresholds: Thresholds = THRESHOLDS) -> Path:
     warnings = {t["table_id"]: t.get("warnings", []) for t in doc["config"]["tables"]}
     repeat_drops = {t["table_id"]: t.get("repeat_drops", []) for t in doc["config"]["tables"]}
     distinct_marked = {t["table_id"]: t.get("distinct_marked", []) for t in doc["config"]["tables"]}
+    # Only chains built between 8 and 9 Dec 2026 carry this: master pooled repeated antigen rows
+    # then, and no longer does (af.chain.tables; branch pooling-investigation). Still read, so
+    # those chains' reviews keep saying what was done to them.
     repeats_merged = {t["table_id"]: t.get("repeats_merged", []) for t in doc["config"]["tables"]}
     dropped_before: set[str] = set()
     for s in doc["steps"]:
