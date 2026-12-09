@@ -281,8 +281,9 @@ def group_order(points: Sequence[Mapping[str, Any]], look: Look) -> list[Mapping
     "ad-colour" is AD's: its dots at a location are a map keyed by how they are drawn (fill,
     then ring colour, then ring width; acmacs-map-draw GeographicMapWithPointsFromHidb), so the
     groups go by the fill's colour value, and a ring with no fill (unsequenced) is outermost.
-    Measured on the shipped Feb, TC1 and TC2 pages it holds at 518 of 519 locations with two
-    colours or more, and largest-first at 330. "largest-first" keeps the records' order (ae's).
+    Measured on the shipped Feb, TC1 and TC2 pages it holds at all 514 locations of two colours
+    or more whose packing is measurable, and largest-first at 326. "largest-first" keeps the
+    records' order (ae's, which drew Sep's shipped pages).
     Groups drawn alike keep their records' order. A colour that cannot be read is an error, not
     a guess at its place."""
     if look.group_order == "largest-first":
