@@ -127,6 +127,13 @@ def test_no_hide_min_edge_leaves_the_rule_off(tmp_path, published):
     assert job_for(tmp_path, published, "").config.hide.min_edge is None
 
 
+def test_a_round_sets_the_dash_legend_side_in_its_geometry(tmp_path, published):
+    rows = 'geometry = { legend_side = "right", legend_gap = 2.5 }\n'
+    g = job_for(tmp_path, published, rows).config.geometry
+    assert (g.legend_side, g.legend_gap) == ("right", 2.5)
+    assert job_for(tmp_path, published, "").config.geometry.legend_side == "above"
+
+
 def write_keep(tmp_path: Path, text: str) -> None:
     (tmp_path / "config").mkdir(exist_ok=True)
     (tmp_path / "config" / "keep.txt").write_text(text)

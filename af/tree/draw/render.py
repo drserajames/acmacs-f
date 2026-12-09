@@ -199,6 +199,11 @@ class Geometry:
     # Dash-bar legend rows: the first row's bottom (None: 16 above the rows) and the row pitch.
     legend_bottom: float | None = None
     legend_pitch: float = 6.5
+    # Where each bar's legend sits: "above" the bar, centred on it (ae's pages), or to its
+    # "right", left-aligned legend_gap past its right edge (AD's H1 pages, whose one bar keeps
+    # its legend beside it; Q574: centred above, that page ends 21 pt short of shipped's ink).
+    legend_side: str = "above"
+    legend_gap: float = 1.0
     # No aa label starts left of this x. With margin strain labels, set it right of their
     # column, so the margin is theirs alone as shipped (R5 review: aa labels from x 3).
     label_left: float = 2.0
@@ -772,14 +777,15 @@ def _draw_dash_bars(ax: Axes, spec: FigureSpec, pg: _Page, left: float) -> None:
             cols.append(colour)
         ax.add_collection(LineCollection(segs, colors=cols, linewidths=pg.bar_width))
         first = g.top - 16 if g.legend_bottom is None else g.legend_bottom
+        beside = _choice(g.legend_side, ("above", "right"), "legend_side") == "right"
         for k, (text, colour) in enumerate(bar.legend):
             ax.text(
-                x + width / 2,
+                x + width + g.legend_gap if beside else x + width / 2,
                 first + k * g.legend_pitch,
                 text,
                 color=colour,
                 fontsize=g.legend_font,
-                ha="center",
+                ha="left" if beside else "center",
                 va="bottom",
             )
         x += pitch
