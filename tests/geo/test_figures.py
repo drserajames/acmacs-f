@@ -324,7 +324,7 @@ def test_a_missing_coastline_is_an_error(tmp_path: Path) -> None:
         )  # fmt: skip
 
 
-def _shipped_doc(points: list[dict]) -> dict:
+def _drawn_doc(points: list[dict]) -> dict:
     doc = _doc()
     doc["periods"][0]["locations"] = [{"name": "ALPHA", "points": points}]
     return doc
@@ -339,34 +339,36 @@ TWO_FILLS = ColourScheme(
 )
 
 
-def test_the_key_names_and_counts_dots_drawn_as_shipped() -> None:
-    """Q609: a catch-all dot and a clade drawn in its second row's fill are listed, counted and
-    kept out of the uncoloured total; the key still shows the first fill."""
-    key = clade_key(
-        _shipped_doc(
+def test_the_key_shows_the_colours_drawn() -> None:
+    """Sarah, 9 Dec 2026: "key should show the colors drawn". A label drawn in one fill keys
+    that fill; drawn in two, it keys both; undrawn, its first row's."""
+    drawn_second = clade_key(
+        _drawn_doc([{"color": "#bb0000", "count": 2, "clade": "Clade R"}]), [TWO_FILLS]
+    )
+    assert [(e["legend"], e["colour"], e["window"]) for e in drawn_second["entries"]] == [
+        ("Clade R", "#bb0000", 2)
+    ]
+    both = clade_key(
+        _drawn_doc(
             [
-                {"color": "#aa0000", "count": 3, "clade": "Clade R"},
-                {"color": "#bb0000", "count": 2, "clade": "Clade R"},
-                {"color": "#ffff80", "count": 1, "catch_all": True},
-                {"color": "transparent", "count": 1, "uncoloured": "not_sequenced"},
+                {"color": "#aa0000", "count": 1, "clade": "Clade R"},
+                {"color": "#bb0000", "count": 3, "clade": "Clade R"},
             ]
         ),
         [TWO_FILLS],
     )
-    assert [(e["legend"], e["colour"], e["window"]) for e in key["entries"]] == [
-        ("Clade R", "#aa0000", 5)
+    assert [(e["colour"], e["window"]) for e in both["entries"]] == [
+        ("#aa0000", 1),
+        ("#bb0000", 3),
     ]
-    assert key["as_shipped"] == [
-        {"kind": "catch_all", "drawn": "#ffff80", "per_month": {"2021-01": 1}, "window": 1},
-        {"kind": "label_second_fill", "clade": "Clade R", "key_colour": "#aa0000",
-         "drawn": "#bb0000", "per_month": {"2021-01": 2}, "window": 2},
-    ]  # fmt: skip
-    assert key["uncoloured"]["window"] == 1
+    undrawn = clade_key(_drawn_doc([]), [TWO_FILLS])
+    assert [(e["colour"], e["window"]) for e in undrawn["entries"]] == [("#aa0000", 0)]
 
 
-def test_a_clade_drawn_in_a_fill_no_row_with_its_label_has_is_an_error() -> None:
-    """Q609 allows only what the table explains: any other drawn colour the key lacks fails."""
-    doc = _shipped_doc([{"color": "#cc0000", "count": 1, "clade": "Clade R"}])
-    with pytest.raises(ValueError, match="no row with that label has that fill"):
-        clade_key(doc, [TWO_FILLS])
-    assert clade_key(_doc(), [TWO_FILLS])["as_shipped"] == []
+def test_a_colour_the_key_cannot_show_is_refused() -> None:
+    """A dot in a fill no row of its label has, or a catch-all dot with no key row, would be
+    a colour the key does not show."""
+    with pytest.raises(ValueError, match="fill no row of their label has"):
+        clade_key(_drawn_doc([{"color": "#cc0000", "count": 1, "clade": "Clade R"}]), [TWO_FILLS])
+    with pytest.raises(ValueError, match="catch-all row, which has no key row"):
+        clade_key(_drawn_doc([{"color": "#ffff80", "count": 1, "catch_all": True}]), [TWO_FILLS])

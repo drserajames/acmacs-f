@@ -31,12 +31,29 @@ The content checks, each its own failure line:
 - for an incremental chain with a bridged seed, the bridge accounts for every source: tables in
   the seed + af-only tables + tables after the seed = ``len(config.tables)``. Not asked of a
   round merge, whose bridge record counts the whole dataset rather than the selection.
+  **That form is only right while step 0 is fresh.** A chain extended by adding tables (a later
+  ``date_to``, carried by key from its published version through af.chain.carry, or
+  ``[tables] order = "append-to-published"`` through af.chain.append) reuses step 0 untouched,
+  bridge record included. That record counts the tables as they were when step 0 was made and
+  never the tables added since. So the check is made from the step records instead. The tables
+  step 0 holds (``in_seed``, plus ``af_only`` when those are left out) + the tables every later
+  step consumed = ``len(config.tables)``. The later steps must also have consumed at least what
+  step 0's bridge stepped (``post_seed``, plus ``af_only`` when those are stepped). The
+  difference is reported as the tables added since step 0. For a chain never extended the two
+  forms are the same check. One extension or several make no difference, because the count
+  comes from the step records and not from the runs that made them.
 
 All of these were measured before they were written, on every published chain on the
 maintainer's machine (184 CURRENT versions in five stores, seven shapes: unseeded incremental,
 merge-all, seeded with and without a bridge, seed only, and round merges with and without a
-seed), and hold on every one; the bridge accounting holds on all 32 bridged incremental chains
-and fails on all 6 bridged round merges, which is why it is limited to the first.
+seed), and hold on every one. The bridge accounting held on all 32 bridged incremental chains
+and failed on all 6 bridged round merges, which is why it is limited to the first. **None of
+those 32 had been extended.** The first two extended chains to reach this gate failed the
+step-0-only form (9 Dec 2026: 135 + 0 + 6 against 145 sources, 44 + 0 + 14 against 75). Each
+shortfall was exactly the number of tables added; no table was missing. The step-record form
+was then measured on the 35 bridged versions in four stores on that machine: all pass, none of
+them extended, so consumed = stepped on every one and the two forms agree there. On the two
+extended chains it gives 135 + 10 = 145 and 44 + 31 = 75.
 
 Reported, not failed: layers carrying no titre. Some published chains have one (a table whose
 every titre was removed by selection), so a zero limit would refuse chains that are correct.
@@ -173,6 +190,42 @@ def _consumed(step: dict[str, Any]) -> int:
     return 1
 
 
+def _bridge_accounting(
+    report: Report, bridge: dict[str, Any], config: dict[str, Any], later: int, sources: int
+) -> None:
+    """Step 0's bridge and the later steps account for every source (module docstring)."""
+    parts = [bridge.get(k) for k in ("in_seed", "af_only", "post_seed")]
+    if not all(isinstance(p, int) for p in parts):
+        _missing(report, "bridge accounting", "step 0's bridge record lacks a table count")
+        return
+    in_seed, af_only, post_seed = (int(p) for p in parts if isinstance(p, int))
+    mode = (config.get("seed_chart") or {}).get("af_only_tables")
+    if mode not in ("leave-out", "append"):
+        _missing(
+            report,
+            "bridge accounting",
+            f"config.seed_chart.af_only_tables is {mode!r}: whether step 0 holds its"
+            " af-only tables or steps them is not recorded",
+        )
+        return
+    held = in_seed + (af_only if mode == "leave-out" else 0)
+    stepped = post_seed + (af_only if mode == "append" else 0)
+    report.check(
+        "bridge accounting",
+        f"{held} held at step 0 + {later} consumed by later steps",
+        held + later == sources,
+        f"= {sources} sources (step 0's record: {in_seed} in seed + {af_only} af-only"
+        f" {mode} + {post_seed} after the seed)",
+    )
+    report.check(
+        "bridge, later steps cover step 0's stepped tables",
+        later,
+        later >= stepped,
+        f">= {stepped}",
+    )
+    report.say(f"  INFO     tables added since step 0 was made = {later - stepped}")
+
+
 def _recorded_first(step: dict[str, Any]) -> int:
     """Tables step 0 says its chart holds: a seed's recorded layers, else what it merged."""
     layers = step.get("layers")
@@ -246,19 +299,10 @@ def _contents(directory: Path, chain: dict[str, Any], report: Report) -> None:
     report.check("layers", got, got == want, f"{held} at step 0 + {later} consumed after = {want}")
 
     bridge = ((steps[0][0].get("bridge") or {}).get("tables")) or None
-    tables = (chain.get("config") or {}).get("tables")
+    config = chain.get("config") or {}
+    tables = config.get("tables")
     if chain.get("mode") == "chain" and isinstance(bridge, dict) and isinstance(tables, list):
-        parts = [bridge.get(k) for k in ("in_seed", "af_only", "post_seed")]
-        if not all(isinstance(p, int) for p in parts):
-            _missing(report, "bridge accounting", "step 0's bridge record lacks a table count")
-        else:
-            total = sum(p for p in parts if isinstance(p, int))
-            report.check(
-                "bridge accounting",
-                " + ".join(str(p) for p in parts),
-                total == len(tables),
-                f"= {len(tables)} sources (in seed + af-only + after the seed)",
-            )
+        _bridge_accounting(report, bridge, config, later, len(tables))
 
     empty = sum(1 for layer in last.titres.layers if not layer)
     report.say(f"  INFO     layers carrying no titre = {empty} (reported, no limit)")

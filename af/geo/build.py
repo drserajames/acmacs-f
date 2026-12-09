@@ -60,6 +60,7 @@ def build_geo(
     sequence_pin: Path | None = None,
     signatures: Path | None = None,
     signature_rows: Mapping[str, str] | None = None,
+    catch_all_label: str | None = None,
     colour_config: Path | None = None,
     keep_dead_rows: bool = False,
     paint_clade: str = "evidence",
@@ -92,7 +93,9 @@ def build_geo(
     signature tables instead of from clades (opt-in, Q567/Q587), and then no clade store is read
     at all: ``schemes`` must be empty, and the file and its hash go into every figure's
     provenance. The dots drawn and their placement are unchanged by it; only their colours and
-    the key's labels are.
+    the key's labels are. ``catch_all_label`` (with ``signatures`` only): the key's word for a
+    table's unlabelled catch-all row (Q618); without it a slot drawing such dots is refused, as
+    the key must show every colour drawn (Sarah, 9 Dec 2026).
 
     ``colour_config``: the round's ``maps.toml`` when the colour source above was taken from it
     (:func:`maps_colour_source`, ``--maps-config``); recorded with its content hash.
@@ -120,6 +123,8 @@ def build_geo(
         raise ValueError("a signature table needs the rows it colours (row -> table key)")
     if signatures is None and (clade_tables is None or clones is None):
         raise ValueError("colouring by clade needs the clade tables and the nomenclature clones")
+    if catch_all_label is not None and signatures is None:
+        raise ValueError("a catch-all label is a signature table's: give --signature-table too")
     signature_file = read_signature_file(signatures) if signatures is not None else None
     empty_ok = sorted(s for s, slot in slots.items() if slot in allow_empty)
     looks = read_geo_looks(figure_config, set(slots.values()))
@@ -132,7 +137,7 @@ def build_geo(
                 store, af_data / "rules" / "locations", first, last, work,
                 dot_rule=DotRule.VIRUS, matching=matching_rules(af_data, sequence_pin),
                 signatures=signature_file, signature_rows=signature_rows,
-                empty_subtypes=empty_ok,
+                catch_all_label=catch_all_label, empty_subtypes=empty_ok,
             )  # fmt: skip
         else:
             # the maps' one read of the join and the user's tables (design rule 6): a virus is
@@ -188,6 +193,7 @@ def build_geo(
                     "path": str(signature_file.path),
                     "sha256": signature_file.sha256,
                     "rows": dict(signature_rows or {}),
+                    **({"catch_all_label": catch_all_label} if catch_all_label else {}),
                 }
             }
             if signature_file is not None
@@ -403,6 +409,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--signature", action="append", default=[], metavar="ROW=KEY",
         help="with --signature-table: the table each subtype row is coloured from",
     )  # fmt: skip
+    parser.add_argument(
+        "--catch-all-label", metavar="WORDS",
+        help="with --signature-table: the key's word for the table's unlabelled catch-all "
+        "row (Q618)",
+    )  # fmt: skip
     parser.add_argument("--clade-tables-into", type=Path, help="with --clade-tables-live")
     parser.add_argument("--coastline", type=Path, required=True, help="Natural Earth .shp")
     parser.add_argument("--first", type=_month, required=True, help="YYYY-MM")
@@ -441,8 +452,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--signature-table replaces the clade schemes: drop --scheme")
         if not signature_rows:
             parser.error("--signature-table needs --signature ROW=KEY for each row it colours")
-    elif args.signature:
-        parser.error("--signature is for --signature-table")
+    elif args.signature or args.catch_all_label is not None:
+        parser.error("--signature and --catch-all-label are for --signature-table")
     elif args.maps_config is not None:
         if args.sequence_pin is not None or args.clade_tables_into is not None:
             parser.error("with --maps-config the sequence pin and clade tables are the maps'")
@@ -469,6 +480,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=sequence_pin,
         colour_config=colour_config, keep_dead_rows=keep_dead, paint_clade=paint_clade,
         versions=versions, signatures=args.signature_table, signature_rows=signature_rows,
+        catch_all_label=args.catch_all_label,
     )  # fmt: skip
     for slot, info in record["slots"].items():
         print(f"{slot:6s} {sum(info['drawn'].values()):6d} dots  {info['drawn']}")

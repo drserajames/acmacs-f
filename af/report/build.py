@@ -229,7 +229,6 @@ def clade_keys(
     keys: dict[int, Key] = {}
     counts: dict[str, dict[str, int]] = {}
     unkeyed: dict[str, dict[str, dict[str, Any]]] = {}
-    as_shipped: dict[str, list[dict[str, Any]]] = {}
     errors: list[str] = []
     for i, section in shown.items():
         where = f"sections[{i}] ({section.title})"
@@ -242,18 +241,11 @@ def clade_keys(
                    for e in entries if not HEX.fullmatch(e["colour"])]  # fmt: skip
         classes = {c["class"]: c for c in doc[section.clade_key].get("uncoloured_classes", [])}
         errors += _class_problems(where, section, classes)
-        # dots drawn as the shipped report drew them, in a colour the key does not show (Q609)
-        shipped = {
-            (e.get("clade"), e["drawn"]): e for e in doc[section.clade_key].get("as_shipped", [])
-        }
-        excepted: Counter[tuple[str | None, str]] = Counter()
         placed: Counter[str] = Counter()  # dots the placed figures draw, by uncoloured class
         for _, cells in section.pages(cfg.months()):
             for slot in (c for c in cells if c is not None):
                 for loc in figs[slot].figure.doc.get("geo", {}).get("locations", []):
-                    errors += _dot_problems(
-                        slot, loc["points"], colours, classes, section, shipped, excepted
-                    )
+                    errors += _dot_problems(slot, loc["points"], colours, classes, section)
                     for dot in loc["points"]:
                         if dot.get("uncoloured"):
                             placed[dot["uncoloured"]] += dot["count"]
@@ -264,12 +256,6 @@ def clade_keys(
                  if cls in section.clade_key_classes and c["window"] > 0]  # fmt: skip
         keys[i] = rows
         counts[section.title] = {cls: c["window"] for cls, c in classes.items()}
-        if excepted:
-            as_shipped[section.title] = [
-                {**{k: v for k, v in shipped[pair].items() if k != "per_month"},
-                 "dots_on_pages": n}
-                for pair, n in sorted(excepted.items(), key=lambda kv: (kv[0][0] or "", kv[0][1]))
-            ]  # fmt: skip
         if section.clade_key_unkeyed:
             unkeyed[section.title] = {
                 cls: {"reason": reason, "listed": cls in classes,
@@ -285,7 +271,6 @@ def clade_keys(
         "sections": {cfg.sections[i].title: cfg.sections[i].clade_key for i in shown},
         "uncoloured_classes": counts,  # dots per class over the window, per section
         "unkeyed": unkeyed,  # the classes drawn with no key row, per section (clade_key_unkeyed)
-        "as_shipped": as_shipped,  # dots drawn in a colour the key does not show, as shipped (Q609)
     }  # fmt: skip
     return keys, record
 
@@ -328,30 +313,15 @@ def _class_problems(where: str, section: Section, classes: dict[str, Any]) -> li
 
 def _dot_problems(
     slot: str, points: list[dict[str, Any]], colours: dict[str, str], classes: dict[str, Any],
-    section: Section, shipped: Mapping[tuple[str | None, str], Any] | None = None,
-    excepted: Counter[tuple[str | None, str]] | None = None,
+    section: Section,
 ) -> list[str]:  # fmt: skip
     """A figure's dots against the key: a clade in its colour, an uncoloured dot by its class
-    in that class's swatch. The only other dots allowed are the ones the key's ``as_shipped``
-    names, by clade and drawn colour (Q609): a catch-all dot, or a clade drawn in a second
-    row's fill as the shipped report drew it. Each is counted in ``excepted``."""
+    in that class's swatch."""
     errors = []
-    shipped = shipped or {}
     for dot in points:
         clade, colour = dot.get("clade"), dot["color"]
-        if dot.get("catch_all") and clade is None:
-            if (None, colour) in shipped:
-                if excepted is not None:
-                    excepted[None, colour] += dot["count"]
-            else:
-                errors.append(f"{slot}: a catch-all dot drawn {colour}, the key's as_shipped "
-                              "does not list it")  # fmt: skip
-            continue
         if clade is not None:
-            if colours.get(clade) != colour and (clade, colour) in shipped:
-                if excepted is not None:
-                    excepted[clade, colour] += dot["count"]
-            elif colours.get(clade) != colour:
+            if colours.get(clade) != colour:
                 errors.append(f"{slot}: {clade!r} drawn {colour}, key has "
                               f"{colours.get(clade)} (a key from another geo build?)")  # fmt: skip
             continue
