@@ -329,9 +329,9 @@ def test_the_unlabelled_catch_all_paints_its_fill_with_no_label_and_no_key_row()
     assert counts.coloured == Counter() and counts.uncoloured == Counter()
 
 
-def test_two_rows_with_one_label_keep_both_fills_in_the_scheme() -> None:
-    """Q609: the shipped table may give one label two fills; the later row paints, and the key
-    (which shows the first) must still be able to name the other fill."""
+def test_a_row_a_later_same_label_row_always_overrides_has_no_key_row() -> None:
+    """The key shows the colours drawn (Sarah, 9 Dec 2026): when two rows share a label and the
+    later one matches whatever the earlier does, only the later fill is ever drawn."""
     read = read_table(
         "x",
         table(
@@ -341,6 +341,47 @@ def test_two_rows_with_one_label_keep_both_fills_in_the_scheme() -> None:
     )
     assert matched(read, PLAIN).fill == "#bbbbbb"
     assert [(r.legend, r.colour) for r in legend_scheme("shipped", read).rows] == [
-        ("same", "#aaaaaa"),
-        ("same", "#bbbbbb"),
+        ("same", "#bbbbbb")
     ]
+    # a later row with the same label that requires MORE does not shadow: both can draw
+    both = read_table(
+        "x",
+        table(
+            {"aa": "1K", "fill": "#aaaaaa", "label": "same"},
+            {"aa": "1K 2D", "fill": "#bbbbbb", "label": "same"},
+        ),
+    )
+    assert [r.colour for r in legend_scheme("shipped", both).rows] == ["#aaaaaa", "#bbbbbb"]
+    # nor does a later row with ANOTHER label: it is that label's row, not this one's
+    other = read_table(
+        "x",
+        table(
+            {"aa": "1K 2D", "fill": "#aaaaaa", "label": "one"},
+            {"aa": "1K", "fill": "#bbbbbb", "label": "two"},
+        ),
+    )
+    assert [r.legend for r in legend_scheme("shipped", other).rows] == ["one", "two"]
+
+
+def test_the_catch_all_is_keyed_under_its_given_label() -> None:
+    """Q618: given the key's word for the unlabelled catch-all, its dots carry it and the key
+    has its row in the catch-all's fill."""
+    read = read_table(
+        "x",
+        table(
+            {"aa": "", "sequenced": "true", "fill": "#ffff80", "label": ""},
+            {"aa": "1Q", "fill": "#111111", "label": "one"},
+        ),
+    )
+    assert [(r.legend, r.colour) for r in legend_scheme("shipped", read, "word").rows] == [
+        ("word", "#ffff80"),
+        ("one", "#111111"),
+    ]
+    p = prep("A-1")
+    links = {key(p): PreparationSequence("EPI_1", "ACC1", None, "exact", conflict=False)}
+    style, counts = signature_styles(
+        links, lambda epi, acc: AlignedSequence("KDEARNT"), read, "word"
+    )
+    dot = style(p)
+    assert (dot.label, dot.colour, dot.basis) == ("word", "#ffff80", BASIS_SIGNATURE)
+    assert counts.coloured == Counter({"word": 1})

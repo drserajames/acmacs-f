@@ -191,6 +191,7 @@ def signature_styles(
     sequences_of: Mapping[PreparationKey, PreparationSequence],
     aligned: Callable[[str, str], AlignedSequence | None],
     table: SignatureTable,
+    catch_all_label: str | None = None,
 ) -> tuple[Callable[[Preparation | PreparationKey], DotStyle], ColourCounts]:
     """Each preparation's dot style from one signature table, and the counts kept on the way.
 
@@ -241,7 +242,9 @@ def signature_styles(
         row = table.row_for(sequence)
         if row is None:
             return DotStyle("", None, state=STATE_NO_SIGNATURE_ROW), STATE_NO_SIGNATURE_ROW
-        if row.any_sequence and not row.conditions and not row.label:
+        if _unlabelled_catch_all(row):
+            if catch_all_label:  # the key's word for it (Q618), so its dots are keyed
+                return DotStyle(catch_all_label, row.fill, BASIS_SIGNATURE), ""
             return DotStyle("", row.fill, BASIS_CATCH_ALL), ""
         return DotStyle(row.label, row.fill, BASIS_SIGNATURE), ""
 
@@ -283,22 +286,38 @@ def read_signature_file(path: Path) -> SignatureFile:
     )
 
 
-def legend_scheme(name: str, table: SignatureTable) -> ColourScheme:
+def _unlabelled_catch_all(row: SignatureRow) -> bool:
+    return row.any_sequence and not row.conditions and not row.label
+
+
+def _shadowed(rows: tuple[SignatureRow, ...], index: int) -> bool:
+    """A row no sequence can reach because a LATER row with the same label matches whatever it
+    matches (the last matching row wins): a fill that is never drawn has no key row."""
+    row = rows[index]
+    return any(
+        later.label == row.label
+        and ((later.any_sequence and not later.conditions)
+             or (later.conditions and set(later.conditions) <= set(row.conditions)))
+        for later in rows[index + 1 :]
+    )  # fmt: skip
+
+
+def legend_scheme(
+    name: str, table: SignatureTable, catch_all_label: str | None = None
+) -> ColourScheme:
     """The table as the key the geo pages draw (:func:`af.geo.figures.clade_key`): one row per
     row of the table, in the report's own order, labelled as the report labels it.
 
-    A row with no fill (the catch-all, which only outlines a dot) has no swatch to draw and so
-    no key row; its dots are still counted, under its label, by :func:`signature_styles`. Nor
-    has a row with no label: the shipped legend prints none for the unlabelled catch-all (Q609,
-    9 Dec 2026), whose dots are drawn in its fill and counted in the key's ``as_shipped``.
-
-    Two rows may share a label with different fills, as shipped (Q609): both are kept, the key
-    shows the first (:func:`af.geo.figures.clade_key`), and a dot drawn in the other's fill is
-    an exception the key names and counts, never a silent recolour.
+    The key shows the colours drawn (Sarah, 9 Dec 2026). A row with no fill (an outline-only
+    catch-all) has no swatch and so no key row; its dots are still counted, under its label, by
+    :func:`signature_styles`. An unlabelled catch-all with a fill is keyed only under
+    ``catch_all_label`` (the word Sarah chooses, Q618); without one its dots have no key row and
+    :func:`af.geo.figures.clade_key` refuses them. A row a later row with the same label always
+    overrides (:func:`_shadowed`) never draws, so its fill is not in the key.
     """
-    rows = tuple(
-        ColourRow(legend=row.label, colour=row.fill, labels=frozenset({row.label}))
-        for row in table.rows
-        if row.fill and row.label
-    )
-    return ColourScheme(name=name, rows=rows)
+    rows = []
+    for index, row in enumerate(table.rows):
+        label = row.label or (catch_all_label if _unlabelled_catch_all(row) else "") or ""
+        if row.fill and label and not _shadowed(table.rows, index):
+            rows.append(ColourRow(legend=label, colour=row.fill, labels=frozenset({label})))
+    return ColourScheme(name=name, rows=tuple(rows))

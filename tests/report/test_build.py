@@ -1160,39 +1160,6 @@ def test_uncoloured_dots_are_checked_against_their_class_in_the_key(tmp_path: Pa
         build.clade_keys(cfg, figs, root)
 
 
-def test_only_the_dots_the_key_names_as_shipped_may_miss_the_key(tmp_path: Path) -> None:
-    """Q609 (9 Dec 2026): a catch-all dot and a clade drawn in a second row's fill, as the
-    shipped report drew them, pass only when the key's as_shipped names them, and are counted."""
-    shipped = [
-        {"kind": "label_second_fill", "clade": "New 9Z", "key_colour": "#a0b0c0",
-         "drawn": "#a0b0c1", "per_month": {"2026-01": 2}, "window": 2},
-        {"kind": "catch_all", "drawn": "#ffff80", "per_month": {"2026-01": 1}, "window": 1},
-    ]  # fmt: skip
-    cfg_path, root = _geo_key_setup(tmp_path, {"x": {**KEY["x"], "as_shipped": shipped}})
-    cfg = load(cfg_path)
-    figs = build.resolve_all(cfg, root)
-    second = {"color": "#a0b0c1", "count": 2, "clade": "New 9Z"}
-    catch_all = {"color": "#ffff80", "count": 1, "catch_all": True}
-    figs["geo/x/2026-01"].figure.doc["geo"] = _dots(second, catch_all)
-    _, record = build.clade_keys(cfg, figs, root)
-    assert record is not None
-    assert [(e["kind"], e["dots_on_pages"]) for e in record["as_shipped"]["X geographic data"]] == [
-        ("catch_all", 1), ("label_second_fill", 2)
-    ]  # fmt: skip
-    figs["geo/x/2026-01"].figure.doc["geo"] = _dots({**second, "color": "#a0b0c2"})
-    with pytest.raises(build.BuildError, match="'New 9Z' drawn #a0b0c2, key has #a0b0c0"):
-        build.clade_keys(cfg, figs, root)
-    figs["geo/x/2026-01"].figure.doc["geo"] = _dots({**catch_all, "color": "#ffff81"})
-    with pytest.raises(build.BuildError, match="catch-all dot drawn #ffff81"):
-        build.clade_keys(cfg, figs, root)
-    (tmp_path / "plain").mkdir()
-    cfg_path, root = _geo_key_setup(tmp_path / "plain")
-    figs = build.resolve_all(load(cfg_path), root)
-    figs["geo/x/2026-01"].figure.doc["geo"] = _dots(second)
-    with pytest.raises(build.BuildError, match="'New 9Z' drawn #a0b0c1"):
-        build.clade_keys(load(cfg_path), figs, root)
-
-
 def test_every_listed_class_needs_words_and_every_worded_class_a_listing(tmp_path: Path) -> None:
     extra = {"class": "clade_not_in_scheme", **UNDEFINED, "per_month": {}, "window": 1}
     key = {"x": {**KEY["x"], "uncoloured_classes": [*KEY["x"]["uncoloured_classes"], extra]}}

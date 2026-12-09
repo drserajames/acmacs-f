@@ -33,6 +33,13 @@ floor this map's comparisons are read against, and the page prints it beside eve
 
 Output: `<out>/<name>/explore.html` and `record.json`. Nothing else is written, and nothing
 outside the work area is touched.
+
+**Cores, and so the laptop lock.** `threads` divides the STARTS between cores, so a run with
+one start uses ONE core however many threads it is given — measured: a two-arm seeded run on
+the 13,143-point map costs 5 CPU-s in 5 s of wall clock at `threads = 2` and at `threads = 0`
+alike. The default run therefore needs no laptop lock (Sarah, Q615, 9 Dec 2026: the lock is
+for jobs using more than two cores). `--starts 3` or more is the first setting that can take
+more than two, and in practice that means `--scratch`, which is also the only expensive mode.
 """
 
 from __future__ import annotations
