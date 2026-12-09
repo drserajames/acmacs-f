@@ -86,6 +86,17 @@ def test_adjusted_rand_ignores_label_names() -> None:
     assert maps.adjusted_rand(x, ["p", "q", "p", "q", "p", "q"]) < 0.1
 
 
+def test_a_shared_fill_labelled_a_or_b_matches_the_row_af_painted() -> None:
+    # Two legend rows share one fill: the reference reader labels those points "A | B"; af labels
+    # each by the row it painted. Same page, so full agreement. A third label still disagrees.
+    pts = _cloud(12, 5)
+    ref = _map(pts, ["A | B"] * 8 + ["C"] * 4)
+    same = maps.compare(ref, _map(pts, ["A"] * 4 + ["B"] * 4 + ["C"] * 4))["antigens"]["clade"]
+    assert same["adjusted_rand"] == 1.0 and same["label_agreement"] == 1.0
+    other = maps.compare(ref, _map(pts, ["A"] * 4 + ["D"] * 4 + ["C"] * 4))["antigens"]["clade"]
+    assert other["label_agreement"] == 8 / 12 and other["adjusted_rand"] < 1.0
+
+
 def test_whole_clade_move_is_caught_by_centroids_not_p95() -> None:
     big = [(x * 0.3, y * 0.3) for x, y in _cloud(190, 3, 1.0)]
     small = [(6 + x * 0.3, y * 0.3) for x, y in _cloud(10, 4, 1.0)]

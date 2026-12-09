@@ -462,6 +462,18 @@ def _percentile(values: Sequence[float], q: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
 
 
+def _as_ref_row(new: str, ref: str) -> str:
+    """af's label for a point, in the reference's spelling when the two name the same drawn row.
+
+    The reference reader cannot tell which of two legend rows painted a point when they share a
+    fill colour, so it labels the point with both, as "A | B" (``reference_ae.colour_labels``).
+    af knows the one row it painted. Without this, the same fill is one group on the reference
+    side and two on af's, so the clade agreement drops while the drawn page does not differ.
+    Only a label that IS one of the reference's rows is mapped; any other stays a disagreement.
+    """
+    return ref if new != ref and new in ref.split(" | ") else new
+
+
 def _coloured(point: Point) -> bool:
     """Coloured by clade: has a clade label and is not greyed out as outside the window."""
     return bool(point["clade"]) and not point.get("greyed")
@@ -492,7 +504,7 @@ def _group(ref: list[Point], new: list[Point], how: str, clades: bool) -> dict[s
     if clades:
         coloured = [k for k in common if _coloured(ri[k]) and _coloured(ni[k])]
         lr = [str(ri[k]["clade"]) for k in coloured]
-        ln = [str(ni[k]["clade"]) for k in coloured]
+        ln = [_as_ref_row(str(ni[k]["clade"]), r) for k, r in zip(coloured, lr, strict=True)]
         disagree = Counter((a, b) for a, b in zip(lr, ln, strict=True) if a != b)
         out["clade"] = {
             "compared": len(coloured),
