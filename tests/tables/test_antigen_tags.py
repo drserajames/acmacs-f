@@ -59,16 +59,24 @@ def table(*antigens: Antigen, date: str = "2030-01-02") -> Table:
 
 
 def test_the_tag_keeps_two_rows_of_one_name_apart_in_the_chart(tmp_path):
-    """The whole point: without the rule the two rows are one antigen; with it they are two."""
-    before = table(antigen(reference=True), antigen())
-    assert len({a.designation() for a in table_chart_report(before).chart.antigens}) == 1
+    """The whole point: without the rule the two rows are one sample repeated; with it they are
+    two different antigens.
+
+    Counted as repeat EVENTS rather than as points, because the vocabulary of a repeat has
+    moved under this test twice (pooled into one point, then kept apart as DISTINCT) while its
+    claim did not: one repeat without the tag, none with it. Not asserted on
+    ``{a.designation()}``, which includes annotations, so a DISTINCT-marked repeat already
+    counts as two before the tag is applied and the test would pass either way (03-tables)."""
+    before = table_chart_report(table(antigen(reference=True), antigen()))
+    assert len(before.distinct_marked) == 1  # one repeat of one identity
+    assert [bool(a.annotations) for a in before.chart.antigens] == [False, True]  # the 2nd marked
 
     after = table(antigen(reference=True), antigen())
     counts, lines = antigen_tags.apply([after], rules(tmp_path, ROW))
     made = table_chart_report(after)
     assert sum(counts.values()) == 1
-    assert len({a.designation() for a in made.chart.antigens}) == 2
-    assert made.merged == []  # nothing was pooled: they are different antigens now
+    assert made.distinct_marked == []  # no repeat at all: the two identities differ
+    assert [a.annotations for a in made.chart.antigens] == [("Q1Q",), ()]
     assert "1 antigen rows" in lines[0] and "the lab said" in lines[0]
 
 
