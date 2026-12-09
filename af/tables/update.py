@@ -196,7 +196,9 @@ def update(
     ann_counts, ann_lines = antigen_tags.apply(tables, rules.antigen_annotations)
     report.append(
         f"antigen annotations added by hand (antigen_annotations.tsv): "
-        f"{sum(ann_counts.values())} rows, {len(ann_counts)} rules"
+        f"{sum(ann_counts.values())} rows, {len(ann_counts)} rules; "
+        f"{sum(1 for r in rules.antigen_annotations.rules if r.not_applicable)}"
+        f" rules not applicable to this corpus"
     )
     report.extend(ann_lines)
     tables, repeats = exact_repeats(tables)

@@ -139,3 +139,36 @@ def test_the_tag_is_added_once_however_many_rules_could_add_it(tmp_path):
 )
 def test_a_row_that_cannot_mean_what_it_says_is_refused(tmp_path, bad, says):
     assert any(says in p for p in antigen_tags.check(rules(tmp_path, bad)))
+
+
+def test_a_corpus_too_early_for_the_window_is_not_applicable_not_an_error(tmp_path):
+    """00-v47, 9 Dec 2026: a rule whose window starts after the corpus's last table of its
+    lab and subtype cannot apply here, so it is reported and counted, not an unmatched-rule
+    error. Otherwise every older cut (a validation round, a historical rebuild) would refuse
+    to publish because of a tag written for recent tables."""
+    table_rules = rules(tmp_path, ROW)
+    early = table(antigen(reference=True), date="2029-12-31")  # before date_from 2030-01-02
+    counts, lines = antigen_tags.apply([early], table_rules)
+    assert sum(counts.values()) == 0
+    assert table_rules.rules[0].not_applicable is True
+    assert table_rules.unmatched() == []  # design rule 1 does not fire
+    assert "not applicable to this corpus" in lines[-1]
+
+
+def test_a_rule_inside_the_corpus_that_matches_nothing_still_errors(tmp_path):
+    """The other half of the ruling: in window, matched nothing, so rule 1 still applies."""
+    table_rules = rules(tmp_path, ROW)
+    inside = table(antigen(name="A(H3N2)/EXAMPLETOWN/9/2030", reference=True), date="2030-01-05")
+    antigen_tags.apply([inside], table_rules)
+    assert table_rules.rules[0].not_applicable is False
+    assert [r.where for r in table_rules.unmatched()] == ["antigen_annotations.tsv:2"]
+
+
+def test_a_scope_matching_no_table_still_errors(tmp_path):
+    """A lab or subtype that names nothing is a mistyped rule, not an early cut: rule 1 keeps it."""
+    table_rules = rules(tmp_path, ROW)
+    other = table(antigen(reference=True), date="2029-12-31")
+    other.lab = "LABY"
+    antigen_tags.apply([other], table_rules)
+    assert table_rules.rules[0].not_applicable is False
+    assert [r.where for r in table_rules.unmatched()] == ["antigen_annotations.tsv:2"]
