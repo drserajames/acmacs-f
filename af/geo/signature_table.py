@@ -16,16 +16,20 @@ Three rules of the shipped form, each of which changes a page if got wrong:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from af.clades.colours import ColourEntry, ColourScheme
 from af.clades.coordinates import Alphabet
 from af.clades.sequence import AlignedSequence, Evidence
 from af.clades.substitution import parse_token
 from af.geo.colours import BASIS_SIGNATURE, NOT_SEQUENCED, ColourCounts, DotStyle
 from af.serology.joins import PreparationKey, PreparationSequence, TiedSequence
 from af.serology.query import Preparation
+from af.util.artefacts import sha256_path
 
 #: a fill of this colour means "draw the outline only"
 TRANSPARENT = "transparent"
@@ -232,3 +236,52 @@ def signature_styles(
         return DotStyle(row.label, row.fill, BASIS_SIGNATURE), ""
 
     return style, counts
+
+
+@dataclass(frozen=True)
+class SignatureFile:
+    """A round's signature tables as read from its own input file, with that file's hash.
+
+    The hash goes into every figure's provenance: the table IS the colour definition here, so a
+    figure that does not record which table painted it cannot be checked afterwards.
+    """
+
+    path: Path
+    sha256: str
+    tables: Mapping[str, SignatureTable]
+
+    def table_for(self, row: str, key: str) -> SignatureTable:
+        """The table a subtype row is coloured from. A missing key is an error (design rule 1)."""
+        if key not in self.tables:
+            raise SignatureTableError(
+                f"{self.path} for {row}", [f"no table {key!r}; it has {sorted(self.tables)}"]
+            )
+        return self.tables[key]
+
+
+def read_signature_file(path: Path) -> SignatureFile:
+    """Read a round's signature tables: ``{"tables": {<key>: {"apply": [...], ...}}}``."""
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SignatureTableError(str(path), [str(error)]) from error
+    tables = content.get("tables") if isinstance(content, dict) else None
+    if not isinstance(tables, dict) or not tables:
+        raise SignatureTableError(str(path), ["no 'tables' object"])
+    return SignatureFile(
+        path=path, sha256=sha256_path(path), tables=read_tables(tables, source=str(path))
+    )
+
+
+def legend_scheme(subtype: str, name: str, table: SignatureTable) -> ColourScheme:
+    """The table as a legend, in the report's own row order, with the report's own labels.
+
+    A row with no fill (the catch-all, which only outlines a dot) has no swatch to draw and so
+    no legend entry; its dots are still counted, under its label, by :func:`signature_styles`.
+    """
+    entries = tuple(
+        ColourEntry(order=index, key=row.label, legend=row.label, colour=row.fill, is_group=False)
+        for index, row in enumerate(table.rows, start=1)
+        if row.fill
+    )
+    return ColourScheme(subtype=subtype, name=name, entries=entries)

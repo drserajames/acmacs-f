@@ -101,6 +101,7 @@ def _geo(
     seen: dict[str, Any] | None = None,
     sequence_pin: Path | None = None,
     rules_read: list[tuple[Any, ...]] | None = None,
+    signatures: Path | None = None,
 ) -> tuple[Store, list[StoreRef], Path]:
     """Run build_geo over a test store, its reads stood in for: serology, h3 sequences and the
     h3 clades labelled from them, as StoreColours' join would have read them."""
@@ -141,7 +142,7 @@ def _geo(
         store, tmp_path, tmp_path, TABLES, coastline_file(tmp_path),
         geo_build.Month(2021, 1), geo_build.Month(2021, 2), figures, tmp_path / "work",
         {"h3": "h3 test"}, {"A(H3N2)": "h3"}, _style(tmp_path), created=T0, cutoff=cutoff,
-        allow_empty=allow_empty, sequence_pin=sequence_pin,
+        allow_empty=allow_empty, sequence_pin=sequence_pin, signatures=signatures,
     )  # fmt: skip
     return store, [serology, sequences, clades], figures
 
@@ -304,3 +305,87 @@ def test_the_cli_refuses_live_clade_tables_without_a_directory(
         geo_build.main(argv)
     assert exit_.value.code == 2
     assert "live needs into" in capsys.readouterr().err
+
+
+SIGNATURE_FILE = {
+    "source": "a test round",
+    "tables": {
+        "h3": {
+            "N": "amino-acid",
+            "default": {"color": "transparent", "outline": "#A0A0A0", "outline_width": "0.5"},
+            "apply": [{"aa": "1K", "fill": "#aa0000", "label": "Clade R", "outline": ""}],
+        }
+    },
+}
+
+
+def _signature_geo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: dict[str, Any] | None = None
+) -> tuple[Path, Path, dict[str, Any]]:
+    """build_geo colouring from a round's own signature table: no clade store is read, so no
+    StoreColours is built and no clades version is cited."""
+    store = Store.create(tmp_path / "store")
+    serology = _publish(store, "serology", "all")
+    sequences = _publish(store, "sequences", "h3")
+    table = tmp_path / "signatures.json"
+    table.write_text(json.dumps(SIGNATURE_FILE))
+    scheme = ColourScheme("shipped", (ColourRow("Clade R", "#aa0000", frozenset({"Clade R"})),))
+    report = OutputsReport(
+        serology=serology, geo_docs={"A(H3N2)": _doc()}, coordinates=lambda _: (10.0, 20.0),
+        colour_schemes={"h3": scheme},
+        colour_provenance={"h3": {"datasets": ["h3"], "source": "signature_table",
+                                  "scheme": "h3", "user_tables": None, "clade_tables": None,
+                                  "coloured": {}}},
+    )  # fmt: skip
+    report.links = types.SimpleNamespace(  # type: ignore[assignment]  # the refs only
+        refs={"sequences": {"h3": sequences.to_json()}, "clades": []},
+        clades_behind={}, clades_same_content={}, withheld={},
+    )  # fmt: skip
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a signature-coloured run must not build StoreColours")
+
+    monkeypatch.setattr(geo_build, "StoreColours", refuse)
+    monkeypatch.setattr(geo_build, "matching_rules", lambda *args: None)
+
+    def make(*args: Any, **kwargs: Any) -> OutputsReport:
+        if seen is not None:
+            seen.update(kwargs)
+        return report
+
+    monkeypatch.setattr(geo_build, "make_geo_and_stat", make)
+    monkeypatch.setattr(geo_build, "load_fonts", lambda path: load_fonts(path, bundled))
+    figures = tmp_path / "figures"
+    record = geo_build.build_geo(
+        store, tmp_path, None, None, coastline_file(tmp_path),
+        geo_build.Month(2021, 1), geo_build.Month(2021, 2), figures, tmp_path / "work",
+        {}, {"A(H3N2)": "h3"}, _style(tmp_path), created=T0,
+        signatures=table, signature_rows={"h3": "h3"},
+    )  # fmt: skip
+    return table, figures, record
+
+
+def test_a_signature_coloured_run_records_the_table_and_reads_no_clades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+    table, figures, record = _signature_geo(tmp_path, monkeypatch, seen)
+    named = record["provenance"]["signature_table"]
+    assert named == {"path": str(table), "sha256": sha256_path(table), "rows": {"h3": "h3"}}
+    assert record["provenance"]["colours_store_read"] is None
+    # the versions the page cites: serology and the sequences it read, and no clades version
+    i7 = json.loads((figures / "geo" / "h3" / "2021-01" / "af" / "figure.i7.json").read_text())
+    cited = [ref["dataset"] for ref in i7["provenance"]["store_refs"]]
+    assert cited == ["all", "h3"]
+    assert i7["provenance"]["signature_table"]["sha256"] == sha256_path(table)
+    # the table went to the outputs step as the colour source, with no clade scheme
+    assert seen["signature_rows"] == {"h3": "h3"}
+    assert "store_colours" not in seen and "schemes" not in seen
+
+
+def test_a_signature_table_and_clade_schemes_together_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two colour sources in one run would leave a page's colours unexplained."""
+    with pytest.raises(ValueError, match="one or the other"):
+        _geo(tmp_path, monkeypatch, signatures=tmp_path / "signatures.json")

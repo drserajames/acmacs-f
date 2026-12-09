@@ -47,6 +47,7 @@ from af.geo.colours import (
     dot_styles,
 )
 from af.geo.records import DotRule, Month, geo_counts, to_i7
+from af.geo.signature_table import SignatureFile, legend_scheme, signature_styles
 from af.seq import locations
 from af.seq.matching_rules import MatchingRules
 from af.serology import query
@@ -130,11 +131,17 @@ def make_geo_and_stat(
     dot_rule: DotRule = DotRule.PREPARATION,
     store_colours: StoreColours | None = None,
     schemes: Mapping[str, str] | None = None,
+    signatures: SignatureFile | None = None,
+    signature_rows: Mapping[str, str] | None = None,
     empty_subtypes: Collection[str] = (),
 ) -> OutputsReport:
     """Write ``geo/<st>-records.json`` and ``stat/`` for a window, and return each subtype's geo
     document for :mod:`af.geo.build` to draw. The pages are drawn there only, once, with the
     slot's look and fonts (:func:`af.geo.figures.write_geo_figures`).
+
+    ``signatures`` with ``signature_rows`` (subtype row -> table key) colours from a round's own
+    signature tables instead of from clades (opt-in, Q567/Q587): the only colour source here
+    that reads no clade store at all. It needs ``matching``, and excludes the other two.
 
     ``empty_subtypes``: table subtypes drawn even when the window has no dots for them (blank
     maps, as ae drew an empty month), for a caller that expects a page whatever the data; any
@@ -159,7 +166,15 @@ def make_geo_and_stat(
     )
 
     style_of = None
-    if store_colours is not None:
+    if signatures is not None:
+        if store_colours is not None or colouring is not None:
+            raise ValueError("signatures is a colour source of its own, not with the clade ones")
+        if matching is None or signature_rows is None:
+            raise ValueError("signatures needs matching rules and signature_rows (row -> table)")
+        style_of = _signature_styles(
+            store, con, preps, signatures, signature_rows, matching, report
+        )
+    elif store_colours is not None:
         # the maps' one read of the join and the user's tables (design rule 6)
         if colouring is not None or schemes is None:
             raise ValueError("store_colours needs schemes (row -> scheme name), not colouring")
@@ -368,6 +383,60 @@ def _styles(
     return style
 
 
+def _signature_styles(
+    store: Store,
+    con: Any,
+    preps: list[Preparation],
+    signatures: SignatureFile,
+    signature_rows: Mapping[str, str],
+    matching: MatchingRules,
+    report: OutputsReport,
+) -> Any:
+    """Match antigens to sequences, and give each preparation its style from its row's table.
+
+    The join is the sequences-only one: no clade store is read, because a signature table names
+    no clade. The aligned nucleotides come too, since a table may test nucleotide loci.
+    """
+    report.links = link_from_store(con, store, matching, with_clades=False)
+    report.matching_inputs = matching.provenance()
+    report.matching_rules = matching.counts()
+    links = preparation_sequences(con, matching.passages)
+    aligned = aligned_sequences(store, con, report.links, with_nucleotides=True)
+    styles = {}
+    for row, table_key in signature_rows.items():
+        table = signatures.table_for(row, table_key)
+        styles[row], report.colours[row] = signature_styles(links, aligned.get_pair, table)
+        report.colour_schemes[row] = legend_scheme(subtypes().by_key(row).name, table_key, table)
+        report.colour_provenance[row] = {
+            "source": "signature_table",
+            "scheme": table_key,
+            "user_tables": None,
+            "clade_tables": None,
+            "signature_table": {"path": str(signatures.path), "sha256": signatures.sha256},
+            "datasets": [row],
+            "rows_in_table": len(table.rows),
+        }
+    rows = {p.key(): _row_of(p, links) for p in preps}
+    report.uncoloured_subtypes = sorted({r for r in rows.values() if r} - set(signature_rows))
+    report.colour_inputs = {str(signatures.path): signatures.sha256}
+    unknown: set[Any] = set()
+
+    def style(prep: Preparation) -> DotStyle:
+        key = prep.key()
+        row = rows[key]
+        if row is None:
+            if key not in unknown:
+                unknown.add(key)
+                report.unknown_lineage[prep.subtype] = (
+                    report.unknown_lineage.get(prep.subtype, 0) + 1
+                )
+            return UNCOLOURED
+        found = styles.get(row)
+        return found(prep) if found is not None else UNCOLOURED
+
+    return style
+
+
 def _uses_partial(linked: PreparationSequence | None, partial: frozenset[tuple[str, str]]) -> bool:
     """Whether a dot's colour rests on a partially translated protein: its chosen sequence is
     one, or, with none chosen (a refused tie, rows naming two records), one of the candidates
@@ -414,7 +483,9 @@ class AlignedSequences(dict[tuple[str, str], AlignedSequence]):
         return self.get((epi_isl, accession))
 
 
-def aligned_sequences(store: Store, con: Any, links: LinkCounts) -> AlignedSequences:
+def aligned_sequences(
+    store: Store, con: Any, links: LinkCounts, *, with_nucleotides: bool = False
+) -> AlignedSequences:
     """Aligned amino acids of every sequence an antigen matched (doubtful matches included:
     colouring uses those ae uses) or tied on, from the sequence store (Q81).
 
@@ -423,6 +494,11 @@ def aligned_sequences(store: Store, con: Any, links: LinkCounts) -> AlignedSeque
     the antigenic maps colour through the same path as geo (Q46). ``links`` is that join's
     result: the alignments come from the sequence versions it read (``links.refs``), pinned
     or CURRENT, never from a version the join did not see.
+
+    ``with_nucleotides`` (opt-in) reads the aligned nucleotides too, for a caller whose colour
+    definition tests nucleotide loci (:mod:`af.geo.signature_table`). It is off by default
+    because a clade locus that is unobservable without them must stay unobservable: switching
+    it on for the clade path would silently recolour maps and pages already drawn.
     """
     if "sequences" not in links.refs:
         raise StoreError("aligned_sequences needs the refs of a link_from_store join")
@@ -437,8 +513,11 @@ def aligned_sequences(store: Store, con: Any, links: LinkCounts) -> AlignedSeque
     columns = {row[0] for row in described}
     # versions built before aa_partial existed have no partial proteins: none was stored
     partial = "coalesce(s.aa_partial, false)" if "aa_partial" in columns else "false"
+    nucleotides = "s.nuc_aligned" if with_nucleotides and "nuc_aligned" in columns else "NULL"
+    if with_nucleotides and nucleotides == "NULL":
+        raise StoreError(f"sequence versions {sorted(links.refs['sequences'])}: no nuc_aligned")
     rows = con.execute(
-        f"SELECT s.epi_isl, s.accession, s.aa_aligned, {partial} "
+        f"SELECT s.epi_isl, s.accession, s.aa_aligned, {partial}, {nucleotides} "
         "FROM read_parquet(?, union_by_name = true) s "
         "JOIN (SELECT epi_isl, accession FROM antigen_sequences "
         "      WHERE status IN ('matched', 'doubtful') "
@@ -447,8 +526,11 @@ def aligned_sequences(store: Store, con: Any, links: LinkCounts) -> AlignedSeque
         [paths],
     ).fetchall()
     return AlignedSequences(
-        {(e, a): AlignedSequence(aa, gaps=GapSupport.OBSERVED) for e, a, aa, _ in rows},
-        partial=frozenset((e, a) for e, a, _, part in rows if part),
+        {
+            (e, a): AlignedSequence(aa, nucleotides=nuc, gaps=GapSupport.OBSERVED)
+            for e, a, aa, _, nuc in rows
+        },
+        partial=frozenset((e, a) for e, a, _, part, _nuc in rows if part),
     )
 
 
