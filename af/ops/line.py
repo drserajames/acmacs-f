@@ -184,6 +184,9 @@ class Plan:
     sbatch: list[str]
     """``sbatch`` and its options, without ``--exclude``, ``--nodelist`` or ``--wrap``."""
     wrap: str
+    check: str
+    """The job's own checks (``af.ops.job SPEC --check``), run in its remote directory: a batch
+    runs it for every spec on the site before submitting any."""
 
 
 def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
@@ -206,16 +209,15 @@ def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
     files = _files(spec_path, spec)
     remote, name = _remote(site, spec_path, check_only)
     python = f"{site.root}/releases/{site.release}/bin/python"
-    job = f"{python} -m af.ops.job {shlex.quote(spec_path.name)}" + (
-        " --check" if check_only else ""
-    )
+    check = f"{python} -m af.ops.job {shlex.quote(spec_path.name)} --check"
+    job = check if check_only else f"{python} -m af.ops.job {shlex.quote(spec_path.name)}"
     sbatch = [
         "sbatch", "--parsable", "-p", site.partition,
         "-c", str(shape.cpus), f"--mem={shape.memory_gb}G", "-t", str(shape.time_minutes),
         "-J", name, "-o", "job-%j.out",
     ]  # fmt: skip
     wrap = f'{job}; rc=$?; echo "JOB EXIT=$rc"; exit $rc'  # SLURM records the job's own status
-    return Plan(spec_path, files, remote, name, shape, sbatch, wrap)
+    return Plan(spec_path, files, remote, name, shape, sbatch, wrap, check)
 
 
 def launch_line(
