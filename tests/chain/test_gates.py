@@ -46,6 +46,7 @@ def _write(
     steps: Steps,
     mode: str = "chain",
     complete: bool = True,
+    config: dict[str, Any] | None = None,
 ) -> Path:
     """A chain directory: chain.json, steps/NNNN/{step.json,chosen.ace}, a review page, and one
     small file per selected table (publish records each as an input)."""
@@ -75,7 +76,7 @@ def _write(
         )
     doc = {
         "mode": mode,
-        "config": {"name": "h9-hi-test", "tables": selected},
+        "config": {"name": "h9-hi-test", "tables": selected, **(config or {})},
         "optimiser": "stub",
         "complete": complete,
         "steps": listed,
@@ -120,7 +121,9 @@ def bridged(root: Path) -> Path:
         "bridge": {"tables": {"in_seed": 9, "af_only": 2, "post_seed": 2}},
     }
     steps: Steps = [(seed, _chart(30, 4, 20)), ({}, _chart(31, 4, 21)), ({}, _chart(33, 5, 22))]
-    return _write(root, tables=13, steps=steps)
+    return _write(
+        root, tables=13, steps=steps, config={"seed_chart": {"af_only_tables": "leave-out"}}
+    )
 
 
 def round_merge(root: Path) -> Path:
@@ -221,7 +224,7 @@ def test_bridge_does_not_account_for_the_sources(tmp_path: Path) -> None:
         "bridge": {"tables": {"in_seed": 9, "af_only": 1, "post_seed": 2}},
     }
     steps: Steps = [(seed, _chart(30, 4, 20)), ({}, _chart(31, 4, 21)), ({}, _chart(33, 5, 22))]
-    _write(root, tables=13, steps=steps)
+    _write(root, tables=13, steps=steps, config={"seed_chart": {"af_only_tables": "leave-out"}})
     _failed(_finished(root), "bridge accounting")
 
 
@@ -287,3 +290,100 @@ def test_published_file_changed_since_its_manifest(tmp_path: Path) -> None:
     chart.chmod(0o644)
     chart.write_bytes(chart.read_bytes() + b"\0")
     _failed(gates.published(store, ref, sources=4, previous=None), "manifest")
+
+
+# ---------------------------------------------------------------------- extended bridged chains
+
+
+def _extended(root: Path, *, runs: list[int], mode: str = "leave-out", extra: int = 0) -> Path:
+    """The bridged seed of ``bridged`` (9 in seed, 2 af-only, 2 after it), carried untouched,
+    then one step per table added in each later run (``runs``: tables added per run). Step 0's
+    record is never rewritten: an extension reuses it (af.chain.carry, af.chain.append).
+    ``extra``: selected tables that neither the seed holds nor a step consumed."""
+    seed: dict[str, Any] = {
+        "table_id": "seed.ace",
+        "layers": {"layers": 20, "source_tables": 9},
+        "bridge": {"tables": {"in_seed": 9, "af_only": 2, "post_seed": 2}},
+    }
+    held, stepped = (11, 2) if mode == "leave-out" else (9, 4)
+    later = stepped + sum(runs)
+    steps: Steps = [(seed, _chart(30, 4, 20))]
+    steps += [({}, _chart(30 + k, 4, 20 + k)) for k in range(1, later + 1)]
+    config = {"seed_chart": {"af_only_tables": mode}}
+    return _write(root, tables=held + later + extra, steps=steps, config=config)
+
+
+@pytest.mark.parametrize("runs", [[4], [4, 3], [1, 1, 5]], ids=["once", "twice", "three-times"])
+def test_an_extended_chain_passes(tmp_path: Path, runs: list[int]) -> None:
+    """One extension of a bridged chain, an extension of an extended one, and three: step 0's
+    record still says 9 + 2 + 2, and every added table is counted from the step records."""
+    report = _finished(_extended(tmp_path / "c", runs=runs))
+    assert report.passed, report.failed
+    assert any(f"added since step 0 was made = {sum(runs)}" in line for line in report.lines)
+
+
+def test_an_extended_chain_whose_af_only_tables_are_stepped(tmp_path: Path) -> None:
+    report = _finished(_extended(tmp_path / "c", runs=[3], mode="append"))
+    assert report.passed, report.failed
+    assert any("added since step 0 was made = 3" in line for line in report.lines)
+
+
+def test_an_unextended_bridged_chain_reports_nothing_added(tmp_path: Path) -> None:
+    report = _finished(_extended(tmp_path / "c", runs=[]))
+    assert report.passed, report.failed
+    assert any("added since step 0 was made = 0" in line for line in report.lines)
+
+
+@pytest.mark.parametrize("runs", [[], [4, 3]], ids=["unextended", "extended-twice"])
+def test_a_selected_table_no_step_consumed(tmp_path: Path, runs: list[int]) -> None:
+    _failed(_finished(_extended(tmp_path / "c", runs=runs, extra=1)), "bridge accounting")
+
+
+def test_fewer_later_steps_than_step_0_stepped(tmp_path: Path) -> None:
+    """One later step where the bridge stepped two: a table was dropped, not added."""
+    root = tmp_path / "c"
+    seed: dict[str, Any] = {
+        "layers": {"layers": 20},
+        "bridge": {"tables": {"in_seed": 9, "af_only": 2, "post_seed": 2}},
+    }
+    steps: Steps = [(seed, _chart(30, 4, 20)), ({}, _chart(31, 4, 21))]
+    _write(root, tables=12, steps=steps, config={"seed_chart": {"af_only_tables": "leave-out"}})
+    _failed(_finished(root), "bridge, later steps cover step 0's stepped tables")
+
+
+def test_af_only_mode_not_recorded_is_missing_not_passed(tmp_path: Path) -> None:
+    root = _extended(tmp_path / "c", runs=[4])
+    doc = json.loads((root / "chain.json").read_text())
+    del doc["config"]["seed_chart"]
+    (root / "chain.json").write_text(json.dumps(doc))
+    _failed(_finished(root), "bridge accounting")
+
+
+@pytest.mark.parametrize(
+    ("in_seed", "post_seed", "added", "sources"),
+    [(135, 6, 4, 145), (44, 14, 17, 75)],
+    ids=["as-the-niid-append-failed", "as-the-h3gp-append-failed"],
+)
+def test_the_shapes_the_step_0_only_form_refused(
+    tmp_path: Path, in_seed: int, post_seed: int, added: int, sources: int
+) -> None:
+    """The two shapes that failed the step-0-only form on 9 Dec 2026 (135 + 0 + 6 against 145
+    sources, 44 + 0 + 14 against 75). Counts only; no real dataset, table or point is named.
+    Each passes now, reports exactly the tables added, and fails again without the later steps."""
+    root = tmp_path / "c"
+    seed: dict[str, Any] = {
+        "layers": {"layers": 20},
+        "bridge": {"tables": {"in_seed": in_seed, "af_only": 0, "post_seed": post_seed}},
+    }
+    steps: Steps = [(seed, _chart(30, 4, 20))]
+    steps += [({}, _chart(30 + k, 4, 20 + k)) for k in range(1, post_seed + added + 1)]
+    _write(
+        root,
+        tables=sources,
+        steps=steps,
+        config={"seed_chart": {"af_only_tables": "leave-out"}},
+    )
+    report = _finished(root)
+    assert report.passed, report.failed
+    assert any(f"added since step 0 was made = {added}" in line for line in report.lines)
+    assert any(f"{in_seed} held at step 0" in line for line in report.lines)
