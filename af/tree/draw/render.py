@@ -204,6 +204,11 @@ class Geometry:
     # its legend beside it; Q574: centred above, that page ends 21 pt short of shipped's ink).
     legend_side: str = "above"
     legend_gap: float = 1.0
+    # A fallback bar's labels (DashBar.fallback), as fractions of the tree band (bottom - top),
+    # AD's own unit: the label size (AD takes its labels' scale, 0.005 on the shipped pages) and
+    # the gap from the bar's right edge (AD's 0.002).
+    bar_fallback_size: float = 0.005
+    bar_fallback_gap: float = 0.002
     # No aa label starts left of this x. With margin strain labels, set it right of their
     # column, so the margin is theirs alone as shipped (R5 review: aa labels from x 3).
     label_left: float = 2.0
@@ -260,15 +265,72 @@ class Geometry:
 
 @dataclass
 class DashBar:
-    """Amino acid at one position, one colour per residue; 'transparent' is not drawn."""
+    """Amino acid at one position, one colour per residue; 'transparent' is not drawn.
+
+    With ``fallback``, a residue the drawn rows have and ``colours`` does not name is drawn as
+    AD's tal-draw draws it, not left out: in AD's distinct palette by its frequency rank, with a
+    "<pos><residue>" label beside the bar (see ``fallback_residues``). The pages AD drew carry
+    those labels, so a page matching one needs them; a page with nothing to fall back on is an
+    error (design rule 1), so the switch cannot sit unused in a config.
+    """
 
     pos: int
     colours: dict[str, str]
     legend: list[tuple[str, str]] = field(default_factory=list)  # (text, colour)
+    fallback: bool = False
+
+    def residue(self, aa: str | None) -> str:
+        """The residue at pos, or "" where the sequence does not reach it."""
+        return aa[self.pos - 1] if aa and len(aa) >= self.pos else ""
 
     def colour_of(self, aa: str | None) -> str | None:
         """The row's colour, or None where its residue has none (or its sequence is short)."""
-        return self.colours.get(aa[self.pos - 1]) if aa and len(aa) >= self.pos else None
+        return self.colours.get(self.residue(aa))
+
+
+# AD's distinct palette (acmacs-base color-distinct.cc, "Ana"): the colour tal-draw gives the
+# n-th most frequent residue of a dash-bar-aa-at bar whose config does not colour it.
+AD_DISTINCT = (
+    "#03569b", "#e72f27", "#ffc808", "#a2b324", "#a5b8c7", "#049457", "#f1b066", "#742f32",
+    "#9e806e", "#75ada9", "#675b2c", "#a020f0", "#8b8989", "#e9a390", "#dde8cf", "#00939f",
+)  # fmt: skip
+
+
+class DashBarFallbackError(ValueError):
+    """A fallback residue past the end of AD's palette (AD reads past its array there)."""
+
+
+@dataclass(frozen=True)
+class Fallback:
+    residue: str
+    colour: str
+    rank: int  # 1-based in AD's frequency order of every residue, X and short rows included
+
+
+def fallback_residues(bar: DashBar, rows: Mapping[str, int]) -> list[Fallback]:
+    """The residues ``bar`` draws by AD's fallback, from the drawn rows' residue counts.
+
+    As tal-draw's DashBarAAAt::draw: residues are ordered by count, most first, ties in character
+    order (its counter sorts fewer than 16 entries by insertion, which keeps them so), with a short
+    row's blank first among letters. The palette index counts only real residues (not X, not
+    blank); the label's rank counts every entry, because AD steps a label's offset for each one.
+    """
+    if not bar.fallback:
+        return []
+    order = sorted(rows, key=lambda k: (-rows[k], k or " "))
+    out, colour_no = [], 0
+    for rank, k in enumerate(order, start=1):
+        if k in ("", "X"):
+            continue
+        if k not in bar.colours:
+            if colour_no >= len(AD_DISTINCT):
+                raise DashBarFallbackError(
+                    f"position {bar.pos}: residue {k} is the {colour_no + 1}th by frequency, past "
+                    f"AD's {len(AD_DISTINCT)} palette colours; colour it in the config"
+                )
+            out.append(Fallback(k, AD_DISTINCT[colour_no], rank))
+        colour_no += 1
+    return out
 
 
 _AA_AT = re.compile(r"([1-9][0-9]*)([A-Z*-])")
@@ -803,8 +865,18 @@ def _draw_dash_bars(ax: Axes, spec: FigureSpec, pg: _Page, left: float) -> None:
     x = left
     for bar in spec.dash_bars:
         segs, cols = [], []
+        fallback: list[Fallback] = []
+        if isinstance(bar, DashBar) and bar.fallback:
+            rows: dict[str, int] = {}
+            for i in lay.leaf_nodes:
+                res = bar.residue(t.aa[i])
+                rows[res] = rows.get(res, 0) + 1
+            fallback = fallback_residues(bar, rows)
+        extra = {f.residue: f.colour for f in fallback}
         for r, i in enumerate(lay.leaf_nodes):
             colour = bar.colour_of(t.aa[i])
+            if colour is None and extra and isinstance(bar, DashBar):
+                colour = extra.get(bar.residue(t.aa[i]))
             if colour is None or colour == "transparent":
                 continue
             y = float(pg.row_y(r))
@@ -823,7 +895,33 @@ def _draw_dash_bars(ax: Axes, spec: FigureSpec, pg: _Page, left: float) -> None:
                 ha="left" if beside else "center",
                 va="bottom",
             )
+        _draw_fallback_labels(
+            ax, g, bar.pos if isinstance(bar, DashBar) else 0, fallback, x + width
+        )
         x += pitch
+
+
+def _draw_fallback_labels(
+    ax: Axes, g: Geometry, pos: int, fallback: Sequence[Fallback], right: float
+) -> None:
+    """AD's labels for a bar's fallback residues, beside it, stacked down from the tree's top.
+
+    As tal-draw: a label of size s (a fraction of the tree band) sits gap past the bar's right edge,
+    its ink top rank * s below the band's top, so the stack keeps AD's slots for the residues that
+    have a configured label too.
+    """
+    band = g.bottom - g.top
+    size = g.bar_fallback_size * band
+    for f in fallback:
+        ax.text(
+            right + g.bar_fallback_gap * band,
+            g.top + f.rank * size,
+            f"{pos}{f.residue}",
+            color=f.colour,
+            fontsize=size,
+            ha="left",
+            va="top",
+        )
 
 
 def _draw_strains(

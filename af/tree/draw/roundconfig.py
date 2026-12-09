@@ -59,6 +59,9 @@ class DashBarRow:
     colours: dict[str, str] = field(default_factory=dict)
     legend: list[LegendEntry] = field(default_factory=list)
     rules: list[DashRuleRow] = field(default_factory=list)
+    # AD's fallback for residues ``colours`` does not name (render.DashBar.fallback): drawn in AD's
+    # palette, labelled beside the bar, as the AD-drawn pages are. Position bars only.
+    fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,11 @@ class SubtypeTrees:
     # hide_min_edge_reason.
     hide_min_edge: float | None = None
     hide_min_edge_reason: str = ""
+    # Hide every leaf whose date_precision is "year" (HideRules.year_only). Track N sets it
+    # (Q522 (c), Sarah 9 Dec 2026); V and V2 leave it off so their pages keep matching the
+    # shipped ones. Needs hide_year_only_reason. A setting that hides no leaf is an error.
+    hide_year_only: bool = False
+    hide_year_only_reason: str = ""
     # Draw only the leaves listed in this file (HideRules.keep_ids): one leaf id per line, "#"
     # comments; every other leaf is hidden and counted. Relative to this file; needs
     # keep_leaves_reason.
@@ -303,8 +311,14 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
         raise RoundTreesError(f"{subtype}: sections set without a sections_reason")
     if c.hide_min_edge is not None and not c.hide_min_edge_reason.strip():
         raise RoundTreesError(f"{subtype}: hide_min_edge set without a hide_min_edge_reason")
+    if c.hide_year_only and not c.hide_year_only_reason.strip():
+        raise RoundTreesError(f"{subtype}: hide_year_only set without a hide_year_only_reason")
     if c.keep_leaves is not None and not c.keep_leaves_reason.strip():
         raise RoundTreesError(f"{subtype}: keep_leaves set without a keep_leaves_reason")
+    if any(b.fallback and b.rules for b in c.dash_bars):
+        raise RoundTreesError(
+            f"{subtype}: fallback is for position bars, not selector (rules) bars"
+        )
     keep = read_keep_leaves(subtype, c.keep_leaves) if c.keep_leaves is not None else None
     if c.root_at is not None and not c.root_at.reason.strip():
         raise RoundTreesError(f"{subtype}: root_at set without a reason")
@@ -317,6 +331,7 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
             flag_reasons=frozenset(c.hide_flags),
             names=frozenset(r.name for r in c.hide_leaves),
             keep_ids=keep,
+            year_only=c.hide_year_only,
         ),
         overrides=load_overrides(overrides, subtype),
         dash_bars=[
@@ -325,7 +340,9 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
                 [(e.text, e.colour) for e in b.legend],
             )
             if b.rules
-            else DashBar(b.pos, dict(b.colours), [(e.text, e.colour) for e in b.legend])
+            else DashBar(
+                b.pos, dict(b.colours), [(e.text, e.colour) for e in b.legend], fallback=b.fallback
+            )
             for b in c.dash_bars
         ],
         strains=strains,

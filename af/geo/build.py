@@ -22,12 +22,13 @@ from typing import Any
 from af.clades.snapshot import CladeTablesError, CladeTablesSource
 from af.geo.figures import clade_key, write_geo_figures
 from af.geo.records import DotRule, Month, partial_title
+from af.geo.signature_table import read_signature_file
 from af.geo.style import read_geo_looks, read_geo_placements
 from af.map.colouring import StoreColours
 from af.map.config import ColouringConfig
 from af.seq.matching_rules import matching_rules
-from af.serology.outputs import make_geo_and_stat
-from af.store import Store
+from af.serology.outputs import OutputsReport, make_geo_and_stat
+from af.store import Store, StoreError
 from af.util.artefacts import sha256_path
 from af.util.fonts import load_fonts
 from af.util.subtypes import subtypes
@@ -41,8 +42,8 @@ COLOUR_SOURCE = ("source", "scheme", "user_tables", "clade_tables")
 def build_geo(
     store: Store,
     af_data: Path,
-    clones: Path,
-    clade_tables: CladeTablesSource,
+    clones: Path | None,
+    clade_tables: CladeTablesSource | None,
     coastline: Path,
     first: Month,
     last: Month,
@@ -57,6 +58,8 @@ def build_geo(
     cutoff: dt.date | None = None,
     allow_empty: Collection[str] = (),
     sequence_pin: Path | None = None,
+    signatures: Path | None = None,
+    signature_rows: Mapping[str, str] | None = None,
     colour_config: Path | None = None,
     keep_dead_rows: bool = False,
     paint_clade: str = "evidence",
@@ -85,6 +88,12 @@ def build_geo(
     count and colour only the sequence records that round held; its files join the matcher's
     provenance inputs, as the maps' do.
 
+    ``signatures`` with ``signature_rows`` (subtype row -> table key) colours from a round's own
+    signature tables instead of from clades (opt-in, Q567/Q587), and then no clade store is read
+    at all: ``schemes`` must be empty, and the file and its hash go into every figure's
+    provenance. The dots drawn and their placement are unchanged by it; only their colours and
+    the key's labels are.
+
     ``colour_config``: the round's ``maps.toml`` when the colour source above was taken from it
     (:func:`maps_colour_source`, ``--maps-config``); recorded with its content hash.
     ``keep_dead_rows``: the maps' ``[colouring] keep_dead_rows`` (opt-in; recorded when on).
@@ -105,27 +114,43 @@ def build_geo(
         raise ValueError(f"cut-off {cutoff.isoformat()} is before the window's last month {last}")
     if unknown := sorted(set(allow_empty) - set(slots.values())):
         raise ValueError(f"allow_empty names slots that are not drawn: {unknown}")
+    if signatures is not None and schemes:
+        raise ValueError("a signature table replaces the clade schemes: give one or the other")
+    if signatures is not None and not signature_rows:
+        raise ValueError("a signature table needs the rows it colours (row -> table key)")
+    if signatures is None and (clade_tables is None or clones is None):
+        raise ValueError("colouring by clade needs the clade tables and the nomenclature clones")
+    signature_file = read_signature_file(signatures) if signatures is not None else None
     empty_ok = sorted(s for s, slot in slots.items() if slot in allow_empty)
     looks = read_geo_looks(figure_config, set(slots.values()))
     placements = read_geo_placements(figure_config, set(slots.values()))
     fonts = load_fonts(figure_config)
     with store.reading("geo-build", kinds=KINDS_READ, override=ignore_busy) as guard:
-        # the maps' one read of the join and the user's tables (design rule 6): a virus is the
-        # colour on a geo page that it is on a map
-        colours = StoreColours(
-            store,
-            ColouringConfig(
-                "store", clade_tables, clones, sequence_pin, keep_dead_rows=keep_dead_rows,
-                paint_clade=paint_clade, versions=versions,
-            ),
-            matching_rules(af_data, sequence_pin), versions=dict(versions) or None,
-            ignore_busy=ignore_busy,
-        )  # fmt: skip
-        report = make_geo_and_stat(
-            store, af_data / "rules" / "locations", first, last, work,
-            dot_rule=DotRule.VIRUS, store_colours=colours, schemes=schemes,
-            empty_subtypes=empty_ok,
-        )  # fmt: skip
+        colours = None
+        if signature_file is not None:
+            report = make_geo_and_stat(
+                store, af_data / "rules" / "locations", first, last, work,
+                dot_rule=DotRule.VIRUS, matching=matching_rules(af_data, sequence_pin),
+                signatures=signature_file, signature_rows=signature_rows,
+                empty_subtypes=empty_ok,
+            )  # fmt: skip
+        else:
+            # the maps' one read of the join and the user's tables (design rule 6): a virus is
+            # the colour on a geo page that it is on a map
+            colours = StoreColours(
+                store,
+                ColouringConfig(
+                    "store", clade_tables, clones, sequence_pin, keep_dead_rows=keep_dead_rows,
+                    paint_clade=paint_clade, versions=versions,
+                ),
+                matching_rules(af_data, sequence_pin), versions=dict(versions) or None,
+                ignore_busy=ignore_busy,
+            )  # fmt: skip
+            report = make_geo_and_stat(
+                store, af_data / "rules" / "locations", first, last, work,
+                dot_rule=DotRule.VIRUS, store_colours=colours, schemes=schemes,
+                empty_subtypes=empty_ok,
+            )  # fmt: skip
     created = created or dt.datetime.now(dt.UTC)
     if created.tzinfo is None:
         raise ValueError(f"created {created.isoformat()} has no time zone")
@@ -138,7 +163,7 @@ def build_geo(
     links = report.links
     provenance = {
         "store_read": guard.to_json(),
-        "colours_store_read": colours.store_read,
+        "colours_store_read": colours.store_read if colours is not None else None,
         "serology": report.serology.to_json(),
         "refs": links.refs if links is not None else {},
         "clades_behind": {d: list(v) for d, v in links.clades_behind.items()} if links else {},
@@ -155,6 +180,17 @@ def build_geo(
         **(
             {"colour_config": {"path": str(colour_config), "sha256": sha256_path(colour_config)}}
             if colour_config is not None
+            else {}
+        ),
+        **(
+            {
+                "signature_table": {
+                    "path": str(signature_file.path),
+                    "sha256": signature_file.sha256,
+                    "rows": dict(signature_rows or {}),
+                }
+            }
+            if signature_file is not None
             else {}
         ),
         **({"keep_dead_rows": True} if keep_dead_rows else {}),
@@ -183,7 +219,11 @@ def build_geo(
         slot_provenance = {
             **provenance,
             "created": created.isoformat(),
-            "store_refs": colours.store_refs(datasets),
+            "store_refs": (
+                colours.store_refs(datasets)
+                if colours is not None
+                else _signature_store_refs(report, datasets)
+            ),
             "table_subtype": subtype,
             "colour_source": {
                 r: {k: report.colour_provenance[r].get(k) for k in COLOUR_SOURCE} for r in rows
@@ -232,6 +272,16 @@ def build_geo(
     record["files"] = sorted(str(f.relative_to(figures)) for f in files)
     (out / "af-build.json").write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n")
     return record
+
+
+def _signature_store_refs(report: OutputsReport, datasets: Collection[str]) -> list[dict[str, str]]:
+    """The store versions a signature-coloured figure was drawn from: serology, and the sequence
+    datasets its dots and colours came from. No clades version: this source reads none."""
+    if report.links is None:
+        raise StoreError("a signature-coloured figure has no sequence join to cite")
+    sequences = report.links.refs["sequences"]
+    refs = [report.serology.to_json()]
+    return refs + [sequences[d] for d in sorted(sequences) if d in datasets]
 
 
 @dataclass(frozen=True)
@@ -344,6 +394,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--clade-tables-live", type=Path, metavar="ACMACS_DATA",
         help="the live round: snapshot acmacs-data's HEAD into --clade-tables-into",
     )  # fmt: skip
+    tables.add_argument(
+        "--signature-table", type=Path, metavar="JSON",
+        help="colour from a round's own signature table instead of from clades (Q567/Q587): "
+        "no clade store is read, and --scheme must be left out",
+    )  # fmt: skip
+    parser.add_argument(
+        "--signature", action="append", default=[], metavar="ROW=KEY",
+        help="with --signature-table: the table each subtype row is coloured from",
+    )  # fmt: skip
     parser.add_argument("--clade-tables-into", type=Path, help="with --clade-tables-live")
     parser.add_argument("--coastline", type=Path, required=True, help="Natural Earth .shp")
     parser.add_argument("--first", type=_month, required=True, help="YYYY-MM")
@@ -375,7 +434,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     clones, sequence_pin, colour_config, keep_dead = args.clones, args.sequence_pin, None, False
     paint_clade = "evidence"
     versions: tuple[tuple[str, str], ...] = ()
-    if args.maps_config is not None:
+    signature_rows = _pairs(args.signature, "signature")
+    if args.signature_table is not None:
+        source = None
+        if schemes:
+            parser.error("--signature-table replaces the clade schemes: drop --scheme")
+        if not signature_rows:
+            parser.error("--signature-table needs --signature ROW=KEY for each row it colours")
+    elif args.signature:
+        parser.error("--signature is for --signature-table")
+    elif args.maps_config is not None:
         if args.sequence_pin is not None or args.clade_tables_into is not None:
             parser.error("with --maps-config the sequence pin and clade tables are the maps'")
         try:
@@ -400,7 +468,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _pairs(args.slot, "slot"), args.figure_config, ignore_busy=args.ignore_busy,
         cutoff=args.cutoff, allow_empty=args.allow_empty, sequence_pin=sequence_pin,
         colour_config=colour_config, keep_dead_rows=keep_dead, paint_clade=paint_clade,
-        versions=versions,
+        versions=versions, signatures=args.signature_table, signature_rows=signature_rows,
     )  # fmt: skip
     for slot, info in record["slots"].items():
         print(f"{slot:6s} {sum(info['drawn'].values()):6d} dots  {info['drawn']}")

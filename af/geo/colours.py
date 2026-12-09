@@ -69,6 +69,9 @@ BASIS_PLACEMENT = "tree placement only, no clade supported by its sequence"
 #: placement although its own loci are contradicted or unobserved: painted as the tree pages draw
 #: it, the evidence recorded and counted (ColourCounts.evidence_overridden), never acted on.
 BASIS_PLACEMENT_BY_CONFIG = "tree placement, clade evidence recorded only"
+#: ... or a row of the round's own signature table (opt-in per round, Q567/Q587): no clade enters
+#: it, so a dot painted this way carries the table's label and nothing from af's clade store.
+BASIS_SIGNATURE = "signature table row"
 
 #: What decides a tree-labelled record's colour (``[colouring] paint_clade``). ``evidence`` (the
 #: default, Sarah 8 Oct 2026, Q124/Q124c): unobserved -> unsequenced, contradicted -> the deepest

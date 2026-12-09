@@ -223,3 +223,33 @@ def test_root_at_needs_a_reason(tmp_path, published):
     row = f'root_at = {{ first = "{KEYS["a"]}", last = "{KEYS["c"]}", reason = " " }}\n'
     with pytest.raises(rc.RoundTreesError, match="root_at set without a reason"):
         job_for(tmp_path, published, row)
+
+
+def test_hide_year_only_needs_a_reason(tmp_path, published):
+    """Q522 (c), Sarah 9 Dec 2026: Track N hides year-precision leaves, with a reason on record."""
+    with pytest.raises(rc.RoundTreesError, match="hide_year_only set without a hide_year_only_re"):
+        job_for(tmp_path, published, "hide_year_only = true\n")
+    job = job_for(
+        tmp_path, published, 'hide_year_only = true\nhide_year_only_reason = "Q522 (c)"\n'
+    )
+    assert job.config.hide.year_only is True
+
+
+def test_no_hide_year_only_leaves_the_rule_off(tmp_path, published):
+    """V and V2 keep matching the shipped pages, which draw year-only leaves."""
+    assert job_for(tmp_path, published, "").config.hide.year_only is False
+
+
+def test_a_round_bar_carries_ad_fallback_and_it_is_off_by_default(tmp_path, published):
+    rows = 'dash_bars = [{pos = 2, colours = {K = "transparent"}, fallback = true}]\n'
+    (bar,) = job_for(tmp_path, published, rows).config.dash_bars
+    assert isinstance(bar, rc.DashBar) and bar.fallback
+    rows = 'dash_bars = [{pos = 2, colours = {K = "transparent"}}]\n'
+    (bar,) = job_for(tmp_path, published, rows).config.dash_bars
+    assert isinstance(bar, rc.DashBar) and not bar.fallback
+
+
+def test_fallback_on_a_selector_bar_is_refused(tmp_path, published):
+    rows = 'dash_bars = [{rules = [{aa = ["2N"], colour = "#e72f27"}], fallback = true}]\n'
+    with pytest.raises(rc.RoundTreesError, match="fallback is for position bars"):
+        job_for(tmp_path, published, rows)
