@@ -39,14 +39,16 @@ def test_unset_legend_keys_draw_todays_figure_byte_for_byte(tmp_path):
 
 def _texts(tmp_path, monkeypatch, **geometry):
     import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
 
     spec = _captured_spec(tmp_path, monkeypatch, replace(config(), dash_bars=[RULES_BAR]))
     spec = replace(spec, geometry=replace(spec.geometry, **geometry))
     fig, ax = plt.subplots()
     _draw_dash_bars(ax, spec, _Page(spec), 500.0)
     (lines,) = ax.collections
+    assert isinstance(lines, LineCollection)
     (x0, _), (x1, _) = lines.get_segments()[0]
-    texts = [(t.get_text(), *t.get_position(), t.get_ha()) for t in ax.texts]
+    texts = [(t.get_text(), *t.get_position(), t.get_horizontalalignment()) for t in ax.texts]
     plt.close(fig)
     return x0, x1, texts
 
