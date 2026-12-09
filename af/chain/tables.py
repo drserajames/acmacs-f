@@ -13,11 +13,14 @@ identity works as in today's chains:
 * two antigen rows of one test with the same identity key (name, annotations, reassortant,
   passage) are handled by the chain's ``[tables] repeat_rows`` (`REPEAT_ROWS`):
 
-  - ``"distinct"``, the default, as AD and ae make them: every row is its own point, the later
-    ones annotated DISTINCT, so the merge keeps them apart. CDC rows the reader marks as repeat
-    tests of one preparation (``source["repeats_row"]``) are kept apart the same way (Sarah,
-    Q554 and Q555, 9 Dec 2026: "stick with the AD/ae-style approach to repeat rows for TC1";
-    CDC repeat rows DISTINCT like the other centres). Each is listed per table, not silent.
+  - ``"distinct"``, the default, as af built every map before pooling existed (Sarah, Q554, 9 Dec
+    2026: "stick with the AD/ae-style approach to repeat rows for TC1"): every row is its own
+    point, the later ones annotated DISTINCT, so the merge keeps them apart; each is listed per
+    table. Rows a reader marks as repeat tests of one preparation (``source["repeats_row"]``,
+    CDC) are pooled back exactly as the reader pooled them before it kept the rows, so a CDC
+    chart is the one af always built (Sarah, Q555 (a), 9 Dec 2026: "Leave both CDC maps as
+    built"). AD's own charts differ in one respect, recorded as a known difference: ae kept
+    apart the repeats of the CDC workbook route, which af pools (7 rows in the Dec maps).
   - ``"pool"``, opt-in only (Sarah, Q551, 9 Dec 2026: "The within table rule should be the same
     as the between table rule: * if SD>1"; set aside for TC1 by Q554, to be investigated after
     it): the rows are one point, their readings pooled cell by cell through ``merge_titres``,
@@ -89,8 +92,7 @@ def merge_repeat_rows(table: Table, repeat_rows: str = DISTINCT) -> RepeatRows:
     repeat is pooled into its key's first row; the cells the pooling drops are counted against
     that row as pooled so far."""
     _check_markers(table)
-    if check_repeat_rows(repeat_rows) == DISTINCT:
-        return RepeatRows(list(table.antigens), [[list(r) for r in row] for row in table.titres])
+    pool = check_repeat_rows(repeat_rows) == POOL
     key_of = [antigen_key(_chart_antigen(a)) for a in table.antigens]
     by_row = {a.source["row"]: i for i, a in enumerate(table.antigens) if "row" in a.source}
     out = RepeatRows([], [])
@@ -106,7 +108,7 @@ def merge_repeat_rows(table: Table, repeat_rows: str = DISTINCT) -> RepeatRows:
             pooled.add(t)
             continue
         own = "DISTINCT" in a.annotations  # the table already keeps it apart
-        k = None if own else first.get(key_of[i])
+        k = None if own or not pool else first.get(key_of[i])  # by default only a marker pools
         if k is None:
             if not own:
                 first[key_of[i]] = len(out.antigens)
@@ -395,15 +397,16 @@ def tables_from_store(
     for table_id, entry in index.items():
         if table_id in exclude:
             continue
-        # a pooled chart has its own name, so a pooling chain and a default one can share
-        # an inputs directory without rewriting each other's file
-        tag = ".pool" if check_repeat_rows(repeat_rows) == POOL else ""
-        path = inputs_dir / f"{table_id}.{entry['map_hash'][:16]}{tag}.ace"
         text = (version / "tables" / f"{table_id}.json").read_text(encoding="utf-8")
         table = Table.from_json(json.loads(text))  # verifies the content hash
         if table.map_hash() != entry["map_hash"]:
             raise ChainConfigError(f"{table_id}: map hash differs from the store's index")
         made = table_chart_report(table, repeat_rows)
+        # a chart that pooling changed has its own name, so a pooling chain and a default one
+        # can share an inputs directory without rewriting each other's file; any other table's
+        # chart is the same either way, and so is its file (and the steps that read it)
+        tag = ".pool" if made.merged else ""
+        path = inputs_dir / f"{table_id}.{entry['map_hash'][:16]}{tag}.ace"
         repeats = bool(made.distinct_marked or made.merged or made.reader_merged)
         if _needs_write(path, made.chart, repeats):
             write_chart(made.chart, path)
