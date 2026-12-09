@@ -25,7 +25,13 @@ from typing import Any
 from af.clades.coordinates import Alphabet
 from af.clades.sequence import AlignedSequence, Evidence
 from af.clades.substitution import parse_token
-from af.geo.colours import BASIS_SIGNATURE, NOT_SEQUENCED, ColourCounts, DotStyle
+from af.geo.colours import (
+    BASIS_CATCH_ALL,
+    BASIS_SIGNATURE,
+    NOT_SEQUENCED,
+    ColourCounts,
+    DotStyle,
+)
 from af.map.style import ColourRow, ColourScheme
 from af.serology.joins import PreparationKey, PreparationSequence, TiedSequence
 from af.serology.query import Preparation
@@ -204,6 +210,8 @@ def signature_styles(
             if cache[key].label:
                 counts.coloured[cache[key].label] += 1
                 counts.basis[cache[key].basis] += 1
+            elif cache[key].basis == BASIS_CATCH_ALL:
+                counts.basis[BASIS_CATCH_ALL] += 1
             elif reason:
                 counts.uncoloured[reason] += 1
         return cache[key]
@@ -233,6 +241,8 @@ def signature_styles(
         row = table.row_for(sequence)
         if row is None:
             return DotStyle("", None, state=STATE_NO_SIGNATURE_ROW), STATE_NO_SIGNATURE_ROW
+        if row.any_sequence and not row.conditions and not row.label:
+            return DotStyle("", row.fill, BASIS_CATCH_ALL), ""
         return DotStyle(row.label, row.fill, BASIS_SIGNATURE), ""
 
     return style, counts
@@ -278,11 +288,17 @@ def legend_scheme(name: str, table: SignatureTable) -> ColourScheme:
     row of the table, in the report's own order, labelled as the report labels it.
 
     A row with no fill (the catch-all, which only outlines a dot) has no swatch to draw and so
-    no key row; its dots are still counted, under its label, by :func:`signature_styles`.
+    no key row; its dots are still counted, under its label, by :func:`signature_styles`. Nor
+    has a row with no label: the shipped legend prints none for the unlabelled catch-all (Q609,
+    9 Dec 2026), whose dots are drawn in its fill and counted in the key's ``as_shipped``.
+
+    Two rows may share a label with different fills, as shipped (Q609): both are kept, the key
+    shows the first (:func:`af.geo.figures.clade_key`), and a dot drawn in the other's fill is
+    an exception the key names and counts, never a silent recolour.
     """
     rows = tuple(
         ColourRow(legend=row.label, colour=row.fill, labels=frozenset({row.label}))
         for row in table.rows
-        if row.fill
+        if row.fill and row.label
     )
     return ColourScheme(name=name, rows=rows)

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from af.clades.sequence import AlignedSequence, GapSupport
-from af.geo.colours import BASIS_SIGNATURE, NOT_SEQUENCED
+from af.geo.colours import BASIS_CATCH_ALL, BASIS_SIGNATURE, NOT_SEQUENCED
 from af.geo.signature_table import (
     STATE_NO_SIGNATURE_ROW,
     STATE_UNRESOLVED,
@@ -307,3 +307,40 @@ def test_a_row_that_only_outlines_a_dot_has_no_key_row() -> None:
         ),
     )
     assert [row.legend for row in legend_scheme("shipped", read).rows] == ["specific"]
+
+
+def test_the_unlabelled_catch_all_paints_its_fill_with_no_label_and_no_key_row() -> None:
+    """Q609: the shipped legend has no row for an unlabelled catch-all; its dots keep its fill
+    and are marked so the key can name them (af.geo.figures.clade_key's as_shipped)."""
+    read = read_table(
+        "x",
+        table(
+            {"aa": "", "sequenced": "true", "fill": "#ffff80", "label": ""},
+            {"aa": "1Q", "fill": "#111111", "label": "one"},
+        ),
+    )
+    assert [row.legend for row in legend_scheme("shipped", read).rows] == ["one"]
+    p = prep("A-1")
+    links = {key(p): PreparationSequence("EPI_1", "ACC1", None, "exact", conflict=False)}
+    style, counts = signature_styles(links, lambda epi, acc: AlignedSequence("KDEARNT"), read)
+    dot = style(p)
+    assert (dot.label, dot.colour, dot.basis) == ("", "#ffff80", BASIS_CATCH_ALL)
+    assert counts.basis == Counter({BASIS_CATCH_ALL: 1})
+    assert counts.coloured == Counter() and counts.uncoloured == Counter()
+
+
+def test_two_rows_with_one_label_keep_both_fills_in_the_scheme() -> None:
+    """Q609: the shipped table may give one label two fills; the later row paints, and the key
+    (which shows the first) must still be able to name the other fill."""
+    read = read_table(
+        "x",
+        table(
+            {"aa": "1K", "fill": "#aaaaaa", "label": "same"},
+            {"aa": "1K", "fill": "#bbbbbb", "label": "same"},
+        ),
+    )
+    assert matched(read, PLAIN).fill == "#bbbbbb"
+    assert [(r.legend, r.colour) for r in legend_scheme("shipped", read).rows] == [
+        ("same", "#aaaaaa"),
+        ("same", "#bbbbbb"),
+    ]

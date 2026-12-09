@@ -206,6 +206,46 @@ def write_geo_figures(
     return report
 
 
+#: A signature table's unlabelled catch-all row drew the dot (Q609): no key row, as shipped.
+AS_SHIPPED_CATCH_ALL = "catch_all"
+#: Two rows of a table share a label with different fills; the key shows the first, a dot
+#: matched by the other is drawn in its fill (Q609: the shipped legend shows the first's colour).
+AS_SHIPPED_SECOND_FILL = "label_second_fill"
+
+
+def _as_shipped(
+    drawn: Mapping[tuple[str, str], Counter[str]], entries: Sequence[Mapping[str, Any]],
+    schemes: Sequence[MapColourScheme], subtype: Any,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """The dots a key does not show the colour of, each kind named and counted (Q609).
+
+    Only two are allowed, both because the shipped report drew them so: the catch-all row's
+    dots, and a dot drawn in the fill of a second row with its clade's label. Any other drawn
+    colour the key lacks is an error here, so the list is exactly what the table explains.
+    """
+    keyed = {e["legend"]: e["colour"] for e in entries}
+    fills = {(r.legend, r.colour) for scheme in schemes for r in scheme.rows}
+    out: list[dict[str, Any]] = []
+    for (clade, colour), months in sorted(drawn.items()):
+        if clade and keyed.get(clade) == colour:
+            continue
+        if clade and (clade, colour) not in fills:
+            raise ValueError(f"{subtype}: {clade!r} drawn {colour}, key has {keyed.get(clade)}, "
+                             "and no row with that label has that fill")  # fmt: skip
+        out.append(
+            {
+                "kind": AS_SHIPPED_SECOND_FILL if clade else AS_SHIPPED_CATCH_ALL,
+                **({"clade": clade, "key_colour": keyed[clade]} if clade else {}),
+                "drawn": colour,
+                "per_month": dict(sorted(months.items())),
+                "window": sum(months.values()),
+            }
+        )
+    if sum(e["kind"] == AS_SHIPPED_CATCH_ALL for e in out) > 1:
+        raise ValueError(f"{subtype}: catch-all dots drawn in more than one colour: {out}")
+    return out
+
+
 def clade_key(
     doc: Mapping[str, Any], schemes: Sequence[MapColourScheme], look: Look | None = None
 ) -> dict[str, Any]:
@@ -224,12 +264,19 @@ def clade_key(
     """
     per_label: dict[str, Counter[str]] = {}
     per_class: dict[str, Counter[str]] = {}
+    # as shipped (Q609): (clade, drawn colour) -> dots per month, the clade "" for catch-all dots
+    drawn: dict[tuple[str, str], Counter[str]] = {}
     undefined: Counter[str] = Counter()  # why the clade-not-defined dots are so, over the window
     for period in doc["periods"]:
         undefined.update(period.get("clade_not_defined", {}))
     for period in doc["periods"]:
         for location in period["locations"]:
             for point in location["points"]:
+                if point.get("catch_all") or point.get("clade"):
+                    pair = ("" if point.get("catch_all") else point["clade"], point["color"])
+                    drawn.setdefault(pair, Counter())[period["period"]] += point["count"]
+                if point.get("catch_all"):
+                    continue
                 label = point.get("clade") or UNCOLOURED_KEY
                 per_label.setdefault(label, Counter())[period["period"]] += point["count"]
                 if not point.get("clade") and "uncoloured" in point:
@@ -254,6 +301,7 @@ def clade_key(
     unknown = sorted(set(per_label) - known)
     if unknown:
         raise ValueError(f"{doc.get('subtype')}: dots labelled {unknown} are not in the scheme")
+    as_shipped = _as_shipped(drawn, entries, schemes, doc.get("subtype"))
     uncoloured = per_label.get(UNCOLOURED_KEY, Counter())
     window: dict[str | None, dict[str, Any]] = {}
     for period in doc["periods"]:
@@ -304,6 +352,8 @@ def clade_key(
             for cls in (NOT_SEQUENCED, CLADE_NOT_DEFINED, CLADE_NOT_IN_SCHEME)
             if cls != CLADE_NOT_IN_SCHEME or per_class.get(cls)
         ],
+        # dots drawn in a colour the key does not show, as the shipped report drew them (Q609)
+        "as_shipped": as_shipped,
         # dots left unpainted by clade evidence over the window, each with its warning
         "unpainted_clades": unpainted_records(unpainted, ", ".join(s.name for s in schemes)),
         # dots painted by tree placement alone over the window, flagged with its warning (Q183 b)
