@@ -166,3 +166,17 @@ def test_a_wrong_placement_is_an_error(tmp_path: Path, extra: str, message: str)
     with pytest.raises(GeoStyleError, match=message):
         read_geo_placements(path, {"h3", "bvic"})
         read_geo_looks(path, {"h3", "bvic"})
+
+
+def test_group_order_is_ads_unless_the_slot_names_another(tmp_path: Path) -> None:
+    """Q620: absent, a slot packs in AD's order; it may name ae's, and nothing else."""
+    looks = read_geo_looks(_file(tmp_path, SHIPPED), {"h3", "bvic"})
+    assert {look.group_order for look in looks.values()} == {"ad-colour"}
+    assert look_record(looks["h3"])["group_order"] == "ad-colour"
+    named = SHIPPED.replace("[geo.h3]\n", '[geo.h3]\ngroup_order = "largest-first"\n')
+    assert (
+        read_geo_looks(_file(tmp_path, named), {"h3", "bvic"})["h3"].group_order == "largest-first"
+    )
+    wrong = SHIPPED.replace("[geo.h3]\n", '[geo.h3]\ngroup_order = "by-count"\n')
+    with pytest.raises(GeoStyleError, match="group_order 'by-count'"):
+        read_geo_looks(_file(tmp_path, wrong), {"h3", "bvic"})

@@ -7,6 +7,8 @@ report slot, beside the fonts (08-maps' ``[fonts]``, read and checked by its own
 
     [geo.h3]
     packing = "ae-rings"          # or "honeycomb" (Q208)
+    group_order = "ad-colour"     # optional (Q620): AD's, unsequenced outermost; or
+                                  # "largest-first", ae's and af's before 9 Dec 2026
     coloured_edge = "none"        # or a colour, e.g. "#808080"
     coloured_edge_width = 0.0     # figure points
     uncoloured_edge_width = 0.5   # figure points: a dot not sequenced, a ring only
@@ -46,12 +48,13 @@ from typing import Any
 
 from af.geo.placement import LATTICE, ORDERS, PILES, RULES, Placement
 from af.geo.records import CLADE_NOT_DEFINED, NOT_SEQUENCED
-from af.geo.render import PACKINGS, Look, uncoloured_style
+from af.geo.render import GROUP_ORDERS, PACKINGS, Look, uncoloured_style
 
 KEYS = (
     "packing", "coloured_edge", "coloured_edge_width", "uncoloured_edge_width",
     "clade_not_defined_fill", "clade_not_defined_edge", "clade_not_defined_edge_width",
 )  # fmt: skip
+OPTIONAL_KEYS = ("group_order",)  # Q620: absent is AD's ("ad-colour", the Look's default)
 PLACEMENT_KEYS = ("placement", "lattice_pitch", "lattice_order", "lattice_reserve_point",
                   "lattice_max_move")  # fmt: skip
 LATTICE_REQUIRED = ("lattice_pitch", "lattice_order", "lattice_reserve_point")
@@ -136,8 +139,8 @@ def _look(path: Path, slot: str, table: Any) -> Look:
     where = f"{path} [geo.{slot}]"
     if not isinstance(table, dict):
         raise GeoStyleError(f"{where}: not a table")
-    if unknown := sorted(set(table) - set(KEYS) - set(PLACEMENT_KEYS)):
-        known = ", ".join(KEYS + PLACEMENT_KEYS)
+    if unknown := sorted(set(table) - set(KEYS) - set(PLACEMENT_KEYS) - set(OPTIONAL_KEYS)):
+        known = ", ".join(KEYS + PLACEMENT_KEYS + OPTIONAL_KEYS)
         raise GeoStyleError(f"{where}: unknown keys {unknown} (known: {known})")
     if missing := [k for k in KEYS if k not in table]:
         raise GeoStyleError(f"{where}: missing keys {missing}")
@@ -163,8 +166,11 @@ def _look(path: Path, slot: str, table: Any) -> Look:
         raise GeoStyleError(f"{where}: clade_not_defined_edge {ring!r}: '#rrggbb'")
     if fill == "none" and widths["clade_not_defined_edge_width"] == 0:
         raise GeoStyleError(f"{where}: clade_not_defined with no fill and no ring would vanish")
+    order = table.get("group_order", Look().group_order)
+    if order not in GROUP_ORDERS:
+        raise GeoStyleError(f"{where}: group_order {order!r}: one of {list(GROUP_ORDERS)}")
     look = dataclasses.replace(
-        Look(), packing=packing, coloured_edge=edge,
+        Look(), packing=packing, group_order=order, coloured_edge=edge,
         coloured_edge_width=float(widths["coloured_edge_width"]),
         uncoloured_edge_width=float(widths["uncoloured_edge_width"]),
         clade_not_defined_fill=fill, clade_not_defined_edge=ring,

@@ -38,7 +38,7 @@ from __future__ import annotations
 import functools
 import math
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -66,6 +66,10 @@ class Look:
     # "ae-rings" (ae's, overlapping into discs) or "honeycomb" (6r per ring, no overlap; af's
     # before 16 Oct): overlap hides minority colours on a big cluster's outer rings (Q208)
     packing: str = "ae-rings"
+    # which of a location's colour groups is drawn at the centre and which outermost (Q620):
+    # "ad-colour", AD's (by the drawn fill's colour value, a ring with no fill last, so
+    # unsequenced dots go outside), or "largest-first", ae's and af's before 9 Dec 2026
+    group_order: str = "ad-colour"
     outline_colour: str = "#a1a1a1"
     outline_width: float = 0.5  # ae: width / 1600
     uncoloured_edge: str = "#a0a0a0"
@@ -242,6 +246,58 @@ def honeycomb_offsets(n: int, step: float) -> list[tuple[float, float]]:
 
 
 PACKINGS = {"ae-rings": packed_offsets, "honeycomb": honeycomb_offsets}
+GROUP_ORDERS = ("ad-colour", "largest-first")
+
+
+def drawn_style(look: Look, point: Mapping[str, Any]) -> tuple[str, str, float]:
+    """(fill, ring colour, ring width) a point group is drawn in; a fill of "none" is a ring."""
+    if "uncoloured" in point:
+        return uncoloured_style(look, point["uncoloured"])
+    if point["color"] == "transparent":  # no class: colours not joined
+        return uncoloured_style(look, NOT_SEQUENCED)
+    return point["color"], look.coloured_edge, look.coloured_edge_width
+
+
+def _colour_value(colour: str) -> int | None:
+    """A colour as AD compares it (acmacs Color: 0xAARRGGBB, AA = transparency), so a colour
+    with no ink, 0xFF000000, is above every opaque one; None for one this cannot read."""
+    if colour in ("none", "transparent"):
+        return 0xFF000000
+    hexed = colour.lstrip("#")
+    if colour.startswith("#") and len(hexed) == 3:
+        hexed = "".join(c * 2 for c in hexed)
+    if colour.startswith("#") and len(hexed) == 6:
+        try:
+            return int(hexed, 16)
+        except ValueError:
+            return None
+    return None
+
+
+def group_order(points: Sequence[Mapping[str, Any]], look: Look) -> list[Mapping[str, Any]]:
+    """A location's point groups in the order they are packed, centre first (Q620, Sarah,
+    9 Dec 2026: "the same order within location as AD/ae").
+
+    "ad-colour" is AD's: its dots at a location are a map keyed by how they are drawn (fill,
+    then ring colour, then ring width; acmacs-map-draw GeographicMapWithPointsFromHidb), so the
+    groups go by the fill's colour value, and a ring with no fill (unsequenced) is outermost.
+    Measured on the shipped Feb, TC1 and TC2 pages it holds at 518 of 519 locations with two
+    colours or more, and largest-first at 330. "largest-first" keeps the records' order (ae's).
+    Groups drawn alike keep their records' order. A colour that cannot be read is an error, not
+    a guess at its place."""
+    if look.group_order == "largest-first":
+        return list(points)
+    if look.group_order != "ad-colour":
+        raise GeoRenderError(f"unknown group order {look.group_order!r}: one of {GROUP_ORDERS}")
+
+    def key(point: Mapping[str, Any]) -> tuple[int, int, float]:
+        fill, edge, width = drawn_style(look, point)
+        fill_value, edge_value = _colour_value(fill), _colour_value(edge)
+        if fill_value is None or edge_value is None:
+            raise GeoRenderError(f"group order: cannot read colour {fill!r} / {edge!r}")
+        return fill_value, edge_value, width
+
+    return sorted(points, key=key)
 
 
 def uncoloured_style(look: Look, cls: str) -> tuple[str, str, float]:
@@ -406,7 +462,8 @@ def _piles(
     lon_per_point, lat_per_point = _per_point(look)
     out = []
     for order, location in enumerate(period["locations"]):
-        dots = [p for p in location["points"] for _ in range(int(p["count"]))]
+        groups = group_order(location["points"], look)
+        dots = [p for p in groups for _ in range(int(p["count"]))]
         where = coordinates(location["name"])
         if where is None:
             no_coordinates[location["name"]] += len(dots)
@@ -416,12 +473,7 @@ def _piles(
         for (dx, dy), point in zip(pack(len(dots), look.ring_step), dots, strict=True):
             xs.append(x0 + dx * lon_per_point)
             ys.append(where[1] + dy * lat_per_point)
-            if "uncoloured" in point:
-                fill, edge, width = uncoloured_style(look, point["uncoloured"])
-            elif point["color"] == "transparent":  # no class: colours not joined
-                fill, edge, width = uncoloured_style(look, NOT_SEQUENCED)
-            else:
-                fill, edge, width = point["color"], look.coloured_edge, look.coloured_edge_width
+            fill, edge, width = drawn_style(look, point)
             fills.append(fill)
             edges.append(edge)
             widths.append(width)

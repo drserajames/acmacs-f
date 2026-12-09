@@ -12,6 +12,7 @@ from af.geo.render import (
     GeoRenderError,
     Hiding,
     Look,
+    group_order,
     honeycomb_offsets,
     inward_shift,
     packed_offsets,
@@ -148,3 +149,33 @@ def test_an_unknown_uncoloured_class_is_an_error(tmp_path: Path) -> None:
     ]}  # fmt: skip
     with pytest.raises(GeoRenderError, match="unknown uncoloured class 'grey'"):
         render_period(doc, lambda name: (1.0, 2.0), _coastline(tmp_path), tmp_path / "f.pdf")
+
+
+def test_groups_are_packed_in_ads_order_unsequenced_outermost() -> None:
+    """Q620 (Sarah, 9 Dec 2026): AD's order within a location, measured on the shipped pages:
+    by the drawn fill's colour value, a ring with no fill (unsequenced) last, whatever the
+    counts; ae's largest-first stays one look key away."""
+    points = [
+        {"color": "transparent", "count": 9, "uncoloured": "not_sequenced"},
+        {"color": "#ccdd00", "count": 1, "clade": "B"},
+        {"color": "transparent", "count": 2, "uncoloured": "clade_not_defined"},
+        {"color": "#11aa00", "count": 4, "clade": "A"},
+    ]
+    look = Look(clade_not_defined_fill="#ffffff")
+    assert [p.get("clade") or p["uncoloured"] for p in group_order(points, look)] == [
+        "A",
+        "B",
+        "clade_not_defined",
+        "not_sequenced",
+    ]
+    # two rings with no fill: AD's key goes on to the ring colour, #606060 before #a0a0a0
+    ringed = Look(clade_not_defined_fill="none", clade_not_defined_edge="#606060")
+    assert [p.get("uncoloured") for p in group_order(points, ringed)][2:] == [
+        "clade_not_defined",
+        "not_sequenced",
+    ]
+    assert group_order(points, Look(group_order="largest-first")) == points
+    with pytest.raises(GeoRenderError, match="unknown group order"):
+        group_order(points, Look(group_order="by-label"))
+    with pytest.raises(GeoRenderError, match="cannot read colour"):
+        group_order([{"color": "red", "count": 1, "clade": "A"}], look)
