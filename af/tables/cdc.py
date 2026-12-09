@@ -11,6 +11,14 @@ Sera are dropped or tagged by ``control_sera`` rules (human pools, mouse sera).
 Within a test, an antigen is name + passage + harvest date + CDC id, and a serum is name +
 lot + boosted, as in ae (whocc-cdc-tsv-ace:416-434). Repeated readings of one antigen/serum
 pair are all kept in the cell; merging them is the chart model's job.
+
+The TSV records each antigen row's place on the sheet (``ag_position``, one antigen each). A
+test that lists one antigen at several positions -- repeat tests of one preparation, usually a
+reference antigen in duplicate or triplicate -- keeps one antigen per position, as the workbook
+reader keeps its rows (Sarah, 8 Dec 2026: keep the repeat rows, for CDC as well; merge when the
+table is made into a map). ``source["row"]`` is the position; each later position names the
+group's first in ``source["repeats_row"]``, the first lists them in ``source["repeated_rows"]``,
+and the chart pools them back (af.chain.tables).
 """
 
 from __future__ import annotations
@@ -266,11 +274,12 @@ def _make_table(
             continue
         kept.append(row)
 
-    antigens: dict[tuple[str, ...], Antigen] = {}
+    # an antigen row is (antigen key, ag_position): one per place on the sheet
+    antigens: dict[tuple[tuple[str, ...], int], Antigen] = {}
     sera: dict[tuple[str, ...], Serum] = {}
     dropped_sera: set[tuple[str, ...]] = set()
-    cells: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = {}
-    ag_order: dict[tuple[str, ...], tuple[int, int]] = {}
+    cells: dict[tuple[tuple[tuple[str, ...], int], tuple[str, ...]], list[str]] = {}
+    ag_order: dict[tuple[tuple[str, ...], int], tuple[int, int]] = {}
     isolates: dict[tuple[str, ...], set[str]] = {}
     sr_order: dict[tuple[str, ...], tuple[int, str]] = {}
     passages = PassageParser(rules.passage_tokens, LAB)
@@ -281,16 +290,21 @@ def _make_table(
             dropped["rows: control serum"] += 1
             continue
         antigen, ag_key = _antigen(row, subtype, rules, passages, warnings)
-        antigens.setdefault(ag_key, antigen)
+        if not row["ag_position"].isdigit():  # the row's place: what keeps repeat rows apart
+            raise CDCFormatError(
+                f"line {row['_line']}: ag_position = {row['ag_position']!r}, expected a number"
+            )
+        position = int(row["ag_position"])
+        ag_row = (ag_key, position)
+        if antigens.setdefault(ag_row, antigen) is antigen:
+            antigen.source["row"] = position
         isolates.setdefault(ag_key, set()).add(row["ag_isolate_id"])
         if (old := sera.setdefault(sr_key, serum)) is not serum and old.passage != serum.passage:
             warnings.append(
                 f"serum {serum.name} {serum.serum_id}: "
                 f"passage {old.passage!r} and {serum.passage!r}"
             )
-        ag_order[ag_key] = min(
-            ag_order.get(ag_key, (10**9, 0)), (int(row["ag_position"]), int(row["_line"]))
-        )
+        ag_order[ag_row] = min(ag_order.get(ag_row, (10**9, 0)), (position, int(row["_line"])))
         sr_order[sr_key] = min(
             sr_order.get(sr_key, (10**9, "")), (len(row["sr_position"]), row["sr_position"])
         )
@@ -298,14 +312,16 @@ def _make_table(
         if titre is None:
             dropped["readings: discarded token"] += 1
             continue
-        cells.setdefault((ag_key, sr_key), []).append(titre)
+        cells.setdefault((ag_row, sr_key), []).append(titre)
     dropped["sera: control"] = len(dropped_sera)
+    live_keys = {a for (a, _), _ in cells}
     for key, ids in isolates.items():
-        if len(ids) > 1 and key in {a for a, _ in cells}:
+        if len(ids) > 1 and key in live_keys:
             # Sarah 25 Sep (Q13): keep merged, flag and count. Same name, passage, harvest
             # date and CDC id, but CDC records two isolates.
+            first = antigens[min((r for r in antigens if r[0] == key), key=ag_order.__getitem__)]
             warnings.append(
-                f"{MERGED_ISOLATES}: {antigens[key].name} {antigens[key].ae_passage()} "
+                f"{MERGED_ISOLATES}: {first.name} {first.ae_passage()} "
                 f"CDC isolate ids {sorted(ids)}"
             )
 
@@ -316,6 +332,7 @@ def _make_table(
     dropped["sera: no readings left"] = len(set(sera) - live_sr)
     ag_keys = sorted(live_ag, key=lambda k: ag_order[k])
     sr_keys = sorted(live_sr, key=lambda k: sr_order[k])
+    _mark_repeat_positions([antigens[k] for k in ag_keys], [k[0] for k in ag_keys], warnings)
     dropped = Counter({k: v for k, v in dropped.items() if v})
     result.dropped.update(dropped)
     if not ag_keys or not sr_keys:
@@ -346,6 +363,23 @@ def _make_table(
         dropped=dict(sorted(dropped.items())),
         warnings=sorted(set(warnings)),
     )
+
+
+def _mark_repeat_positions(
+    antigens: list[Antigen], keys: list[tuple[str, ...]], warnings: list[str]
+) -> None:
+    """Mark each later position of one antigen key as a repeat of the first, in table order.
+    Only rows with readings are passed, so a mark never names a row that is not in the table."""
+    first: dict[tuple[str, ...], Antigen] = {}
+    for antigen, key in zip(antigens, keys, strict=True):
+        if (earlier := first.setdefault(key, antigen)) is antigen:
+            continue
+        antigen.source["repeats_row"] = earlier.source["row"]
+        earlier.source.setdefault("repeated_rows", []).append(antigen.source["row"])
+        warnings.append(
+            f"ag_position {antigen.source['row']}: {antigen.raw_name!r} repeats row "
+            f"{earlier.source['row']}; kept, merged into it when charted"
+        )
 
 
 def named(
