@@ -216,6 +216,31 @@ def reference_antigens(chart: Chart) -> list[int]:
     ]
 
 
+def reference_flags(chart: Chart) -> list[bool]:
+    """Which antigens are reference antigens: the chart's own flags ("T" "R") where it carries
+    any, else the rule above.
+
+    Here rather than in a drawing module because both sides of a map comparison must decide it
+    the same way (design rule 6): af's figures (`af.map.figure`) and the shipped I7s
+    (`af.report.compare.reference_ae`). They did not, and both were wrong, in two ways that hid
+    each other. af's chain charts record no flag, so reading only the flag left every chain map
+    with no reference antigen at all, and the draw order and the unpainted warning's count
+    treated them as test antigens. The reference side read the flag too, so the comparison saw
+    0 against 0 and said nothing.
+
+    The flag branch is taken only where an antigen actually carries ``T.R``, not merely a ``T``:
+    "T" is the semantic-attribute dict, and clades live in it too (``T = {"C": [...]}``). Asking
+    whether the dict is present read every clade-bearing chart as one that records the flags.
+    Measured on four charts, af's and AD's alike: the Feb h1-cdc one-step chart and AD's shipped
+    Feb h1-cdc both hold 6,240 of 6,505 antigens with a ``T`` holding only ``C``, no ``R`` on any
+    antigen, and 276 reference antigens by the rule. af's own chain charts carry no ``T`` at all.
+    """
+    if any((a.extra.get("T") or {}).get("R") for a in chart.antigens):
+        return [bool((a.extra.get("T") or {}).get("R")) for a in chart.antigens]
+    flagged = set(reference_antigens(chart))
+    return [i in flagged for i in range(chart.n_antigens)]
+
+
 def antigen_key(a: Antigen) -> tuple:
     """Identity within one chart (ae `designation_key`); DISTINCT antigens are never compared."""
     return (a.name, " ".join(a.annotations), a.reassortant, a.passage)

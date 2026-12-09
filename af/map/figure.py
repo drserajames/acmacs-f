@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from af.chart.merge import reference_antigens
+from af.chart.merge import reference_flags  # re-exported: both map sides use one rule
 from af.chart.model import Chart
 from af.map.render import (
     DEFAULT_LOOK,
@@ -129,20 +129,6 @@ def marker_for_passage(kind: str, passage: str, reassortant: str = "") -> Marker
     if kind not in ("antigen", "serum"):
         raise FigureError(f"marker_for_passage: kind {kind!r} is not 'antigen' or 'serum'")
     return marker_for(kind, passage_class(passage, reassortant))
-
-
-def reference_flags(chart: Chart) -> list[bool]:
-    """Which antigens are reference antigens: the chart's own flags ("T" "R") where it carries
-    any, else ae's rule (:func:`af.chart.merge.reference_antigens`).
-
-    A chart exported by ae records the flag on each antigen; af's chain charts record none, and
-    reading only the flag left every chain map with no reference antigen, so the draw order and
-    the unpainted warning's count treated them all as test antigens.
-    """
-    if any("T" in a.extra for a in chart.antigens):
-        return [bool((a.extra.get("T") or {}).get("R")) for a in chart.antigens]
-    flagged = set(reference_antigens(chart))
-    return [i in flagged for i in range(chart.n_antigens)]
 
 
 def chart_points(
