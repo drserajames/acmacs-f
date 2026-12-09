@@ -702,25 +702,31 @@ def _place_clade_names(
     A name runs down the page along its bracket, or, for a clade in ``horizontal``, across
     it from the same left edge (the shipped H1 page writes the short D sub-clade names
     across). Two small bands next to each other in one column would print their names on top
-    of each other; a name that would overlap the one above slides down just past it, with a
-    thin leader back to its band's middle, so every name stays readable, ``gap`` clear of the
-    one above. Along the page a name's extent is its width; across, its height.
+    of each other; such names are nudged along the column only, ``gap`` apart, as near their
+    bands' middles as they can be (:func:`_nudge`). No leader: Q584, Sarah, 9 Dec 2026, "shouldn't
+    have a diagonal line to clade name ... just nudge them vertically" (the shipped pages draw
+    none). Along the page a name's extent is its width; across, its height.
     """
     sizes, display = sizes or {}, display or {}
     fonts = {s: FontProperties(size=s) for s in {size, *sizes.values()}}
     boxes: list[tuple[str, Box]] = []
-    last_end: dict[float, float] = {}
+    laid: list[tuple[float, float, str, float, Any]] = []  # x, mid, clade, half extent, glyph box
     for x, mid, clade in sorted(names, key=lambda t: (t[0], t[1])):
         text_size = sizes.get(clade, size)
+        ext = TextPath((0, 0), display.get(clade, clade), prop=fonts[text_size]).get_extents()
+        half = (ext.y1 - ext.y0) / 2 if clade in horizontal else ext.width / 2
+        laid.append((x, mid, clade, half, ext))
+    centres: dict[int, float] = {}  # by position in laid: a clade with two bands has two names
+    for col in sorted({x for x, *_ in laid}):
+        column = [
+            (mid, half + gap / 2, k) for k, (x, mid, _, half, _) in enumerate(laid) if x == col
+        ]
+        centres.update(_nudge(column))
+    for k, (x, _, clade, _, ext) in enumerate(laid):
+        text_size = sizes.get(clade, size)
         text = display.get(clade, clade)
-        ext = TextPath((0, 0), text, prop=fonts[text_size]).get_extents()
         across = clade in horizontal
-        half = (ext.y1 - ext.y0) / 2 if across else ext.width / 2
-        clear = half + gap / 2
-        centre = max(mid, last_end.get(x, -1e9) + clear)
-        last_end[x] = centre + clear
-        if centre != mid:
-            ax.plot([x - 3, x], [mid, centre - clear + (gap / 2 - 2)], color="#7f7f7f", lw=0.3)
+        centre = centres[k]
         if across:
             # y runs down the page: glyphs rise above the baseline, so the baseline sits below
             # the band's middle by the glyphs' own centre height
@@ -742,6 +748,35 @@ def _place_clade_names(
             box = (x + ext.y0, centre - ext.width / 2, x + ext.y1, centre + ext.width / 2)
         boxes.append((clade, box))
     return boxes
+
+
+def _nudge(column: Sequence[tuple[float, float, int]]) -> dict[int, float]:
+    """Centres for one column's names, from (band middle, half extent plus half the gap, id)
+    sorted by middle. Each name sits on its band's middle unless it would overlap a neighbour;
+    a run of touching names is stacked edge to edge at the offset that moves its names least
+    (least squares), so names spread up as well as down and each stays beside its band, not
+    below the whole crowd (pool adjacent violators: runs merge until none overlap)."""
+    runs: list[tuple[float, float, list[tuple[float, float, int]]]] = []  # (top, height, names)
+    for mid, clear, key in column:
+        runs.append((mid - clear, 2 * clear, [(mid, clear, key)]))
+        while len(runs) > 1 and runs[-2][0] + runs[-2][1] > runs[-1][0] + 1e-9:
+            _, _, upper = runs.pop(-2)
+            _, _, lower = runs.pop()
+            members = upper + lower
+            # top at which the stacked members' centres sit nearest their middles (least squares)
+            offsets, height = [], 0.0
+            for _, c, _ in members:
+                offsets.append(height + c)
+                height += 2 * c
+            top = sum(m - o for (m, _, _), o in zip(members, offsets, strict=True)) / len(members)
+            runs.append((top, height, members))
+    out: dict[int, float] = {}
+    for top, _, members in runs:
+        y = top
+        for _, c, key in members:
+            out[key] = y + c
+            y += 2 * c
+    return out
 
 
 def _draw_hz_rules(

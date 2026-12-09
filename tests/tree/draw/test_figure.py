@@ -166,9 +166,40 @@ def test_clade_names_in_one_column_do_not_overlap():
     )
     texts = sorted((t.get_position() for t in ax.texts), key=lambda p: (p[0], p[1]))
     (xa, ya), (xb, yb) = texts[0], texts[1]
-    assert xa == xb and yb - ya >= 10  # the second name slid past the first
+    assert xa == xb and yb - ya >= 10  # the two names moved apart
     assert texts[2][1] == 100.0  # another column is unaffected
     plt.close(fig)
+
+
+def test_crowded_clade_names_are_nudged_along_the_column_with_no_leader():
+    # Q584: no diagonal line to a clade name; the names move vertically only, and a pair spreads
+    # both ways about its bands' middles, so the upper name moves up, not the lower one down
+    import matplotlib.pyplot as plt
+
+    from af.tree.draw.render import _place_clade_names
+
+    fig, ax = plt.subplots()
+    _place_clade_names(ax, [(10.0, 100.0, "X.1.1"), (10.0, 102.0, "X.1.2")], 7.0)
+    assert len(ax.lines) == 0
+    (xa, ya), (xb, yb) = sorted(t.get_position() for t in ax.texts)
+    assert xa == xb == 10.0
+    assert ya < 100.0 < 102.0 < yb
+    assert (ya + yb) / 2 == pytest.approx(101.0)  # least move: the pair centred on its middles
+    plt.close(fig)
+
+
+def test_a_name_with_room_stays_on_its_band_and_the_crowd_clears_it():
+    from af.tree.draw.render import _nudge
+
+    # three names 10 tall: two crowd at 100/101, a third far below is untouched
+    out = _nudge([(100.0, 5.0, 0), (101.0, 5.0, 1), (300.0, 5.0, 2)])
+    assert out[2] == 300.0
+    assert out[1] - out[0] == pytest.approx(10.0)
+    assert (out[0] + out[1]) / 2 == pytest.approx(100.5)
+    # a run that grows into its neighbour merges with it and none overlap
+    out = _nudge([(100.0, 5.0, 0), (101.0, 5.0, 1), (112.0, 5.0, 2)])
+    assert out[1] - out[0] >= 10 - 1e-9 and out[2] - out[1] >= 10 - 1e-9
+    assert sum(out.values()) / 3 == pytest.approx((100.0 + 101.0 + 112.0) / 3)
 
 
 def test_stacked_clade_names_keep_the_gap_clear():
@@ -900,7 +931,7 @@ def test_stacked_horizontal_names_slide_by_their_height_not_their_width():
     upper, lower = boxes["LONGNAME.1"], boxes["LONGNAME.2"]
     assert lower[1] >= upper[3]  # the second clears the first ...
     assert lower[1] - upper[3] < 4.0  # ... by about the gap, not by the text's width
-    assert len(ax.lines) == 1  # and a leader points back to its band
+    assert len(ax.lines) == 0  # and no leader (Q584): the name moved along the column only
     plt.close(fig)
 
 
