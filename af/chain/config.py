@@ -336,6 +336,8 @@ class TableRef:
     repeat_drops: tuple[str, ...] = ()
     # Different samples sharing an identity key in the test; later ones marked DISTINCT
     distinct_marked: tuple[str, ...] = ()
+    # Repeated antigen rows the table's chart pooled into one point (af.chain.tables rule B)
+    repeats_merged: tuple[str, ...] = ()
 
 
 @dataclass
@@ -922,6 +924,7 @@ def config_to_json(cfg: ChainConfig) -> dict[str, Any]:
                 "warnings": list(t.warnings),
                 **({"repeat_drops": list(t.repeat_drops)} if t.repeat_drops else {}),
                 **({"distinct_marked": list(t.distinct_marked)} if t.distinct_marked else {}),
+                **({"repeats_merged": list(t.repeats_merged)} if t.repeats_merged else {}),
             }
             for t in cfg.tables
         ],
