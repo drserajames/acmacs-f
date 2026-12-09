@@ -213,7 +213,7 @@ def test_publish_versions_share_unchanged_steps(tmp_path):
 
 def _with_repeats(k: int) -> Table:
     """Antigen TEST-1 MDCK1 on three rows (other lab ids): the second agrees with the first, the
-    third would make the pooled cells `*`. Serum LOT1 twice."""
+    third disagrees enough to make the pooled cells `*`. Serum LOT1 twice."""
     t = make_table(k)
     twin = Antigen("TEST-1", "TEST-1", passage="MDCK1", passage_date="2021-01-02")
     twin.lab_ids = ["LABX#2"]
@@ -230,28 +230,30 @@ def _with_repeats(k: int) -> Table:
     return t
 
 
-def test_repeats_pool_unless_the_merge_refuses_a_cell():
-    """Rule B (8 Dec 2026): a repeat whose readings pool is one point; one that would turn a
-    pooled cell into `*` stays apart, DISTINCT. Sera are not pooled (Q450)."""
+def test_repeats_always_pool_and_a_disagreeing_cell_goes_to_star():
+    """Q551 (9 Dec 2026): repeated antigen rows of one test are one point, as between tables;
+    a cell whose pooled readings have SD > 1 becomes `*`, counted and listed. Sera are not
+    pooled (Q450)."""
     from af.chain.tables import table_chart_and_repeats, table_chart_report
     from af.chart.merge import MergeOptions, MergeType, find_duplicates, merge
 
     made = table_chart_report(_with_repeats(0))
     chart, marked = table_chart_and_repeats(_with_repeats(0))
     test1 = [a for a in chart.antigens if a.name == "TEST-1" and a.passage.startswith("MDCK1")]
-    assert [a.annotations for a in test1] == [(), ("DISTINCT",)]
-    assert test1[0].lab_ids == ("LABX#1", "LABX#2")  # the pooled point names both samples
-    assert str(chart.titres.table[1][3]) == "160"  # 320 and 80 pooled: mean of the logs
+    assert [a.annotations for a in test1] == [()]  # one point, never DISTINCT
+    assert test1[0].lab_ids == ("LABX#1", "LABX#2", "LABX#3")  # it names all three samples
+    assert str(chart.titres.table[1][3]) == "*"  # 320, 80 and 2560 pooled: SD > 1
     assert [s.annotations for s in chart.sera if s.serum_id == "LOT1"] == [(), ("DISTINCT",)]
-    assert marked == made.distinct_marked and len(marked) == 2
-    assert "LABX#3" in marked[0] and "pooling would drop 4 cells" in marked[0]
-    [pooled] = made.merged
-    assert "LABX#1 / LABX#2" in pooled and "no cell refused" in pooled
-    assert "5 sera in both, log2 spread median +0.0 max 2.0" in pooled
+    assert marked == made.distinct_marked and len(marked) == 1 and "LOT1" in marked[0]
+    agree, disagree = made.merged
+    assert "LABX#1 / LABX#2" in agree and "no cell dropped" in agree
+    assert "5 sera in both, log2 spread median +0.0 max 2.0" in agree
+    assert "LABX#3" in disagree and "4 cells dropped, SD > 1" in disagree
+    assert sum(" → * (" in d and "TEST-1" in d for d in made.drops) >= 4  # listed, never silent
     assert find_duplicates(chart) == []  # the merge accepts it
     merged, _ = merge(table_chart(make_table(1)), chart, MergeOptions(merge_type=MergeType.SIMPLE))
     mdck = [a for a in merged.antigens if a.name == "TEST-1" and a.passage.startswith("MDCK1")]
-    assert len(mdck) == 2  # the pooled point merges with table 0's; the DISTINCT one stays apart
+    assert len(mdck) == 1  # the pooled point merges with table 0's
 
 
 def _marked(t: Table, rows: list[int], titres: list[list[str]]) -> Table:
@@ -343,16 +345,18 @@ def test_a_table_without_repeats_is_unchanged():
 def test_distinct_marks_reach_the_chain_record(tmp_path):
     publish(tmp_path / "store", [make_table(0), _with_repeats(1)])
     ref, tables = tables_from_store(tmp_path / "store", DATASET, tmp_path / "inputs")
-    assert [len(t.distinct_marked) for t in tables] == [0, 2]
-    assert [len(t.repeats_merged) for t in tables] == [0, 1]
+    assert [len(t.distinct_marked) for t in tables] == [0, 1]  # the serum (Q450)
+    assert [len(t.repeats_merged) for t in tables] == [0, 2]
+    assert len(tables[1].repeat_drops) >= 4 and not tables[0].repeat_drops
     cfg = ChainConfig(name="x", tables=tables)
     [_, record] = config_to_json(cfg)["tables"]
-    assert len(record["distinct_marked"]) == 2 and len(record["repeats_merged"]) == 1
+    assert len(record["distinct_marked"]) == 1 and len(record["repeats_merged"]) == 2
+    assert record["repeat_drops"] == list(tables[1].repeat_drops)
 
 
 def make_repeat_table(k: int, titre: str = "1280") -> Table:
-    """Two antigens with one identity key. With the default titre pooling would refuse a cell,
-    so the chart marks the later one DISTINCT; with an agreeing titre ("80") it pools them."""
+    """Two antigens with one identity key, always pooled into one point. With the default titre
+    the pooled cells disagree (SD > 1) and become `*`; with an agreeing titre ("80") they merge."""
     table = make_table(k)
     first = table.antigens[0]
     table.antigens.append(
@@ -375,7 +379,7 @@ def test_a_marked_table_is_written_once(tmp_path):
     publish(tmp_path / "store", [make_repeat_table(0)])
     inputs = tmp_path / "inputs"
     _, first = tables_from_store(tmp_path / "store", DATASET, inputs)
-    assert first[0].distinct_marked  # the mark is what used to force the rewrite
+    assert first[0].repeats_merged  # a pooled repeat is what used to force the rewrite
     path = first[0].path
     before = (path.stat().st_mtime_ns, path.read_bytes())
     _, again = tables_from_store(tmp_path / "store", DATASET, inputs)
