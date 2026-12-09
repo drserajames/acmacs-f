@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from af.chart.ace import read_chart
+from af.chart.merge import reference_antigens
 from af.map.vaccines import passage_class as af_passage_class
 from af.report.i7 import I7_VERSION
 from af.util.artefacts import sha256_path
@@ -200,6 +201,16 @@ def map_i7(
     labels = colour_labels(styles, style)
     grey_rules = window_rules(styles, style)
     n_antigens = len(c["a"])
+    # Reference antigens by ae's own rule (af.chart.merge.reference_antigens: an antigen whose
+    # name and annotations equal a serum's), not from a "T" "R" flag. A shipped chart carries no
+    # such flag -- "T" holds clades -- so reading the flag recorded every shipped map as having
+    # no reference antigen at all, and af's own side made the same mistake, which is why no
+    # comparison caught it. Measured on Feb h1-cdc: 0 by the flag, 276 by this rule.
+    if len(af_chart.antigens) != n_antigens:
+        raise ValueError(
+            f"{chart_file}: af reads {len(af_chart.antigens)} antigens, ae exports {n_antigens}"
+        )
+    reference = set(reference_antigens(af_chart))
 
     def point(i: int, entry: dict[str, Any], serum: bool) -> dict[str, Any]:
         plot = spec["P"][spec["p"][i]]
@@ -226,7 +237,7 @@ def map_i7(
             "in_viewport": inside, "colour": colour, "clade": labels.get(colour),
             "greyed": any(attrs.get(key) and colour == fill for key, fill in grey_rules.items()),
             "vaccine": bool(attrs.get("V")),
-            "reference": None if serum else bool(entry.get("T", {}).get("R")),
+            "reference": None if serum else i in reference,
         }  # fmt: skip
         if not serum:
             # The outline width ae draws ("o", default 1), as af's I7 records it: the new-antigen
