@@ -584,8 +584,13 @@ def selected_table_ids(chain_path: Path, store_root: Path | None) -> list[str]:
         return [t.table_id for t in cfg.tables]
 
 
-def _data_root(chain_path: Path) -> Path | None:
-    """The data repo a chain file lives in: the directory holding chains/."""
+def data_root(chain_path: Path) -> Path | None:
+    """The data repo a chain file lives in: the directory holding chains/.
+
+    Public because af.explore.overlay pins what this resolves (the sera markers file) into an
+    explore run's effective config: a config read from another directory must not pick up a
+    different data repo's rules.
+    """
     return next((d.parent for d in chain_path.resolve().parents if d.name == "chains"), None)
 
 
@@ -626,7 +631,7 @@ def _sequence_removals(
             )
         pins[dataset] = StoreRef("sequences", dataset, version, sha256_path(manifest))
         store.resolve(pins[dataset])  # the version id is its manifest's hash: checked here
-    root = _data_root(chain_path)
+    root = data_root(chain_path)
     if root is None:
         raise ChainConfigError(
             f"{chain_path}: no chains/ directory above it for the matcher's rules"
@@ -830,7 +835,7 @@ def _sera_policy(chain_path: Path, select: Selection) -> SeraPolicy:
     holding chains/). The file is required either way."""
     path = select.non_ferret_markers
     if path is None:
-        root = _data_root(chain_path)
+        root = data_root(chain_path)
         if root is None:
             raise ChainConfigError(
                 f"{chain_path}: no [select] non_ferret_markers and no chains/ directory above it"
