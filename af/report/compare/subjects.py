@@ -227,8 +227,8 @@ def placements(
     return out
 
 
-def metrics_rows(path: Path) -> tuple[str, list[dict[str, Any]]]:
-    """A tree-comparability JSON's subtype and its af-tree rows, every needed key checked."""
+def metrics_rows(path: Path) -> tuple[str, str, list[dict[str, Any]]]:
+    """A tree-comparability JSON's subtype, round and af-tree rows, every needed key checked."""
     data = json.loads(path.read_text())
     need = (
         "what",
@@ -248,21 +248,27 @@ def metrics_rows(path: Path) -> tuple[str, list[dict[str, Any]]]:
         absent = [k for k in need if k not in row]
         if absent:
             raise SubjectsError(f"{path}: an af_trees row lacks {absent}")
-    return str(data.get("subtype", "")), rows
+    return str(data.get("subtype", "")), str(data.get("round", "")), rows
 
 
 def metrics_page(entries: list[TreeMetrics]) -> str:
-    """The metrics table page (TeX body) for ``entries``."""
+    """The metrics table page (TeX body) for ``entries``.
+
+    The general reading notes are af's; anything about one group's names (why its clade
+    agreement reads low, or why it is hidden) is that group's ``caveat`` in the config.
+    """
     head = (
         r"\begin{tabular}{llrrrrrrl}\hline Subtype & af tree & leaves & shared & overlap & "
         r"RF $k{=}1$ & recovery $k{=}1$ & worst group & clade agreement \\ \hline"
     )
-    lines, caveats = [head], []
+    lines, caveats, large, rounds = [head], [], [], []
     for entry in entries:
-        subtype, rows = metrics_rows(entry.json)
+        subtype, round_, rows = metrics_rows(entry.json)
+        rounds.append(round_)
+        hidden = "not shown (see below)" if entry.caveat else "not shown"
         for t in rows:
             clade = t.get("clade_label_agreement_normalised_spelling")
-            cl = f"{clade:.4f}" if entry.clade_agreement and clade is not None else "not shown"
+            cl = f"{clade:.4f}" if entry.clade_agreement and clade is not None else hidden
             lines.append(
                 rf"{tex_escape(subtype)} & {tex_escape(str(t['what']))} & {t['leaves']:,} & "
                 rf"{t['shared_with_shipped']:,} & {t['share_of_shipped_held']:.4f} & "
@@ -270,20 +276,34 @@ def metrics_page(entries: list[TreeMetrics]) -> str:
                 rf"{t['recovery_of_shipped_groups_by_k']['1']:.4f} & "
                 rf"{t['large_split_transfer_min']:.4f} & {cl} \\"
             )
+        if rows[0].get("large_splits_in_shipped") is not None:
+            large.append(f"{rows[0]['large_splits_in_shipped']} in {subtype}")
         if entry.caveat:
             caveats.append(rf"\textbf{{{tex_escape(entry.group)}}}: {tex_escape(entry.caveat)}")
     lines.append(r"\hline\end{tabular}")
+    where = ", ".join(dict.fromkeys(r for r in rounds if r))
+    reading = (
+        r"\textbf{Reading these.} Overlap: the share of the reference tree's leaves af also "
+        r"holds; the rest af does not have, or holds twice. RF: the Robinson--Foulds distance, "
+        r"normalised, over groups of at least $k{=}1$ leaf (lower is closer). Recovery: the share "
+        r"of the reference's groups af reproduces exactly. Worst group: the lowest transfer score "
+        r"among the reference tree's large groups (1.0 is identical)"
+        + (f"; it has {tex_escape(', '.join(large))}." if large else ".")
+    )
+    clade_note = (
+        r"\textbf{Clade agreement carries a caveat, and is not a tree measure.} It compares the "
+        r"names two pipelines print, so a nomenclature version difference reads as disagreement. "
+        r"It is shown only where the config says so."
+    )
     body = [
-        r"{\large\bfseries How comparable are the trees? af against the reference tree}",
+        r"{\large\bfseries How comparable are the trees? "
+        + (tex_escape(where) + ", " if where else "")
+        + "af against the reference tree}",
         "Measured on the leaves the two trees share. Report only: no gate. Sources: "
         + tex_escape("; ".join(f"{e.json} ({sha256_path(e.json)[:12]})" for e in entries)),
         r"\medskip" + "\n".join(lines),
-        r"\medskip Overlap: the share of the reference tree's leaves af also holds. RF: the "
-        r"Robinson--Foulds distance, normalised, over groups of at least $k{=}1$ leaf (lower is "
-        r"closer). Recovery: the share of the reference's groups af reproduces exactly. Worst "
-        r"group: the lowest transfer score among the reference's large groups (1.0 is identical). "
-        r"Clade agreement compares the names two pipelines print, so it is not a tree measure; "
-        r"it is shown only where the config says so.",
+        r"\medskip " + reading,
+        clade_note,
         *caveats,
     ]
     return text_block(760.0, body, r"\small")

@@ -174,7 +174,8 @@ def test_every_subject_and_group_from_one_measurement(tmp_path: Path, _: None) -
     by_name = {f["name"]: f for f in index["files"]}
     assert by_name["trees-subtype-q"]["pages"] == by_name["trees-subtype-r"]["pages"] + 1
     page2 = " ".join(pdfpair.page_lines(out / "trees-subtype-q.pdf", 2))
-    assert "invented tree" in page2 and "not shown" in page2 and "an invented caveat" in page2
+    assert "invented tree" in page2 and "not shown (see below)" in page2
+    assert "an invented caveat" in page2 and "test, af against" in page2
     # never overwritten
     with pytest.raises(subjects.SubjectsError, match="never overwritten"):
         subjects.run(side, report, tmp_path / "sbs")
