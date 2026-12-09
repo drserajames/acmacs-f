@@ -139,59 +139,112 @@ def _line(pair: Pair, diff: pixels.PixelDiff, text: dict[str, Any]) -> str:
     )
 
 
-def compare(
-    new_pdf: Path, ref_pdf: Path, sides: tuple[str, str], out_pdf: Path, by: str = BY_HEADING
-) -> dict[str, Any]:
-    """Pair, measure and typeset; returns the record written beside ``out_pdf``."""
+@dataclass(frozen=True)
+class Measured:
+    """One page pair, measured: its record row and the line printed above its sheet ("" for a
+    page with no partner)."""
+
+    pair: Pair
+    row: dict[str, Any]
+    line: str
+
+
+@dataclass(frozen=True)
+class Measurement:
+    """Every page pair of two PDFs, each measured once. Documents of any subset of the pairs are
+    typeset from it (:func:`typeset`), so two documents never disagree on a page's numbers."""
+
+    new_pdf: Path
+    ref_pdf: Path
+    by: str
+    new_sizes: list[tuple[float, float]]
+    ref_sizes: list[tuple[float, float]]
+    measured: list[Measured]
+
+
+def measure(new_pdf: Path, ref_pdf: Path, by: str = BY_HEADING) -> Measurement:
+    """Pair the two PDFs' pages and measure every pair (pixels and text), once."""
     new_sizes, ref_sizes = page_sizes(new_pdf), page_sizes(ref_pdf)
     new_text = [page_lines(new_pdf, n + 1) for n in range(len(new_sizes))]
     ref_text = [page_lines(ref_pdf, n + 1) for n in range(len(ref_sizes))]
     heads = ([t[0] if t else "" for t in new_text], [t[0] if t else "" for t in ref_text])
-    pairs = pair_pages(*heads, by=by)
-    doc = Document()
-    rows: list[dict[str, Any]] = []
-    for pair in pairs:
+    out: list[Measured] = []
+    for pair in pair_pages(*heads, by=by):
         row: dict[str, Any] = {"new": pair.new, "reference": pair.ref, "how": pair.how}
         if pair.new is None or pair.ref is None:
-            pdf, page, label = ((ref_pdf, pair.ref, sides[1]) if pair.new is None
-                                else (new_pdf, pair.new, sides[0]))  # fmt: skip
+            page = pair.ref if pair.new is None else pair.new
             assert page is not None
             row["heading"] = (heads[1] if pair.new is None else heads[0])[page - 1]
-            doc.add(
-                rf"\hbox{{\footnotesize {tex_escape(label)} p{page} "
-                rf"({tex_escape(row['heading'] or 'no text')}): no page paired with it}}"
-                rf"\kern4pt\hbox{{{doc.picture(pdf, page)}}}"
-            )
-            rows.append(row)
+            out.append(Measured(pair, row, ""))
             continue
         diff = pixels.pixel_diff(new_pdf, pair.new, ref_pdf, pair.ref)
         text = text_difference(new_text[pair.new - 1], ref_text[pair.ref - 1])
-        w, h = new_sizes[pair.new - 1]
-        labels = (f"{sides[1]} p{pair.ref}", f"{sides[0]} p{pair.new}")
-        pictures = (doc.picture(ref_pdf, pair.ref), doc.picture(new_pdf, pair.new))
-        sheet = side_by_side(*pictures, labels, stacked=w > h)  # the reference first: left, above
-        doc.add(rf"\hbox{{\footnotesize {tex_escape(_line(pair, diff, text))}}}\kern4pt" + sheet)
         row.update({
             "heading_new": heads[0][pair.new - 1], "heading_reference": heads[1][pair.ref - 1],
             "differing": diff.differing, "share": diff.share, "mean_abs": diff.mean_abs,
             "sizes_px": [diff.size_a, diff.size_b], "box_px": diff.box, "text": text,
         })  # fmt: skip
-        rows.append(row)
-    counts = dict(Counter(p.how for p in pairs))
-    no_difference = floor(new_pdf)
-    lines = [
+        out.append(Measured(pair, row, _line(pair, diff, text)))
+    return Measurement(new_pdf, ref_pdf, by, new_sizes, ref_sizes, out)
+
+
+def counts(measured: list[Measured]) -> dict[str, int]:
+    """How many pairs were made each way."""
+    return dict(Counter(m.pair.how for m in measured))
+
+
+def typeset(
+    m: Measurement,
+    measured: list[Measured],
+    sides: tuple[str, str],
+    out_pdf: Path,
+    *,
+    title: str = "Two report PDFs side by side",
+    lines: tuple[str, ...] = (),
+    front: tuple[str, ...] = (),
+) -> int:
+    """The side-by-side document of ``measured`` (a subset of ``m.measured``, in order): a cover,
+    then the ``front`` pages (TeX bodies, e.g. a metrics table), then one sheet per pair.
+    ``lines`` are extra TeX lines for the cover. Returns the page count."""
+    if not measured:
+        raise PdfPairError(f"{out_pdf.name}: no page pairs to typeset")
+    doc = Document()
+    for item in measured:
+        pair, row = item.pair, item.row
+        if pair.new is None or pair.ref is None:
+            pdf, page, label = ((m.ref_pdf, pair.ref, sides[1]) if pair.new is None
+                                else (m.new_pdf, pair.new, sides[0]))  # fmt: skip
+            assert page is not None
+            doc.add(
+                rf"\hbox{{\footnotesize {tex_escape(label)} p{page} "
+                rf"({tex_escape(row['heading'] or 'no text')}): no page paired with it}}"
+                rf"\kern4pt\hbox{{{doc.picture(pdf, page)}}}"
+            )
+            continue
+        w, h = m.new_sizes[pair.new - 1]
+        labels = (f"{sides[1]} p{pair.ref}", f"{sides[0]} p{pair.new}")
+        pictures = (doc.picture(m.ref_pdf, pair.ref), doc.picture(m.new_pdf, pair.new))
+        sheet = side_by_side(*pictures, labels, stacked=w > h)  # the reference first: left, above
+        doc.add(rf"\hbox{{\footnotesize {tex_escape(item.line)}}}\kern4pt" + sheet)
+    how = counts(measured)
+    no_difference = floor(m.new_pdf)
+    cover_lines = [
         r"\medskip reference on the left (or above), new on the right (or below). "
-        f"Pages paired by {tex_escape(by)}: "
-        + tex_escape(", ".join(f"{n} by {how}" for how, n in sorted(counts.items())))
+        f"Pages paired by {tex_escape(m.by)}: "
+        + tex_escape(", ".join(f"{n} by {way}" for way, n in sorted(how.items())))
         + ".",
         tex_escape(PIXELS_ARE_NOT_POSITIONS) + ". "
         "Text counts what pdftotext reads, which truncates dense pages (word counts printed). "
         "Report only: nothing here is a gate.",
+        *lines,
     ]
-    doc.pages.insert(
-        0, doc.page(cover("Two report PDFs side by side", sides, no_difference, lines))
-    )
-    doc.write(out_pdf)
+    doc.pages[0:0] = [doc.page(cover(title, sides, no_difference, cover_lines))]
+    doc.pages[1:1] = [doc.page(body) for body in front]
+    return doc.write(out_pdf)
+
+
+def record(m: Measurement, measured: list[Measured], sides: tuple[str, str]) -> dict[str, Any]:
+    """The JSON record of a document of ``measured``."""
     return {
         "kind": "pdf pair (report only, not a gate)",
         "made": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
@@ -200,26 +253,35 @@ def compare(
         "pixel_measure": {
             "dpi": pixels.DPI,
             "threshold": pixels.THRESHOLD,
-            "no_difference": no_difference,
+            "no_difference": floor(m.new_pdf),
         },  # fmt: skip
         "inputs": {
             "new": {
                 "label": sides[0],
-                "path": str(new_pdf),
-                "sha256": sha256_path(new_pdf),
-                "pages": len(new_sizes),
+                "path": str(m.new_pdf),
+                "sha256": sha256_path(m.new_pdf),
+                "pages": len(m.new_sizes),
             },
             "reference": {
                 "label": sides[1],
-                "path": str(ref_pdf),
-                "sha256": sha256_path(ref_pdf),
-                "pages": len(ref_sizes),
+                "path": str(m.ref_pdf),
+                "sha256": sha256_path(m.ref_pdf),
+                "pages": len(m.ref_sizes),
             },
         },  # fmt: skip
-        "pair_by": by,
-        "counts": counts,
-        "pairs": rows,
+        "pair_by": m.by,
+        "counts": counts(measured),
+        "pairs": [item.row for item in measured],
     }
+
+
+def compare(
+    new_pdf: Path, ref_pdf: Path, sides: tuple[str, str], out_pdf: Path, by: str = BY_HEADING
+) -> dict[str, Any]:
+    """Pair, measure and typeset; returns the record written beside ``out_pdf``."""
+    m = measure(new_pdf, ref_pdf, by=by)
+    typeset(m, m.measured, sides, out_pdf)
+    return record(m, m.measured, sides)
 
 
 def main(argv: list[str] | None = None) -> int:
