@@ -19,7 +19,11 @@ the site script ``submit.sh``, and ``BATCH.sha256`` over those. The printed comm
 - copies the control files and each spec's files (rsync, one call per spec);
 - runs ``submit.sh`` on the site, which prints the partition (sinfo, for the record), then
   checks every spec before submitting any: the copies re-hashed, no job of ours with the same
-  name queued or running, the free-space floor. One failure and nothing is submitted.
+  name queued or running, the free-space floor, and the job's own checks (``af.ops.job SPEC
+  --check``, with the site's release, in the spec's remote directory: pins, stores, options),
+  which must end ``CHECK ONLY: every precondition holds``. One failure and nothing is
+  submitted; a refused check prints its output, so the reason is in the log, not in a job
+  that would have failed in the queue.
   Then one ``sbatch`` per spec, excluding only the site's ``exclude`` nodes: no busy-node
   exclusion, since a batch would exclude every node; SLURM packs and queues them by CPU and
   memory. A full partition means pending jobs, not a refusal.
@@ -41,6 +45,8 @@ MANIFEST = "BATCH.sha256"
 SCRIPT = "submit.sh"
 LOG = "submit.log"
 DONE = "BATCH SUBMITTED"
+CHECKED = "CHECK ONLY: every precondition holds; nothing run"
+"""The last line of a passing ``af.ops.job --check`` (af.ops.job.main)."""
 
 
 def batch_line(
@@ -97,6 +103,11 @@ def _script(jobs: list[Plan], site: Site, remote_batch: str) -> str:
             f"|| {{ echo {q(f'STOP: {stem}: the copies differ')}; fail=1; }}",
             f"if printf '%s\\n' \"$queued\" | grep -qx {q(job.name)}; then "
             f"echo {q(f'STOP: {job.name} is already queued or running')}; fail=1; fi",
+            f"out=$(cd {q(job.remote)} && {job.check} 2>&1); rc=$?",
+            f"if [ $rc != 0 ] || ! printf '%s\\n' \"$out\" | grep -qx {q(CHECKED)}; then "
+            f"printf '%s\\n' \"$out\" | sed {q(f's/^/  {stem}: /')}; "
+            f'echo {q(f"STOP: {stem}: af.ops.job --check refused")} "(exit $rc)"; fail=1; '
+            f"else echo {q(f'CHECKED {stem}')}; fi",
         ]
     lines += [
         "if [ $fail != 0 ]; then echo 'STOP: nothing submitted'; exit 3; fi",

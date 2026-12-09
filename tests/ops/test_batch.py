@@ -53,6 +53,7 @@ def test_every_spec_is_sent_and_submitted_and_the_line_returns(tmp_path) -> None
     done = run(_command(text), env)
     assert done.returncode == 0, done.stdout + done.stderr
     assert "n3 16 64000 idle" in done.stdout  # the partition, for the record
+    assert "CHECKED chain-job" in done.stdout and "CHECKED dir-job" in done.stdout
     assert done.stdout.count("SUBMITTED af-ops-") == 2 and "BATCH SUBMITTED 2 of 2" in done.stdout
     argv = (tmp_path / "s" / "argv").read_text().splitlines()
     assert len(argv) == 2 and all("--exclude=n1,n2 " in a for a in argv), argv  # n3 not excluded
@@ -77,6 +78,24 @@ def test_one_failed_check_submits_nothing(tmp_path) -> None:
     done = run(_command(text), env)
     assert done.returncode != 0
     assert "STOP: af-ops-dir-job-check is already queued" in done.stdout
+    assert "STOP: nothing submitted" in done.stdout
+    assert not (tmp_path / "s" / "argv").exists()
+
+
+def test_a_spec_its_own_job_check_refuses_submits_nothing(tmp_path) -> None:
+    """The gap that let a whole batch fail in the queue: the line's checks (shape, files)
+    passed, but the job's own (af.ops.job --check) refused. The site now runs that check for
+    every spec before any sbatch, and prints the refusal."""
+    site, env = _site(tmp_path)
+    specs = _specs(tmp_path)
+    bad = specs[0]
+    bad.write_text(bad.read_text().replace('dataset = "testlab/', 'dataset = "otherlab/', 1))
+    text = batch.batch_line(specs, site, tmp_path / "b1")
+    done = run(_command(text), env)
+    assert done.returncode != 0
+    assert "STOP: chain-job: af.ops.job --check refused" in done.stdout, done.stdout
+    assert "chain-job: " in done.stdout and "not the spec's otherlab/" in done.stdout
+    assert "CHECKED dir-job" in done.stdout  # the other spec's check ran and passed
     assert "STOP: nothing submitted" in done.stdout
     assert not (tmp_path / "s" / "argv").exists()
 
