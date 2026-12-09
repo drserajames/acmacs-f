@@ -1137,3 +1137,21 @@ def test_sections_none_changes_the_record_not_the_drawing(tmp_path):
     hz = json.loads((tmp_path / "hz.i7.json").read_text())["tree"]["sections"]
     none = json.loads((tmp_path / "none.i7.json").read_text())["tree"]["sections"]
     assert hz and none == []
+
+
+def test_year_only_hide_reaches_the_layout_through_arrange(tmp_path):
+    """Q522 (c): the switch must survive arrange(), which rebuilds HideRules.
+
+    arrange() rebuilds the rules to fold in the round's named overrides. It once did so
+    positionally, which dropped any rule added to HideRules after keep_ids while the round
+    config still accepted it — a figure that silently ignored the setting. Pin it here.
+    """
+    from af.tree.draw.layout import HideRules
+
+    tree = standard_tree()
+    leaves = [i for i in range(len(tree.parent)) if tree.is_leaf(i)]
+    tree.date_precision[leaves[0]] = "year"
+    cfg = config(hide=HideRules(year_only=True))
+    report = make_figure(tree, PARENTS, cfg, tmp_path / "y.pdf", {})
+    assert report["hidden"]["year-only date"] == 1
+    assert report["rows"] == 49

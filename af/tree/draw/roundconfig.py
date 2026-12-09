@@ -140,6 +140,11 @@ class SubtypeTrees:
     # hide_min_edge_reason.
     hide_min_edge: float | None = None
     hide_min_edge_reason: str = ""
+    # Hide every leaf whose date_precision is "year" (HideRules.year_only). Track N sets it
+    # (Q522 (c), Sarah 9 Dec 2026); V and V2 leave it off so their pages keep matching the
+    # shipped ones. Needs hide_year_only_reason. A setting that hides no leaf is an error.
+    hide_year_only: bool = False
+    hide_year_only_reason: str = ""
     # Draw only the leaves listed in this file (HideRules.keep_ids): one leaf id per line, "#"
     # comments; every other leaf is hidden and counted. Relative to this file; needs
     # keep_leaves_reason.
@@ -303,6 +308,8 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
         raise RoundTreesError(f"{subtype}: sections set without a sections_reason")
     if c.hide_min_edge is not None and not c.hide_min_edge_reason.strip():
         raise RoundTreesError(f"{subtype}: hide_min_edge set without a hide_min_edge_reason")
+    if c.hide_year_only and not c.hide_year_only_reason.strip():
+        raise RoundTreesError(f"{subtype}: hide_year_only set without a hide_year_only_reason")
     if c.keep_leaves is not None and not c.keep_leaves_reason.strip():
         raise RoundTreesError(f"{subtype}: keep_leaves set without a keep_leaves_reason")
     keep = read_keep_leaves(subtype, c.keep_leaves) if c.keep_leaves is not None else None
@@ -317,6 +324,7 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
             flag_reasons=frozenset(c.hide_flags),
             names=frozenset(r.name for r in c.hide_leaves),
             keep_ids=keep,
+            year_only=c.hide_year_only,
         ),
         overrides=load_overrides(overrides, subtype),
         dash_bars=[

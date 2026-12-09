@@ -27,9 +27,14 @@ class HideRuleError(ValueError):
 class HideRules:
     """What is not drawn. Everything here is counted in :class:`Layout.hidden`.
 
-    Year-only dates are not a hide rule: such a leaf is drawn, and only its month-matrix bar is
-    left out (:mod:`.timeseries`), because a year-only date stored as 1 January would put it in
-    the wrong month.
+    ``year_only``: hide every leaf whose ``date_precision`` is ``"year"``. OFF by default, and
+    deliberately so: the same code draws the Track V and V2 pages, which must keep matching the
+    shipped pages, and those draw year-only leaves. Track N switches it on (Q522 (c), Sarah,
+    9 Dec 2026), because af expands a year-only date to 1 January, which lands the leaf in a month
+    it was not collected in — on Feb N's h1 page, 426 of them in January 2025 alone. Where the
+    switch is off the older behaviour stands: the leaf is drawn and only its month-matrix bar is
+    left out (:mod:`.timeseries`), for the same reason. Month-precision leaves are a separate and
+    larger set and are never hidden by this rule.
     ``keep_ids``: when given, only these leaves (by leaf id) are drawn; every other leaf is hidden
     and counted. For a page that must draw another tree's leaf set from a larger tree (a Track V
     page drawing the shipped page's leaves). Checked first, so its count is every leaf outside the
@@ -47,6 +52,7 @@ class HideRules:
     names: frozenset[str] = frozenset()
     flag_reasons: frozenset[str] = frozenset()
     keep_ids: frozenset[str] | None = None
+    year_only: bool = False
 
 
 @dataclass
@@ -80,6 +86,8 @@ def shown_leaves(
     leaf = np.array([tree.is_leaf(i) for i in range(n)])
     counts = {"not in keep list": 0} if rules.keep_ids is not None else {}
     counts.update({"long branch": 0, "named override": 0})
+    if rules.year_only:
+        counts["year-only date"] = 0
     counts.update({f"flag: {r}": 0 for r in sorted(rules.flag_reasons)})
     flags = flags or {}
     names = {tree.name[i] for i in range(n) if leaf[i]}
@@ -103,6 +111,8 @@ def shown_leaves(
             counts["not in keep list"] += 1
         elif under_long[i]:
             counts["long branch"] += 1
+        elif rules.year_only and tree.date_precision[i] == "year":
+            counts["year-only date"] += 1
         elif tree.name[i] in rules.names:
             counts["named override"] += 1
         elif hit := sorted(rules.flag_reasons & set(flags.get(str(tree.leaf_id[i]), []))):
@@ -110,6 +120,8 @@ def shown_leaves(
         else:
             continue
         shown[i] = False
+    if rules.year_only and not counts["year-only date"]:
+        raise HideRuleError("year-only hide rule matches no leaf")
     if rules.min_edge is not None and not under_long[leaf].any():
         raise HideRuleError(f"long-branch rule (edge >= {rules.min_edge}) matches no leaf")
     all_reasons = {r for reasons in flags.values() for r in reasons}

@@ -235,3 +235,46 @@ def test_shipped_defaults_carry_the_agreed_values(tmp_path):
     broken.write_text(shipped.read_text().replace("min_window_leaves", "min_window_leafs"))
     with pytest.raises(ConfigError):
         load_defaults(broken)
+
+
+def test_year_only_rule_hides_those_leaves_and_counts_them():
+    """Q522 (c), Sarah 9 Dec 2026: Track N hides year-precision leaves; a real 1 January stays."""
+    t = build(
+        inner(
+            leaf(1, "X", date="2025-01-01", precision="year"),
+            leaf(2, "X", date="2025-01-01", precision="day"),
+            leaf(3, "X", date="2025-03-15", precision="month"),
+        )
+    )
+    lay = compute_layout(t, HideRules(year_only=True))
+    assert lay.hidden["year-only date"] == 1
+    assert lay.n_rows == 2  # the real 1 January and the month-precision leaf are still drawn
+
+
+def test_year_only_rule_is_off_by_default():
+    """V and V2 pages must keep matching the shipped ones, which draw year-only leaves."""
+    t = build(inner(leaf(1, "X", precision="year"), leaf(2, "X")))
+    lay = compute_layout(t, HideRules())
+    assert lay.n_rows == 2 and "year-only date" not in lay.hidden
+
+
+def test_year_only_rule_matching_no_leaf_is_an_error():
+    t = build(inner(leaf(1, "X"), leaf(2, "X")))
+    with pytest.raises(HideRuleError, match="year-only hide rule matches no leaf"):
+        compute_layout(t, HideRules(year_only=True))
+
+
+def test_keep_list_and_long_branch_come_before_the_year_only_rule():
+    """Counts are per rule and never double-counted (09, 9 Dec 2026)."""
+    t = build(
+        inner(
+            inner(leaf(1, "X", precision="year"), leaf(2, "X", precision="year"), edge=0.5),
+            leaf(3, "X", precision="year"),
+            leaf(4, "X"),
+        )
+    )
+    keep = frozenset({"EPI_ISL_0000001", "EPI_ISL_0000002", "EPI_ISL_0000003", "EPI_ISL_0000004"})
+    lay = compute_layout(t, HideRules(min_edge=0.1, year_only=True, keep_ids=keep))
+    assert lay.hidden["long branch"] == 2  # not counted again as year-only
+    assert lay.hidden["year-only date"] == 1
+    assert lay.n_rows == 1
