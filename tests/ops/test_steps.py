@@ -16,9 +16,11 @@ from af.ops.steps import (
     ORDERS,
     SUBMITTED,
     Node,
+    SubmitError,
+    job_args,
     main,
     plan_steps,
-    submit_script,
+    submit_jobs,
     verdict,
 )
 
@@ -111,6 +113,7 @@ def test_every_plan_submits_a_job_after_the_jobs_it_needs(order, ahead) -> None:
 # the site script, under a fake scheduler that keeps what it was asked
 
 FAKE_SBATCH = """#!/bin/bash
+cd {dir}
 c=$(cat count 2>/dev/null || echo 100); c=$((c + 1)); echo $c > count
 for a in "$@"; do printf '%s\\t' "$a"; done >> argv; echo >> argv
 case " $* " in *" --job-name=t-{fail} "*) echo "sbatch: error: refused" >&2; exit 1;; esac
@@ -118,27 +121,24 @@ echo "$c;o"
 """
 
 
-def submit(tmp_path: Path, plan: list[Node], fail: str = "-") -> subprocess.CompletedProcess:
+def submit(tmp_path: Path, plan: list[Node], monkeypatch, fail: str = "-") -> list[str]:
+    """submit_jobs under a fake sbatch (and scancel) that keeps what it was asked."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, text in (("sbatch", FAKE_SBATCH.replace("{fail}", fail)),
-                       ("scancel", '#!/bin/bash\necho "$@" >> scancelled\n')):  # fmt: skip
+    fakes = {
+        "sbatch": FAKE_SBATCH.replace("{dir}", str(tmp_path)).replace("{fail}", fail),
+        "scancel": f'#!/bin/bash\necho "$@" >> {tmp_path}/scancelled\n',
+    }
+    for name, text in fakes.items():
         (bin_dir / name).write_text(text)
         (bin_dir / name).chmod(0o755)
-    script = submit_script(
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    return submit_jobs(
         plan,
         prefix="t",
         options=lambda n: ["--cpus-per-task=1" if n.arm == "choose" else "--cpus-per-task=16"],
-        command=lambda n: f"python -m af.ops.job spec.toml --step {n.step} --arm {n.arm}",
-    )
-    (tmp_path / "submit.sh").write_text(script)
-    return subprocess.run(
-        ["/bin/bash", "submit.sh"],
-        cwd=tmp_path,
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
-        capture_output=True,
-        text=True,
-        check=False,
+        command=lambda n: f"python -m af.ops.job spec.toml {' '.join(job_args(n))}",
+        jobs_file=tmp_path / JOBS_FILE,
     )
 
 
@@ -168,11 +168,9 @@ def run_queue(subs: list[tuple[str, str, list[str]]], fails: set[str]) -> dict[s
     return state
 
 
-def test_the_script_submits_each_job_after_the_ids_it_needs(tmp_path) -> None:
+def test_each_job_is_submitted_after_the_ids_it_needs(tmp_path, monkeypatch) -> None:
     plan = plan_steps(2)
-    done = submit(tmp_path, plan)
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.rstrip().endswith(f"{SUBMITTED} 8 of 8")
+    assert submit(tmp_path, plan, monkeypatch)[-1] == f"{SUBMITTED} 8 of 8"
     subs = submissions(tmp_path)
     ids = {name: job_id for job_id, name, _ in subs}
     assert [name for _, name, _ in subs] == names(plan)
@@ -181,11 +179,13 @@ def test_the_script_submits_each_job_after_the_ids_it_needs(tmp_path) -> None:
     assert (tmp_path / JOBS_FILE).read_text().splitlines()[1] == f"scr-0001 {ids['scr-0001']}"
 
 
-def test_a_failed_arm_cancels_what_needs_it_and_the_resubmission_is_the_rest(tmp_path) -> None:
+def test_a_failed_arm_cancels_what_needs_it_and_the_resubmission_is_the_rest(
+    tmp_path, monkeypatch
+) -> None:
     """Q532 end to end: one arm fails; the scheduler cancels exactly the jobs downstream of it;
     planned again from what was made, the chain is those jobs and no other."""
     plan = plan_steps(3)
-    assert submit(tmp_path, plan).returncode == 0
+    submit(tmp_path, plan, monkeypatch)
     state = run_queue(submissions(tmp_path), fails={"scr-0002"})
     lost = {n for n, s in state.items() if s != "COMPLETED"}
     assert lost == {
@@ -201,15 +201,12 @@ def test_a_failed_arm_cancels_what_needs_it_and_the_resubmission_is_the_rest(tmp
     assert after(again)["choose-0002"] == ("scr-0002",)
 
 
-def test_a_refused_submission_cancels_everything_already_queued(tmp_path) -> None:
+def test_a_refused_submission_cancels_everything_already_queued(tmp_path, monkeypatch) -> None:
     """All or nothing: half a chain in the queue would run steps whose successors nothing
     submits."""
-    done = submit(tmp_path, plan_steps(2), fail="inc-0002")
-    assert done.returncode == 3
-    assert "STOP: inc-0002: sbatch exit 1" in done.stdout
+    with pytest.raises(SubmitError, match="inc-0002: sbatch exit 1.*cancelled the 5 job"):
+        submit(tmp_path, plan_steps(2), monkeypatch, fail="inc-0002")
     assert (tmp_path / "scancelled").read_text().split() == ["101", "102", "103", "104", "105"]
-    assert "cancelled the 5 job(s) submitted" in done.stdout
-    assert SUBMITTED not in done.stdout
 
 
 # ----------------------------------------------------------------------

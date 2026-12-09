@@ -73,3 +73,53 @@ def test_bad_step_arguments_are_refused(tmp_path, args) -> None:
     spec = make_chain(tmp_path)
     with pytest.raises(SystemExit):
         job.main([str(spec), *args])
+
+
+def test_submit_plans_on_the_site_and_a_resubmission_is_the_rest(tmp_path, monkeypatch) -> None:
+    """``python -m af.ops.steps submit`` as the site runs it, under a fake sbatch: the recorded
+    jobs are then run in order as the scheduler would. Half way, the rest are lost (as when an
+    arm fails and the scheduler cancels what needed it); submitted again, the plan is what the
+    work area does not hold (af.chain.arms.made_jobs, Q532), and the chain publishes."""
+    import os
+    import subprocess
+    import sys
+
+    spec = make_chain(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sbatch").write_text(
+        f"#!/bin/bash\ncd {tmp_path}\n"
+        "c=$(cat count 2>/dev/null || echo 100); c=$((c + 1)); echo $c > count\n"
+        'for a in "$@"; do printf "%s\\0" "$a"; done > "argv-$c"\necho "$c"\n'
+    )
+    (bin_dir / "squeue").write_text("#!/bin/bash\n")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.chdir(tmp_path)
+    args = [
+        "submit", str(spec), "--scheduler", "slurm", "--prefix", "t", "--python", sys.executable,
+        "--order", "together", "--arm-options", "-c 1", "--choose-options", "-c 1",
+    ]  # fmt: skip
+    env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": os.pathsep.join(sys.path)}
+
+    def run_recorded(first: int, last: int) -> list[str]:
+        names = []
+        for c in range(first, last + 1):
+            argv = (tmp_path / f"argv-{c}").read_bytes().split(b"\0")[:-1]
+            wrap = argv[argv.index(b"--wrap") + 1].decode()
+            names.append(next(a.decode() for a in argv if a.startswith(b"--job-name=")))
+            done = subprocess.run(["/bin/bash", "-c", wrap], cwd=tmp_path, env=env, check=False,
+                                  capture_output=True, text=True)  # fmt: skip
+            assert done.returncode == 0 and "JOB EXIT=0" in done.stdout, done.stdout[-2000:]
+        return names
+
+    assert steps.main(args) == 0
+    jobs = steps.read_jobs(tmp_path / steps.JOBS_FILE)
+    assert [n for n, _ in jobs][:4] == ["first-0000", "scr-0001", "inc-0001", "choose-0001"]
+    run_recorded(101, 104)  # step 0 and step 1 made; the rest never ran
+    assert steps.main(args) == 0
+    again = [n for n, _ in steps.read_jobs(tmp_path / steps.JOBS_FILE)]
+    assert again == ["scr-0002", "inc-0002", "choose-0002", "publish"]
+    assert run_recorded(109, 112)[-1] == "--job-name=t-publish"
+    assert Store.open(tmp_path / "store").current("chains", CHAIN) is not None

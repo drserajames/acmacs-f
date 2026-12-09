@@ -134,32 +134,27 @@ reads."""
 SUBMITTED = "STEP JOBS SUBMITTED"
 
 
-def submit_script(
+class SubmitError(Exception):
+    """A submission stopped; every job it had submitted is cancelled."""
+
+
+def submit_jobs(
     plan: list[Node],
     *,
     prefix: str,
     options: Callable[[Node], list[str]],
     command: Callable[[Node], str],
-) -> str:
-    """The site side: one ``sbatch`` per job, in plan order, each naming its dependencies' ids.
+    jobs_file: Path,
+) -> list[str]:
+    """Run on the site: one ``sbatch`` per job, in plan order, each naming its dependencies' ids.
 
-    All or nothing: if any submission fails, every job this script submitted is cancelled and it
-    stops, so the queue never holds half a chain whose missing jobs nothing would make. The ids
-    go to :data:`JOBS_FILE` as they are given."""
-    q = shlex.quote
-    lines = [
-        "set -u",
-        f": > {JOBS_FILE}",
-        'submitted=""',
-        "n=0",
-    ]
+    All or nothing: if any submission fails, every job submitted here is cancelled and
+    :class:`SubmitError` says so, so the queue never holds half a chain whose missing jobs
+    nothing would make. The ids go to ``jobs_file`` as they are given."""
+    ids: dict[str, str] = {}
+    jobs_file.write_text("")
+    lines = []
     for node in plan:
-        var = _var(node.name)
-        dependency = (
-            [f"--dependency=afterok:{':'.join(f'${_var(a)}' for a in node.after)}"]
-            if node.after
-            else []
-        )
         argv = [
             "sbatch",
             "--parsable",
@@ -167,22 +162,25 @@ def submit_script(
             "--kill-on-invalid-dep=yes",
             *options(node),
         ]
-        # the dependency holds shell variables, so it is quoted apart from the rest
-        sbatch = " ".join([shlex.join(argv), *(f'"{d}"' for d in dependency)])
-        lines += [
-            f"out=$({sbatch} --wrap {q(command(node))}); rc=$?",
-            f"{var}=${{out%%;*}}",
-            f'case "${var}" in ""|*[!0-9]*) '
-            f'echo "STOP: {node.name}: sbatch exit $rc, output: $out"; '
-            '[ -n "$submitted" ] && scancel $submitted; '
-            'echo "STOP: cancelled the $n job(s) submitted: nothing of this chain is queued"; '
-            "exit 3;; esac",
-            f'submitted="$submitted ${var}"; n=$((n + 1))',
-            f'echo "{node.name} ${var}" >> {JOBS_FILE}',
-            f'echo "SUBMITTED {node.name} job ${var}"',
-        ]
-    lines += [f'echo "{SUBMITTED} $n of {len(plan)}"', ""]
-    return "\n".join(lines)
+        if node.after:
+            argv.append("--dependency=afterok:" + ":".join(ids[a] for a in node.after))
+        done = subprocess.run(
+            [*argv, "--wrap", command(node)], capture_output=True, text=True, check=False
+        )
+        job_id = done.stdout.strip().split(";")[0]
+        if done.returncode != 0 or not job_id.isdigit():
+            if ids:
+                subprocess.run(["scancel", *ids.values()], check=False)
+            said = (done.stdout + done.stderr).strip()
+            raise SubmitError(
+                f"{node.name}: sbatch exit {done.returncode}, output: {said}; cancelled the"
+                f" {len(ids)} job(s) submitted: nothing of this chain is queued"
+            )
+        ids[node.name] = job_id
+        with jobs_file.open("a") as out:
+            out.write(f"{node.name} {job_id}\n")
+        lines.append(f"SUBMITTED {node.name} job {job_id}")
+    return [*lines, f"{SUBMITTED} {len(ids)} of {len(plan)}"]
 
 
 FAILED_STATES = frozenset(
@@ -249,25 +247,75 @@ def _run(argv: list[str]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``python -m af.ops.steps status STEP-JOBS --scheduler slurm``: run on the site, read-only.
-    Exit 0 when the chain is done, 4 while it waits, 1 when it failed or was stopped, 5 when a
-    job's state is not known."""
+    """Run on the site, by the release's python, in the chain spec's remote directory.
+
+    ``status STEP-JOBS --scheduler S``: read-only. Exit 0 when the chain is done, 4 while it
+    waits, 1 when it failed or was stopped, 5 when a job's state is not known.
+
+    ``submit SPEC --scheduler S --prefix P --python PY --order O [--scratch-ahead-from K]
+    --arm-options "..." --choose-options "..."``: plans the jobs still to run from the work area
+    (af.ops.chainjob.step_state) and submits them (:func:`submit_jobs`). Refuses while any job
+    named ``P-*`` of ours is queued or running: a second submission would map the same arms
+    twice. Exit 0 when every job was submitted, 3 when it stopped."""
     parser = argparse.ArgumentParser(prog="python -m af.ops.steps")
-    parser.add_argument("command", choices=["status"])
-    parser.add_argument("jobs", type=Path)
-    parser.add_argument("--scheduler", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+    st = sub.add_parser("status")
+    st.add_argument("jobs", type=Path)
+    st.add_argument("--scheduler", required=True)
+    su = sub.add_parser("submit")
+    su.add_argument("spec", type=Path)
+    su.add_argument("--scheduler", required=True)
+    su.add_argument("--prefix", required=True)
+    su.add_argument("--python", required=True)
+    su.add_argument("--order", required=True, choices=ORDERS)
+    su.add_argument("--scratch-ahead-from", type=int)
+    su.add_argument("--arm-options", required=True, help="sbatch options of first/inc/scr/publish")
+    su.add_argument("--choose-options", required=True, help="sbatch options of choose")
     args = parser.parse_args(argv)
+    if args.command == "status":
+        try:
+            lines, state = status(args.jobs, scheduler_for(args.scheduler), _run)
+        except (OSError, ValueError) as error:
+            print(f"STOP: {error}")
+            return 2
+        print("\n".join(lines))
+        return EXIT[state]
     try:
-        lines, state = status(args.jobs, scheduler_for(args.scheduler), _run)
-    except (OSError, ValueError) as error:
+        lines = _submit(args)
+    except (SubmitError, ValueError) as error:
         print(f"STOP: {error}")
-        return 2
+        return 3
     print("\n".join(lines))
-    return EXIT[state]
+    return 0
 
 
-def _var(name: str) -> str:
-    return "j_" + name.replace("-", "_")
+def _submit(args: argparse.Namespace) -> list[str]:
+    from af.ops import chainjob
+
+    queued = [
+        row.split("\t")[1]
+        for row in _run(["/bin/sh", "-c", scheduler_for(args.scheduler).our_queue()]).splitlines()
+        if "\t" in row and row.split("\t")[1].startswith(f"{args.prefix}-")
+    ]
+    if queued:
+        raise SubmitError(f"jobs of this chain are queued or running: {', '.join(queued)}")
+    spec = chainjob.load_chain_spec(args.spec)
+    n, made = chainjob.step_state(spec)
+    plan = plan_steps(
+        n - 1, made=made, scratch_ahead_from=args.scratch_ahead_from, order=args.order
+    )
+    arm, choose = shlex.split(args.arm_options), shlex.split(args.choose_options)
+
+    def options(node: Node) -> list[str]:
+        return [*(choose if node.arm == CHOOSE else arm), "-o", f"{node.name}-%j.out"]
+
+    def command(node: Node) -> str:
+        job = shlex.join([args.python, "-m", "af.ops.job", args.spec.name, *job_args(node)])
+        return f'{job}; rc=$?; echo "JOB EXIT=$rc"; exit $rc'  # the scheduler records it
+
+    head = f"PLAN {len(plan)} job(s): steps 0..{n - 1}, {len(made)} made, order {args.order}"
+    return [head, *submit_jobs(plan, prefix=args.prefix, options=options, command=command,
+                               jobs_file=Path(JOBS_FILE))]  # fmt: skip
 
 
 def _submission_order(nodes: list[Node], order: str) -> list[Node]:

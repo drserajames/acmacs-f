@@ -409,6 +409,28 @@ CHAIN_ARM = {"first": "first", "inc": "incremental", "scr": "scratch", "choose":
 """af.ops.steps' job arms as ``python -m af.chain --arm`` names them; ``publish`` is :func:`run`."""
 
 
+def step_state(spec: ChainJobSpec) -> tuple[int, frozenset[str]]:
+    """How many steps the chain has, and which of its jobs the work area already holds
+    (af.chain.arms.n_steps, made_jobs). Read on the site, where the store and the work area are:
+    a seeded chain's step count needs its seed, and a resubmission plans only what is not made
+    (Q532). Writes nothing there: the store's tables are made into charts in a temporary
+    directory (the same bytes, so the arms' recorded table hashes still match), and a missing
+    work area means nothing is made."""
+    import tempfile
+
+    from af.chain.arms import made_jobs, n_steps
+    from af.chain.config import load_chain_config
+
+    settings = _run_settings(spec)
+    work = settings.paths.work
+    root = work / "chains" / spec.dataset
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = load_chain_config(spec.chain, Path(tmp), settings.paths.store)
+        if not ((work / WORK_FILE).is_file() and root.is_dir()):
+            return n_steps(cfg), frozenset()
+        return n_steps(cfg), frozenset(made_jobs(cfg, root))
+
+
 def run_step(spec: ChainJobSpec, step: int, arm: str) -> None:
     """One job of a chain sent as per-step jobs (af.ops.steps): step ``step``'s ``arm``, through
     af.chain's own ``--step/--arm``, which refuses an arm whose previous step is not made and a
