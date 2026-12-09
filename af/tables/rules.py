@@ -268,6 +268,17 @@ class Rules:
             if tags.exists()
             else RuleTable.empty(tags, tag_scope)
         )
+        # Tags a person adds to an antigen's identity that the lab never wrote
+        # (af.tables.antigen_tags): one preparation of a strain told apart from another the lab
+        # writes identically. Absent: none are added.
+        anns = directory / "antigen_annotations.tsv"
+        ann_scope = ("lab", "subtype")
+        ann_required = ("kind", "pattern", "passage", "rows", "date_from", "date_to", "annotation")
+        self.antigen_annotations = (
+            RuleTable(anns, scope=ann_scope, required=ann_required)
+            if anns.exists()
+            else RuleTable.empty(anns, ann_scope)
+        )
         # Workbooks not read, each with its decision (af.tables.update): a held exclusion is
         # listed with its evidence in every run, never silent. Absent: none are.
         held = directory / "excluded_tables.tsv"
@@ -284,6 +295,10 @@ class Rules:
             else RuleTable.empty(imports, ("lab",))
         )
         self._check_alias_canonicals()
+        from . import antigen_tags
+
+        if problems := antigen_tags.check(self.antigen_annotations):
+            raise ValueError("; ".join(problems))
 
     def _check_source_names(self) -> None:
         """A source path stays inside its folder entry's root, and a read name is a plain,
@@ -329,6 +344,7 @@ class Rules:
             self.source_names,
             self.id_shapes,
             self.identity_tags,
+            self.antigen_annotations,
             self.excluded_tables,
             self.ace_imports,
             self.titre_tokens,
