@@ -2,20 +2,39 @@
 
 from __future__ import annotations
 
+import datetime
+from collections import Counter
+from typing import Any
+
 import pytest
 
 from af.clades.sequence import AlignedSequence, GapSupport
+from af.geo.colours import BASIS_SIGNATURE, NOT_SEQUENCED
 from af.geo.signature_table import (
+    STATE_NO_SIGNATURE_ROW,
+    STATE_UNRESOLVED,
     Condition,
+    SignatureRow,
+    SignatureTable,
     SignatureTableError,
     read_table,
     read_tables,
+    signature_styles,
 )
+from af.serology.joins import PreparationSequence, TiedSequence
+from af.serology.query import Preparation
 
 # position:          1234567
 PLAIN = AlignedSequence(amino_acids="KDEARNT")
 DELETED = AlignedSequence(amino_acids="KD-ARNT")
 UNREADABLE = AlignedSequence(amino_acids="KDXARNT")
+
+
+def matched(read: SignatureTable, sequence: AlignedSequence) -> SignatureRow:
+    """The row a sequence matches, where a test means it to match one."""
+    row = read.row_for(sequence)
+    assert row is not None
+    return row
 
 
 def table(*rows: dict[str, str], default: dict[str, str] | None = None) -> dict[str, object]:
@@ -30,7 +49,7 @@ def table(*rows: dict[str, str], default: dict[str, str] | None = None) -> dict[
 def test_a_row_matches_when_every_locus_matches() -> None:
     read = read_table("x", table({"aa": "1K 3E", "fill": "#111111", "label": "one"}))
     assert read.row_for(PLAIN) is not None
-    assert read.row_for(PLAIN).label == "one"
+    assert matched(read, PLAIN).label == "one"
 
 
 def test_a_row_does_not_match_when_one_locus_differs() -> None:
@@ -46,18 +65,18 @@ def test_the_last_matching_row_wins_not_the_first() -> None:
             {"aa": "3E", "fill": "#222222", "label": "late"},
         ),
     )
-    assert read.row_for(PLAIN).label == "late"
+    assert matched(read, PLAIN).label == "late"
 
 
 def test_a_deletion_is_a_residue_a_row_can_require() -> None:
     read = read_table("x", table({"aa": "3-", "fill": "#111111", "label": "deleted"}))
-    assert read.row_for(DELETED).label == "deleted"
+    assert matched(read, DELETED).label == "deleted"
     assert read.row_for(PLAIN) is None
 
 
 def test_a_negated_locus_matches_only_a_readable_other_residue() -> None:
     read = read_table("x", table({"aa": "!3-", "fill": "#111111", "label": "not deleted"}))
-    assert read.row_for(PLAIN).label == "not deleted"
+    assert matched(read, PLAIN).label == "not deleted"
     assert read.row_for(DELETED) is None
     # X is "cannot say": absence is not established, so the row must not match
     assert read.row_for(UNREADABLE) is None
@@ -82,15 +101,15 @@ def test_the_catch_all_row_matches_any_sequence_and_can_be_overridden() -> None:
             {"aa": "1K", "fill": "#222222", "label": "specific"},
         ),
     )
-    assert read.row_for(PLAIN).label == "specific"
-    assert read.row_for(AlignedSequence(amino_acids="QQQQQQQ")).label == "sequenced"
+    assert matched(read, PLAIN).label == "specific"
+    assert matched(read, AlignedSequence(amino_acids="QQQQQQQ")).label == "sequenced"
 
 
 def test_a_transparent_fill_means_outline_only() -> None:
     read = read_table(
         "x", table({"aa": "1K", "fill": "transparent", "outline": "black", "label": "ring"})
     )
-    row = read.row_for(PLAIN)
+    row = matched(read, PLAIN)
     assert row.fill is None
     assert row.outline == "black"
     assert row.outline_width is None
@@ -115,7 +134,7 @@ def test_a_nucleotide_locus_is_tested_against_the_nucleotides() -> None:
     # AAA TTT -> K F; the nucleotide at position 2 is A, not T
     coding = AlignedSequence.from_nucleotides("AAATTT")
     assert read.row_for(coding) is None
-    assert read.row_for(AlignedSequence.from_nucleotides("ATATTT")).label == "nuc"
+    assert matched(read, AlignedSequence.from_nucleotides("ATATTT")).label == "nuc"
 
 
 def test_a_nucleotide_locus_is_unreadable_when_there_are_no_nucleotides() -> None:
@@ -164,3 +183,101 @@ def test_every_subtype_of_a_file_is_read() -> None:
 def test_a_condition_prints_as_the_report_writes_it() -> None:
     assert str(Condition("aa", 163, "-", absent=True)) == "!163-"
     assert str(Condition("aa", 145, "R")) == "145R"
+
+
+# --- styling preparations from a table (sequences, names and ids here are invented) ---
+
+
+def prep(name: str) -> Preparation:
+    day = datetime.date(2021, 1, 9)
+    return Preparation("A(H3N2)", "", name, "", (), "E3", day, "LABX", day)
+
+
+def key(p: Preparation) -> tuple[str, str, str, tuple[str, ...], str]:
+    return (p.subtype, p.name, p.reassortant, p.annotations, p.passage)
+
+
+ONE_ROW = {
+    "apply": [
+        {"aa": "1K", "fill": "#111111", "label": "one"},
+        {"aa": "2D", "fill": "#222222", "label": "two"},
+    ]
+}
+
+
+def styles_for(
+    links: dict[Any, PreparationSequence], sequences: dict[str, AlignedSequence]
+) -> tuple[Any, Any]:
+    read = read_table("x", ONE_ROW)
+    return signature_styles(links, lambda epi, acc: sequences.get(epi), read)
+
+
+def test_a_dot_takes_its_row_label_fill_and_basis() -> None:
+    p = prep("A-1")
+    links = {key(p): PreparationSequence("EPI_1", "ACC1", None, "exact", conflict=False)}
+    style, counts = styles_for(links, {"EPI_1": AlignedSequence("KDEARNT")})
+    dot = style(p)
+    assert (dot.label, dot.colour, dot.basis) == ("two", "#222222", BASIS_SIGNATURE)
+    assert counts.coloured == Counter({"two": 1})
+    assert counts.basis == Counter({BASIS_SIGNATURE: 1})
+
+
+def test_a_preparation_with_no_sequence_is_counted_not_coloured() -> None:
+    p = prep("A-1")
+    style, counts = styles_for({}, {})
+    assert style(p).state == NOT_SEQUENCED.state
+    assert counts.uncoloured == Counter({"no sequence": 1})
+
+
+def test_a_preparation_whose_sequence_is_not_aligned_is_counted() -> None:
+    p = prep("A-1")
+    links = {key(p): PreparationSequence("EPI_1", "ACC1", None, "exact", conflict=False)}
+    style, counts = styles_for(links, {})
+    assert style(p).label == ""
+    assert counts.uncoloured == Counter({"no aligned sequence": 1})
+
+
+def test_a_sequence_matching_no_row_is_counted_under_its_own_state() -> None:
+    p = prep("A-1")
+    links = {key(p): PreparationSequence("EPI_1", "ACC1", None, "exact", conflict=False)}
+    style, counts = styles_for(links, {"EPI_1": AlignedSequence("QQQQQQQ")})
+    assert style(p).state == STATE_NO_SIGNATURE_ROW
+    assert counts.uncoloured == Counter({STATE_NO_SIGNATURE_ROW: 1})
+
+
+def test_tied_candidates_reaching_one_row_colour_the_dot() -> None:
+    p = prep("A-1")
+    tied = (TiedSequence("EPI_1", "ACC1", None), TiedSequence("EPI_2", "ACC2", None))
+    links = {key(p): PreparationSequence(None, None, None, "", conflict=False, tied=tied)}
+    style, counts = styles_for(
+        links, {"EPI_1": AlignedSequence("KDEARNT"), "EPI_2": AlignedSequence("ADEARNT")}
+    )
+    assert style(p).label == "two"
+    assert counts.coloured == Counter({"two": 1})
+
+
+def test_tied_candidates_reaching_different_rows_leave_the_dot_uncoloured() -> None:
+    p = prep("A-1")
+    tied = (TiedSequence("EPI_1", "ACC1", None), TiedSequence("EPI_2", "ACC2", None))
+    links = {key(p): PreparationSequence(None, None, None, "", conflict=False, tied=tied)}
+    style, counts = styles_for(
+        links, {"EPI_1": AlignedSequence("KQQQQQQ"), "EPI_2": AlignedSequence("QDQQQQQ")}
+    )
+    assert style(p).state == STATE_UNRESOLVED
+    assert counts.uncoloured == Counter({STATE_UNRESOLVED: 1})
+
+
+def test_a_preparation_is_counted_once_however_often_it_is_styled() -> None:
+    p = prep("A-1")
+    links = {key(p): PreparationSequence("EPI_1", "ACC1", None, "exact", conflict=False)}
+    style, counts = styles_for(links, {"EPI_1": AlignedSequence("KDEARNT")})
+    for _ in range(3):
+        assert style(p).label == "two"
+    assert counts.coloured == Counter({"two": 1})
+
+
+def test_a_key_may_be_given_instead_of_a_preparation() -> None:
+    p = prep("A-1")
+    links = {key(p): PreparationSequence("EPI_1", "ACC1", None, "exact", conflict=False)}
+    style, _ = styles_for(links, {"EPI_1": AlignedSequence("KDEARNT")})
+    assert style(key(p)).label == "two"

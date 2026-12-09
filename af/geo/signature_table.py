@@ -16,13 +16,16 @@ Three rules of the shipped form, each of which changes a page if got wrong:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from af.clades.coordinates import Alphabet
 from af.clades.sequence import AlignedSequence, Evidence
 from af.clades.substitution import parse_token
+from af.geo.colours import BASIS_SIGNATURE, NOT_SEQUENCED, ColourCounts, DotStyle
+from af.serology.joins import PreparationKey, PreparationSequence, TiedSequence
+from af.serology.query import Preparation
 
 #: a fill of this colour means "draw the outline only"
 TRANSPARENT = "transparent"
@@ -166,3 +169,66 @@ def read_table(subtype: str, table: Mapping[str, Any], source: str = "") -> Sign
 def read_tables(tables: Mapping[str, Any], source: str = "") -> dict[str, SignatureTable]:
     """Every subtype's table from one extracted report file."""
     return {subtype: read_table(subtype, table, source) for subtype, table in tables.items()}
+
+
+#: a preparation whose sequence is known but matches no row of the table
+STATE_NO_SIGNATURE_ROW = "no signature row matches"
+#: a preparation whose rows or tied candidates reach different rows of the table
+STATE_UNRESOLVED = "rows or tied sequences reach different rows"
+
+
+def signature_styles(
+    sequences_of: Mapping[PreparationKey, PreparationSequence],
+    aligned: Callable[[str, str], AlignedSequence | None],
+    table: SignatureTable,
+) -> tuple[Callable[[Preparation | PreparationKey], DotStyle], ColourCounts]:
+    """Each preparation's dot style from one signature table, and the counts kept on the way.
+
+    Shaped like :func:`af.geo.colours.dot_styles` so a round can be drawn either way, but it
+    resolves a preparation's candidates WITHOUT clade evidence: a table names no clade, so
+    "which clade does the tree support" cannot decide anything here. Candidates that reach the
+    same row agree; candidates that reach different rows leave the dot uncoloured and counted,
+    rather than one being picked by a rule that belongs to the clade path.
+    """
+    counts = ColourCounts()
+    cache: dict[PreparationKey, DotStyle] = {}
+
+    def style(prep: Preparation | PreparationKey) -> DotStyle:
+        key = prep if isinstance(prep, tuple) else prep.key()
+        if key not in cache:
+            cache[key], reason = _style(key)
+            if cache[key].label:
+                counts.coloured[cache[key].label] += 1
+                counts.basis[cache[key].basis] += 1
+            elif reason:
+                counts.uncoloured[reason] += 1
+        return cache[key]
+
+    def _style(key: PreparationKey) -> tuple[DotStyle, str]:
+        linked = sequences_of.get(key)
+        if linked is None:
+            return NOT_SEQUENCED, "no sequence"
+        candidates: tuple[PreparationSequence | TiedSequence, ...]
+        if linked.tied:
+            candidates = linked.tied
+        elif linked.conflict:
+            candidates = linked.alternatives
+        else:
+            candidates = (linked,)
+        results = {_one(record) for record in candidates}
+        if len(results) == 1:
+            return results.pop()
+        return DotStyle("", None, state=STATE_UNRESOLVED), STATE_UNRESOLVED
+
+    def _one(record: PreparationSequence | TiedSequence) -> tuple[DotStyle, str]:
+        if record.epi_isl is None or record.accession is None:
+            return NOT_SEQUENCED, "no sequence"
+        sequence = aligned(record.epi_isl, record.accession)
+        if sequence is None:
+            return NOT_SEQUENCED, "no aligned sequence"
+        row = table.row_for(sequence)
+        if row is None:
+            return DotStyle("", None, state=STATE_NO_SIGNATURE_ROW), STATE_NO_SIGNATURE_ROW
+        return DotStyle(row.label, row.fill, BASIS_SIGNATURE), ""
+
+    return style, counts
