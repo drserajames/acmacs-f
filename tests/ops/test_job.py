@@ -259,3 +259,40 @@ def test_from_scratch_needs_a_target_and_no_trunk_pairs_on_a_starting_tree() -> 
     assert spec([], target="new").from_scratch
     with pytest.raises(ValueError, match="never with previous"):
         spec([], previous="a" * 16, target="new")
+
+
+@pytest.mark.parametrize("inner", ["none", "chain"])
+def test_a_terminated_job_exits_143_through_run_main(tmp_path, inner: str) -> None:
+    """SIGTERM (a scheduler cancel or time limit) stops ``python -m af.ops.job`` as it stops
+    ``python -m af.chain``: "Exiting with 143" and that status. Before, with the chain's own
+    handler active ("chain"), it was a bare Terminated traceback and status 1; outside it
+    ("none"), an instant kill that ran no ``finally``."""
+    import subprocess
+    import sys
+
+    sleep = (
+        "    with signals_as_exceptions():\n        time.sleep(30)\n"
+        if inner == "chain"
+        else "    time.sleep(30)\n"
+    )
+    script = (
+        "import os, signal, time\n"
+        "import af.ops.job as job\n"
+        "from af.run.job import signals_as_exceptions\n"
+        "def main(argv=None):\n"
+        "  try:\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        f"{sleep}"
+        "    return 0\n"
+        "  finally:\n"
+        "    print('FINALLY RAN', flush=True)\n"
+        "job.main = main\n"
+        "job.entry()\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert done.returncode == 143, done.stdout + done.stderr
+    assert "FINALLY RAN" in done.stdout
+    assert "terminated by SIGTERM" in done.stderr and "Exiting with 143" in done.stderr
+    assert "Traceback" not in done.stderr

@@ -49,7 +49,7 @@ import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from af.store import Store, StoreError, busy
 from af.store.ref import StoreRef
@@ -401,11 +401,29 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def entry() -> NoReturn:
+    """``python -m af.ops.job``: :func:`main` with SIGTERM, SIGHUP and Ctrl-C stopping it at once.
+
+    As ``python -m af.chain`` does (af.run.job.run_main): the scheduler's SIGTERM, at a cancel
+    or a time limit, gives "Exiting with 143" and that status after any store publish in flight
+    has finished (its grace), instead of a bare "Terminated" traceback and status 1 while the
+    interpreter waits on step threads inside uninterruptible C++ calls. The signals are
+    exceptions for the whole job, the af.ops checks and publish included, not only inside the
+    chain."""
+    from af.run.job import run_main, signals_as_exceptions
+
+    def guarded() -> int:
+        with signals_as_exceptions():
+            return main()
+
+    run_main(guarded)
+
+
 if __name__ == "__main__":
     # ``python -m af.ops.job`` runs this file as ``__main__``, a second copy of the module, while
     # chainjob raises the JobError of ``af.ops.job``. This copy's main would catch only its own
     # JobError, a different class, so every chain refusal escaped as a traceback with no STOP
-    # line. The imported main catches the class that chainjob raises.
-    from af.ops.job import main as _main
+    # line. The imported entry runs the main that catches the class chainjob raises.
+    from af.ops.job import entry as _entry
 
-    sys.exit(_main())
+    _entry()
