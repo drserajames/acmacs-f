@@ -47,19 +47,6 @@ from af.util.config import load_config
 
 CHOSEN_PROVENANCE = "chosen.ace.provenance.json"  # a step's build record (af.chain.engine CHOSEN)
 
-DISTINCT = "distinct"
-POOL = "pool"
-REPEAT_ROWS = (DISTINCT, POOL)
-"""``[tables] repeat_rows``, how two antigen rows of one test with one identity become points
-(af.chain.tables): the first is the default, as af built them before pooling (Sarah, Q554 and
-Q555 a)."""
-
-
-def check_repeat_rows(value: str) -> str:
-    if value not in REPEAT_ROWS:
-        raise ChainConfigError(f"[tables] repeat_rows must be one of {REPEAT_ROWS}: {value!r}")
-    return value
-
 
 class ChainConfigError(ValueError):
     pass
@@ -224,12 +211,8 @@ class TableSelection:
     order: str = "date"
     rerun_from: list[Rerun] = field(default_factory=list)  # revised or dropped tables, decided
     rerun_settings: list[SettingsRerun] = field(default_factory=list)  # changed parameters, decided
-    # "distinct" (default: every repeated antigen row its own point, as AD/ae) or "pool" (opt-in,
-    # Q551): af.chain.tables. A pooled table chart has its own file, so its steps are new steps.
-    repeat_rows: str = DISTINCT
 
     def __post_init__(self) -> None:
-        check_repeat_rows(self.repeat_rows)
         if self.order not in ORDERS:
             raise ChainConfigError(f"[tables] order must be one of {ORDERS}: {self.order!r}")
         # rerun_from goes with either order: a date-order chain continuing its published version
@@ -353,8 +336,6 @@ class TableRef:
     repeat_drops: tuple[str, ...] = ()
     # Different samples sharing an identity key in the test; later ones marked DISTINCT
     distinct_marked: tuple[str, ...] = ()
-    # Repeated antigen rows the table's chart pooled into one point (af.chain.tables rule B)
-    repeats_merged: tuple[str, ...] = ()
 
 
 @dataclass
@@ -511,9 +492,7 @@ def load_chain_config(
 
         if inputs_dir is None or tables_store is None:
             raise ChainConfigError(f"{path}: store tables need an inputs directory and a store")
-        ref, tables = tables_from_store(
-            tables_store, t.dataset, inputs_dir, set(t.exclude), t.repeat_rows
-        )
+        ref, tables = tables_from_store(tables_store, t.dataset, inputs_dir, set(t.exclude))
         tables = [
             x
             for x in tables
@@ -558,8 +537,6 @@ def load_chain_config(
         )
     if t.order != "date":
         raise ChainConfigError(f"{path}: [tables] order = {t.order!r} needs tables from the store")
-    if t.repeat_rows != DISTINCT:
-        raise ChainConfigError(f"{path}: [tables] repeat_rows needs tables from the store")
     if t.directory is not None and t.group is not None and t.dataset is None:
         tables = tables_from_directory(t.directory, t.group, start, end, set(t.exclude))
         return ChainConfig(
@@ -860,8 +837,6 @@ def _selection(t: TableSelection) -> dict[str, Any]:
     out = {k: v for k, v in asdict(t).items() if k != "store" and v not in (None, [])}
     if out.get("order") == "date":  # the default, written only when chosen otherwise
         del out["order"]
-    if out.get("repeat_rows") == DISTINCT:  # likewise: a record made before it existed is unchanged
-        del out["repeat_rows"]
     return {k: str(v) if isinstance(v, Path) else v for k, v in out.items()}
 
 
@@ -947,7 +922,6 @@ def config_to_json(cfg: ChainConfig) -> dict[str, Any]:
                 "warnings": list(t.warnings),
                 **({"repeat_drops": list(t.repeat_drops)} if t.repeat_drops else {}),
                 **({"distinct_marked": list(t.distinct_marked)} if t.distinct_marked else {}),
-                **({"repeats_merged": list(t.repeats_merged)} if t.repeats_merged else {}),
             }
             for t in cfg.tables
         ],

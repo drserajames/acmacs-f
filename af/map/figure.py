@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from af.chart.merge import reference_antigens
+from af.chart.merge import reference_flags  # re-exported: both map sides use one rule
 from af.chart.model import Chart
 from af.map.render import (
     DEFAULT_LOOK,
@@ -131,20 +131,6 @@ def marker_for_passage(kind: str, passage: str, reassortant: str = "") -> Marker
     return marker_for(kind, passage_class(passage, reassortant))
 
 
-def reference_flags(chart: Chart) -> list[bool]:
-    """Which antigens are reference antigens: the chart's own flags ("T" "R") where it carries
-    any, else ae's rule (:func:`af.chart.merge.reference_antigens`).
-
-    A chart exported by ae records the flag on each antigen; af's chain charts record none, and
-    reading only the flag left every chain map with no reference antigen, so the draw order and
-    the unpainted warning's count treated them all as test antigens.
-    """
-    if any("T" in a.extra for a in chart.antigens):
-        return [bool((a.extra.get("T") or {}).get("R")) for a in chart.antigens]
-    flagged = set(reference_antigens(chart))
-    return [i in flagged for i in range(chart.n_antigens)]
-
-
 def chart_points(
     chart: Chart,
     xy: NDArray[np.float64],
@@ -155,6 +141,7 @@ def chart_points(
     sequences: Sequence[SequenceLink] | None = None,
     column_bases: Sequence[float] | None = None,
     dot_states: Sequence[str] | None = None,
+    fills: Mapping[int, str] | None = None,
 ) -> list[PointIn]:
     """One :class:`PointIn` per antigen then serum, ids "ag<i>" / "sr<j>".
 
@@ -172,6 +159,9 @@ def chart_points(
     recorded on the sera for the comparison, which gates on them per serum. None leaves them
     unrecorded rather than guessing: a base computed here from the chart alone would miss a
     projection's forced override, and a wrong base is worse than an absent one.
+
+    ``fills``: antigen index -> a colour no scheme row has, drawn as it is with no legend row
+    (a vaccine layer's own fill, :func:`af.map.build.vaccine_layer_fills`).
     """
     n = chart.n_antigens + chart.n_sera
     if xy.ndim != 2 or xy.shape[0] != n:
@@ -184,6 +174,9 @@ def chart_points(
     if sequenced is None:
         sequenced = [bool(a.extra.get("A")) for a in chart.antigens]
     hidden = hidden or {}
+    fills = fills or {}
+    if bad := [i for i in fills if not 0 <= i < chart.n_antigens]:
+        raise FigureError(f"fills name antigens {bad} of {chart.n_antigens}")
     reference = reference_flags(chart)
     points: list[PointIn] = []
     for i, a in enumerate(chart.antigens):
@@ -204,6 +197,7 @@ def chart_points(
                 sequence=sequences[i] if sequences is not None else None,
                 unsequenced_why=_unsequenced_why(i, sequenced, sequences, dot_states),
                 marker=marker_for("antigen", passage_class(a.passage, a.reassortant)),
+                fill=fills.get(i),
             )
         )
     for j, s in enumerate(chart.sera):

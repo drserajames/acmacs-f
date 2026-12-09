@@ -85,6 +85,15 @@ def test_a_name_too_long_even_for_the_smallest_font_is_refused(tmp_path):
         make_book(tree, PARENTS, config(), tmp_path / "b.pdf", {})
 
 
+def test_book_draws_the_same_subtree_as_the_figure(tmp_path):
+    from af.tree.draw.figure import RootAt
+
+    cfg = replace(config(), root_at=RootAt("EPI_ISL_0000000", "EPI_ISL_0000044", "test"))
+    report = make_book(standard_tree(), PARENTS, cfg, tmp_path / "b.pdf", {})
+    assert report["rows"] == 45 and report["root_at"]["leaves_outside"] == 5
+    assert "root_at" not in make_book(standard_tree(), PARENTS, config(), tmp_path / "a.pdf", {})
+
+
 def test_book_with_no_sections_has_no_bands(tmp_path):
     report = make_book(
         standard_tree(), PARENTS, replace(config(), sections="none"), tmp_path / "b.pdf", {}

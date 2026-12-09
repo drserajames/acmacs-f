@@ -127,6 +127,9 @@ class PointIn:
     # state (af.geo.colours.STATE_*), e.g. a clade not observable in its sequence (Sarah, 8 Oct
     # 2026). Without it the I7 shows a sequence, sequenced false and no reason at all.
     unsequenced_why: str | None = None
+    # A colour no scheme row has, drawn as it is with no legend row: ae's vaccine layer can fill
+    # a vaccine so (af.map.build.vaccine_layer_fills). The labels still count in the legend.
+    fill: str | None = None
 
 
 @dataclass(frozen=True)
@@ -287,8 +290,10 @@ def style_points(
                 xy=p.xy,
                 shown=shown,
                 hidden_reason=reason,
-                legend=row.legend if row else None,
-                colour=row.colour if row else None,
+                # A point's own fill (ae's vaccine layer, a colour no row has) is drawn as it
+                # is and belongs to no legend row; its labels still counted above.
+                legend=None if p.fill else (row.legend if row else None),
+                colour=p.fill or (row.colour if row else None),
                 greyed=greyed,
                 date=p.date,
                 passage_class=p.passage_class,

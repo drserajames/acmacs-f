@@ -166,9 +166,40 @@ def test_clade_names_in_one_column_do_not_overlap():
     )
     texts = sorted((t.get_position() for t in ax.texts), key=lambda p: (p[0], p[1]))
     (xa, ya), (xb, yb) = texts[0], texts[1]
-    assert xa == xb and yb - ya >= 10  # the second name slid past the first
+    assert xa == xb and yb - ya >= 10  # the two names moved apart
     assert texts[2][1] == 100.0  # another column is unaffected
     plt.close(fig)
+
+
+def test_crowded_clade_names_are_nudged_along_the_column_with_no_leader():
+    # Q584: no diagonal line to a clade name; the names move vertically only, and a pair spreads
+    # both ways about its bands' middles, so the upper name moves up, not the lower one down
+    import matplotlib.pyplot as plt
+
+    from af.tree.draw.render import _place_clade_names
+
+    fig, ax = plt.subplots()
+    _place_clade_names(ax, [(10.0, 100.0, "X.1.1"), (10.0, 102.0, "X.1.2")], 7.0)
+    assert len(ax.lines) == 0
+    (xa, ya), (xb, yb) = sorted(t.get_position() for t in ax.texts)
+    assert xa == xb == 10.0
+    assert ya < 100.0 < 102.0 < yb
+    assert (ya + yb) / 2 == pytest.approx(101.0)  # least move: the pair centred on its middles
+    plt.close(fig)
+
+
+def test_a_name_with_room_stays_on_its_band_and_the_crowd_clears_it():
+    from af.tree.draw.render import _nudge
+
+    # three names 10 tall: two crowd at 100/101, a third far below is untouched
+    out = _nudge([(100.0, 5.0, 0), (101.0, 5.0, 1), (300.0, 5.0, 2)])
+    assert out[2] == 300.0
+    assert out[1] - out[0] == pytest.approx(10.0)
+    assert (out[0] + out[1]) / 2 == pytest.approx(100.5)
+    # a run that grows into its neighbour merges with it and none overlap
+    out = _nudge([(100.0, 5.0, 0), (101.0, 5.0, 1), (112.0, 5.0, 2)])
+    assert out[1] - out[0] >= 10 - 1e-9 and out[2] - out[1] >= 10 - 1e-9
+    assert sum(out.values()) / 3 == pytest.approx((100.0 + 101.0 + 112.0) / 3)
 
 
 def test_stacked_clade_names_keep_the_gap_clear():
@@ -900,7 +931,7 @@ def test_stacked_horizontal_names_slide_by_their_height_not_their_width():
     upper, lower = boxes["LONGNAME.1"], boxes["LONGNAME.2"]
     assert lower[1] >= upper[3]  # the second clears the first ...
     assert lower[1] - upper[3] < 4.0  # ... by about the gap, not by the text's width
-    assert len(ax.lines) == 1  # and a leader points back to its band
+    assert len(ax.lines) == 0  # and no leader (Q584): the name moved along the column only
     plt.close(fig)
 
 
@@ -985,6 +1016,70 @@ def test_a_selector_rule_needs_every_residue_and_a_long_enough_sequence():
     rule = DashRule(("2N", "7F"), "#000000")
     assert rule.matches("KNXXXXF") and not rule.matches("KNXXXXL")
     assert not rule.matches("KN") and not rule.matches(None) and not rule.matches("")
+
+
+def _x_and_below():
+    """Root at the MRCA of rows 0 and 44: clade X (45 leaves), leaving ROOTCL's 5 outside."""
+    from af.tree.draw.figure import RootAt
+
+    return RootAt("EPI_ISL_0000000", "EPI_ISL_0000044", "test: draw from X")
+
+
+def test_subtree_keeps_pre_order_and_drops_the_root_branch():
+    t = standard_tree()
+    node = next(i for i in range(len(t)) if t.leaf_count(i) == 45)
+    sub = t.subtree(node)
+    assert sub.parent[0] == -1 and sub.edge[0] == 0.0 and sub.aa_subs[0] == []
+    assert len(sub.leaves()) == 45
+    assert {sub.leaf_id[i] for i in sub.leaves()} == {
+        t.leaf_id[i] for i in t.leaves() if node in t.ancestors(i)
+    }
+
+
+def test_root_at_draws_the_subtree_and_records_it(tmp_path):
+    t = standard_tree()
+    whole = make_figure(t, PARENTS, config(), tmp_path / "a.pdf", {})
+    full = {
+        x["id"]: x["depth"]
+        for x in json.loads((tmp_path / "a.i7.json").read_text())["tree"]["leaves"]
+    }
+    report = make_figure(t, PARENTS, config(root_at=_x_and_below()), tmp_path / "b.pdf", {})
+    assert "root_at" not in whole and whole["rows"] == 50
+    root = report["root_at"]
+    assert report["rows"] == 45 and root["leaves"] == 45 and root["leaves_outside"] == 5
+    assert root["first"] == "EPI_ISL_0000000" and root["reason"] == "test: draw from X"
+    i7 = json.loads((tmp_path / "b.i7.json").read_text())["tree"]
+    assert i7["root"] == root and len(i7["leaves"]) == 45
+    # depths are measured from the new root: every leaf moves up by the same amount
+    assert all(
+        leaf["depth"] == pytest.approx(full[leaf["id"]] - root["depth_below_tree_root"])
+        for leaf in i7["leaves"]
+    )
+    assert root["depth_below_tree_root"] > 0
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "match"),
+    [
+        ("EPI_ISL_0000000", "EPI_ISL_9999999", "does not have"),
+        ("EPI_ISL_0000000", "EPI_ISL_0000045", "own root"),
+    ],
+)
+def test_root_at_refuses_an_unknown_leaf_or_the_tree_root(tmp_path, first, last, match):
+    from af.tree.draw.figure import RootAt, RootAtError
+
+    cfg = config(root_at=RootAt(first, last, "test"))
+    with pytest.raises(RootAtError, match=match):
+        make_figure(standard_tree(), PARENTS, cfg, tmp_path / "f.pdf", {})
+
+
+def test_root_at_flag_rules_see_only_the_subtree(tmp_path):
+    from af.tree.draw.layout import HideRuleError, HideRules
+
+    flags = {"EPI_ISL_0000046": ["clock_outlier"]}  # a ROOTCL leaf, outside the subtree
+    cfg = config(root_at=_x_and_below(), hide=HideRules(flag_reasons=frozenset({"clock_outlier"})))
+    with pytest.raises(HideRuleError):
+        make_figure(standard_tree(), PARENTS, cfg, tmp_path / "f.pdf", {}, flags=flags)
 
 
 def test_sections_none_cuts_no_band_and_keeps_the_brackets(tmp_path):
