@@ -123,3 +123,61 @@ def test_submit_plans_on_the_site_and_a_resubmission_is_the_rest(tmp_path, monke
     assert again == ["scr-0002", "inc-0002", "choose-0002", "publish"]
     assert run_recorded(109, 112)[-1] == "--job-name=t-publish"
     assert Store.open(tmp_path / "store").current("chains", CHAIN) is not None
+
+
+SHAPES = (
+    "[jobs.chains]\ncpus = 4\nmemory_gb = 2\ntime_minutes = 9\n"
+    "[jobs.chain-choose]\ncpus = 1\nmemory_gb = 1\ntime_minutes = 5\n"
+)
+RECORDING_SBATCH = """#!/bin/bash
+c=$(cat {d}/count 2>/dev/null || echo 500); c=$((c + 1)); echo $c > {d}/count
+for a in "$@"; do printf "%s\\0" "$a"; done > {d}/argv-$c
+echo "$c"
+"""
+
+
+def test_the_line_sends_checks_once_and_submits_every_job(tmp_path) -> None:
+    """af.ops.stepline on a mock site (tests/ops/sites.py), its sbatch only recording: the files
+    are sent, the job's checks run once, the plan is made on the site, and every job is
+    submitted with its shape and its dependencies; the line returns and runs once."""
+    from af.ops import line, stepline
+
+    from .sites import make_site, run
+
+    spec = make_chain(tmp_path / "a")
+    site_path, env = make_site(tmp_path / "s")
+    site_path.write_text(site_path.read_text() + SHAPES)
+    (tmp_path / "s" / "stubs" / "sbatch").write_text(RECORDING_SBATCH.replace("{d}", str(tmp_path)))
+    site = line.load_site(site_path)
+    text = stepline.steps_line(spec, site, order="together")
+    assert "choices 1 CPU, 1G, 5 min" in text and "excluding n1,n2" in text
+    command = text.rstrip("\n").rsplit("\n", 1)[-1]
+    done = run(command, env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "CHECKED chain-job" in done.stdout
+    assert "PLAN 8 job(s): steps 0..2, 0 made, order together" in done.stdout
+    assert "STEP JOBS SUBMITTED 8 of 8" in done.stdout
+    calls = [(tmp_path / f"argv-{c}").read_bytes().split(b"\0")[:-1] for c in range(501, 509)]
+    names = [next(a for a in c if a.startswith(b"--job-name=")).decode() for c in calls]
+    assert names[0] == "--job-name=af-ops-chain-job-first-0000"
+    choose = calls[names.index("--job-name=af-ops-chain-job-choose-0001")]
+    assert b"-c" in choose and choose[choose.index(b"-c") + 1] == b"1"
+    assert b"--dependency=afterok:503:502" in choose or b"--dependency=afterok:502:503" in choose
+    assert all(b"--exclude=n1,n2" in c and b"--kill-on-invalid-dep=yes" in c for c in calls)
+    again = run(command, env)
+    assert again.returncode != 0 and "this line already ran" in again.stdout
+    status = run(stepline.status_line(spec, site).rstrip("\n").rsplit("\n", 1)[-1], env)
+    # the mock site has no accounting command: a query that cannot run STOPs, never reads as done
+    assert status.returncode == 2 and "sacct" in status.stdout, status.stdout
+
+
+def test_the_line_needs_a_choose_shape_and_a_chain(tmp_path) -> None:
+    from af.ops import line, stepline
+
+    from .sites import make_site
+
+    spec = make_chain(tmp_path / "a")
+    site_path, _ = make_site(tmp_path / "s")
+    site_path.write_text(site_path.read_text() + SHAPES.split("[jobs.chain-choose]")[0])
+    with pytest.raises(ValueError, match="chain-choose"):
+        stepline.steps_line(spec, line.load_site(site_path), order="together")

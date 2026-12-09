@@ -220,6 +220,28 @@ def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
     return Plan(spec_path, files, remote, name, shape, sbatch, wrap, check)
 
 
+def sending(files: dict[str, str], remote: str, site: Site) -> tuple[str, str, str]:
+    """Shell for sending a spec's files, run from the spec's directory: the local re-hash (each
+    file must still be what was printed), the site command that makes the remote directory (it
+    must not exist: a line runs once), and the copies."""
+    directories = sorted({str(Path(f).parent) for f in files} - {"."})
+    made = " ".join(shlex.quote(f"{remote}/{d}") for d in [".", *directories])
+    fresh = (
+        f"if test -e {shlex.quote(remote)}; then echo 'STOP: {remote} exists; nothing copied'; "
+        f"exit 3; fi; mkdir -p {made}"
+    )
+    local = " && ".join(
+        f"shasum -a 256 {shlex.quote(file)} | grep -q '^{sha}'" for file, sha in files.items()
+    )
+    copies = " && ".join(
+        f"scp -o ServerAliveInterval=30 "
+        f"{' '.join(shlex.quote(f) for f in files if str(Path(f).parent) == d)} "
+        f"{site.host}:{shlex.quote(f'{remote}/{d}')}/"
+        for d in [".", *directories]
+    )
+    return local, fresh, copies
+
+
 def launch_line(
     spec_path: Path, site: Site, *, check_only: bool = False, node: str | None = None
 ) -> str:
@@ -260,21 +282,7 @@ def launch_line(
         f'while squeue -h -j "$j" -o %i 2>/dev/null | grep -q .; do sleep {site.poll_seconds}; '
         'done; cat "job-$j.out"'
     )
-    directories = sorted({str(Path(f).parent) for f in files} - {"."})
-    made = " ".join(shlex.quote(f"{remote}/{d}") for d in [".", *directories])
-    fresh = (
-        f"if test -e {shlex.quote(remote)}; then echo 'STOP: {remote} exists; nothing copied'; "
-        f"exit 3; fi; mkdir -p {made}"
-    )
-    local = " && ".join(
-        f"shasum -a 256 {shlex.quote(file)} | grep -q '^{sha}'" for file, sha in files.items()
-    )
-    copies = " && ".join(
-        f"scp -o ServerAliveInterval=30 "
-        f"{' '.join(shlex.quote(f) for f in files if str(Path(f).parent) == d)} "
-        f"{site.host}:{shlex.quote(f'{remote}/{d}')}/"
-        for d in [".", *directories]
-    )
+    local, fresh, copies = sending(files, remote, site)
     log = f"{spec_path.stem}{'-check' if check_only else ''}.log"
     ssh = "ssh -o ServerAliveInterval=30"
     quoted_log = shlex.quote(log)
