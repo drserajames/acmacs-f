@@ -536,12 +536,10 @@ def arrange(
 ) -> tuple[Layout, TimeSeries, Selection, list[HzBand]]:
     """Rows, time window, clade selection and lettered bands: shared by the figure and the
     leaf book, so a row and a band letter mean the same leaf in both."""
-    hide = HideRules(
-        config.hide.min_edge,
-        config.hide.names | config.overrides.hide_leaves,
-        config.hide.flag_reasons,
-        config.hide.keep_ids,
-    )
+    # Rebuilt (not reused) only to fold the round's named overrides into the name set; every
+    # other rule must be carried across BY KEYWORD, or a rule added to HideRules is silently
+    # dropped on every figure while the round config still accepts it.
+    hide = replace(config.hide, names=config.hide.names | config.overrides.hide_leaves)
     layout = compute_layout(tree, hide, flags)
     ts = compute_timeseries(
         [tree.date[i] for i in layout.leaf_nodes],
