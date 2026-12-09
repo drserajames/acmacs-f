@@ -142,11 +142,16 @@ def rule_xyz(
     return hits
 
 
-def rule_trend(dat: Series, n: int) -> list[tuple[int | None, int, int]] | None:
-    """Runs of >= n strictly monotone points: (start, length, direction -1 down / +1 up)."""
+def rule_trend(
+    dat: Series, n: int, diffs: Series | None = None
+) -> list[tuple[int | None, int, int]] | None:
+    """Runs of >= n strictly monotone points: (start, length, direction -1 down / +1 up).
+
+    `diffs` replaces the consecutive differences this rule would compute itself, for the
+    censored reading of a series (`hi_rules_censored`); the R port passes None."""
     if len(dat) < n:
         return None
-    diff = _diff(dat)
+    diff = list(diffs) if diffs is not None else _diff(dat)
     result: list[tuple[int | None, int, int]] = []
     for direction, flags in ((-1, _cmp(diff, lambda v: v > 0)), (1, _cmp(diff, lambda v: v < 0))):
         lengths, values = _rle(flags)
@@ -194,11 +199,11 @@ def rule_noCrelax(dat: Series, centre: float, threshold: float, n: int) -> Runs 
     return _zone_runs(dat, centre, threshold, n, lambda d, t: d >= t, True)
 
 
-def rule_alt(dat: Series, n: int) -> Runs | None:
-    """Runs of >= n points alternating up and down (over-control)."""
+def rule_alt(dat: Series, n: int, diffs: Series | None = None) -> Runs | None:
+    """Runs of >= n points alternating up and down (over-control). `diffs`: see rule_trend."""
     if len(dat) < n:
         return None
-    diff = _diff(dat)
+    diff = list(diffs) if diffs is not None else _diff(dat)
     signs = [None if _na(d) else float((d > 0) - (d < 0)) for d in diff]
     c = _cumsum_from_zero(signs)
     rsum = [
@@ -218,11 +223,11 @@ def rule_alt(dat: Series, n: int) -> Runs | None:
     return [(starts[j], lengths[chosen[j]] + 2) for j in keep]
 
 
-def rule_nodiff(dat: Series, n: int) -> Runs | None:
-    """Runs of >= n consecutive identical values."""
+def rule_nodiff(dat: Series, n: int, diffs: Series | None = None) -> Runs | None:
+    """Runs of >= n consecutive identical values. `diffs`: see rule_trend."""
     if len(dat) < n:
         return None
-    lengths, values = _rle(_diff(dat))
+    lengths, values = _rle(list(diffs) if diffs is not None else _diff(dat))
     chosen = [
         k for k, (ln, v) in enumerate(zip(lengths, values, strict=True)) if ln >= n - 1 and v == 0
     ]
@@ -231,13 +236,15 @@ def rule_nodiff(dat: Series, n: int) -> Runs | None:
     return list(zip(_run_starts(lengths, chosen), [lengths[k] + 1 for k in chosen], strict=True))
 
 
-def rule_diff(dat: Series, d: float) -> list[int]:
-    """Indices i with |dat[i] - dat[i+1]| >= d. An empty series is an error, as in R."""
+def rule_diff(dat: Series, d: float, diffs: Series | None = None) -> list[int]:
+    """Indices i with |dat[i] - dat[i+1]| >= d. An empty series is an error, as in R.
+    `diffs`: see rule_trend."""
     if not dat:
         raise ValueError(
             "rule_diff: empty series (R: only 0's may be mixed with negative subscripts)"
         )
-    return [i for i, v in enumerate(_diff(dat)) if not _na(v) and abs(v) >= d]
+    steps = list(diffs) if diffs is not None else _diff(dat)
+    return [i for i, v in enumerate(steps) if not _na(v) and abs(v) >= d]
 
 
 # ----------------------------------------------------------------------
@@ -280,6 +287,11 @@ def hi_rules(dat: Series, centre: float, threshold: float) -> RulesResult:
         rule_trend(dat, 4),
         rule_diff(dat, 3),
     )
+    return RulesResult(results, _counts(results))
+
+
+def _counts(results: Sequence[object]) -> tuple[int, ...]:
+    """Points each rule flags: a list rule counts its entries, a run rule its excess length."""
     counts = []
     for i, r in enumerate(results):
         if r is None:
@@ -288,4 +300,122 @@ def hi_rules(dat: Series, centre: float, threshold: float) -> RulesResult:
             counts.append(len(r))  # type: ignore[arg-type]
         else:
             counts.append(sum(run[1] - _N_MINUS[i] + 1 for run in r))  # type: ignore[attr-defined]
-    return RulesResult(results, tuple(counts))
+    return tuple(counts)
+
+
+# ----------------------------------------------------------------------
+# censored readings: `<x` and `>x` count only where they disagree (Sarah, 9 Dec 2026)
+#
+# `log_num` above is R's: `<x` plots at half the limit and `>x` is NA, so an above-threshold
+# reading is invisible to every rule while a below-threshold one counts in full. Sarah's rule
+# instead reads a censored titre as what it says -- an interval, not a point:
+#
+#   `<x` is "the titre is below x", `>x` is "above x". Each plots at the value one step beyond
+#   its limit (half for `<`, twice for `>`), and counts against something only when the two
+#   cannot both be true: `<40` and 20 agree (the titre may BE 20), so they are 0 apart, while
+#   `<10` and 10 cannot, so they are the 1 unit apart their plotted values are.
+#
+# This is opt-in: `hi_rules` stays the port the R fixtures check, and `hi_rules_censored` is
+# the same eight rules reading the series this way.
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One titre as the rules see it.
+
+    value: where it plots, log2(titre/10), one step beyond the limit when censored.
+    limit: the detection limit it names (its own value when it names none).
+    kind: -1 below the limit (`<x`), 0 a plain reading, +1 above it (`>x`).
+    """
+
+    value: float
+    limit: float
+    kind: int
+
+
+def readings(titres: Sequence[str]) -> list[Reading]:
+    """Titre strings to Readings. `*` and anything unreadable is NaN, as R's NA."""
+    out = []
+    for titre in titres:
+        text = str(titre).strip()
+        if text.startswith("<"):
+            limit = _log2_or_nan(text[1:], 10.0)
+            out.append(Reading(limit - 1.0, limit, -1))
+        elif text.startswith(">"):
+            limit = _log2_or_nan(text[1:], 10.0)
+            out.append(Reading(limit + 1.0, limit, 1))
+        else:
+            value = _log2_or_nan(text, 10.0)
+            out.append(Reading(value, value, 0))
+    return out
+
+
+def centre_of(rs: Sequence[Reading]) -> float:
+    """The series centre: the median of the plotted values, censored readings included."""
+    finite = sorted(r.value for r in rs if not _na(r.value) and math.isfinite(r.value))
+    if not finite:
+        return 0.0
+    middle = len(finite) // 2
+    return finite[middle] if len(finite) % 2 else (finite[middle - 1] + finite[middle]) / 2
+
+
+def covers(r: Reading, value: float) -> bool:
+    """Could this reading's true titre be exactly `value`? A plain reading only if it is it."""
+    if _na(r.value) or _na(value):
+        return False
+    if r.kind == 0:
+        return r.value == value
+    return value < r.limit if r.kind < 0 else value > r.limit
+
+
+def _overlap(a: Reading, b: Reading) -> bool:
+    """Could the two readings be the same titre?"""
+    if _na(a.value) or _na(b.value):
+        return False
+    if a.kind == 0 and b.kind == 0:
+        return a.value == b.value
+    if a.kind == b.kind:  # both below their limits, or both above: they share a tail
+        return True
+    if a.kind == 0:
+        return covers(b, a.value)
+    if b.kind == 0:
+        return covers(a, b.value)
+    low, high = (a, b) if a.kind < 0 else (b, a)  # one below, one above
+    return high.limit < low.limit
+
+
+def deviations(rs: Sequence[Reading], centre: float) -> list[float]:
+    """The series as the centre-based rules should see it: a reading that agrees with the
+    centre sits ON it (no deviation, and it breaks a run rather than extending it)."""
+    return [centre if covers(r, centre) else r.value for r in rs]
+
+
+def differences(rs: Sequence[Reading]) -> list[float]:
+    """Consecutive differences (R's `dat[i] - dat[i+1]`), 0 where the two readings agree."""
+    return [
+        0.0 if _overlap(rs[i], rs[i + 1]) else rs[i].value - rs[i + 1].value
+        for i in range(len(rs) - 1)
+    ]
+
+
+def hi_rules_censored(rs: Sequence[Reading], centre: float, threshold: float) -> RulesResult:
+    """The eight rules with `<` and `>` read as intervals (see the note above).
+
+    The first four compare each reading with the centre, so they run on `deviations`; the last
+    four compare consecutive readings, so they take `differences`. The rules themselves are the
+    ported ones, unchanged.
+    """
+    centred = deviations(rs, centre)
+    steps = differences(rs)
+    plotted = [r.value for r in rs]
+    results: tuple[object, ...] = (
+        rule_xyz(centred, centre, threshold, 1, 1, 3 - 1e-5),
+        rule_xyz(centred, centre, threshold, 2, 3, 2 - 1e-5),
+        rule_xyz(centred, centre, threshold, 8, 8, 0),
+        rule_noCrelax(centred, centre, threshold, 9),
+        rule_nodiff(plotted, 25, diffs=steps),
+        rule_alt(plotted, 10, diffs=steps),
+        rule_trend(plotted, 4, diffs=steps),
+        rule_diff(plotted, 3, diffs=steps),
+    )
+    return RulesResult(results, _counts(results))
