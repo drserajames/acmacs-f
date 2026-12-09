@@ -20,7 +20,6 @@ CUID column for the antigen passage.
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import re
 from collections import Counter
 from pathlib import Path
@@ -28,11 +27,12 @@ from pathlib import Path
 from af.util.subtypes import subtypes
 
 from . import aliases, dates
-from .cdc import LAB, ReadResult, _titre_order
+from .cdc import LAB, ReadResult
 from .model import Antigen, Serum, Table
 from .passage import PassageParser
+from .reader import Book, NotATable, is_dilution, read_workbooks
 from .rules import Rule, Rules
-from .sheet import Sheet, SheetError, apply_cell_fixes, load_or_error
+from .sheet import Sheet, SheetError, apply_cell_fixes
 
 TITLE = r"HEMAGGLUTINATION INHIBITION REACTIONS OF INFLUENZA (.+) VIRUSES"
 TITLE_SUBTYPES = {
@@ -88,11 +88,6 @@ def _expand_lots(lot: str) -> str:
     return ",".join(out)
 
 
-def _is_dilution(n: int) -> bool:
-    """10 x 2^k: a value off the series is a typing error (32 for 320, 2180 for 1280)."""
-    return n >= 10 and n % 10 == 0 and (n // 10) & (n // 10 - 1) == 0
-
-
 def cdc_passage(text: str, parser: PassageParser) -> str:
     """The 2013-19 sheets' passage notation in the form the parser reads. A comma joins
     steps ("CX,C4/C2" is written "CXC4/C2" in CDC's season files), and '+' adds passages, a
@@ -118,35 +113,12 @@ def _next_letter(letters: str) -> str:
 
 
 def read(paths: list[Path], rules: Rules) -> ReadResult:
-    result = ReadResult(tables=[], rows=0)
-    for path in paths:
-        data = path.read_bytes()
-        provenance = {
-            "file": str(path),
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "reader": "af.tables.cdc_xlsx",
-        }
-        sheets = load_or_error(path, result.errors)
-        if sheets is None:
-            continue
-        for sheet in sheets:
-            if not sheet.find(REFERENCE):
-                result.skipped_tests.append(
-                    f"{sheet.where(0)}: no REFERENCE VIRUSES label, not a titre sheet"
-                )
-                continue
-            try:
-                table = SheetReader(sheet, rules).table()
-            except (SheetError, dates.DateError, ValueError) as err:
-                result.errors.append(str(err))
-                continue
-            table.provenance = dict(provenance)
-            result.dropped.update(table.dropped)
-            result.rows += len(table.antigens)
-            if problems := table.check() or aliases.check_titres(table, rules):
-                result.errors.extend(f"{sheet.where(0)}: {p}" for p in problems)
-            result.tables.append(table)
-    return result
+    def sheet_table(book: Book, sheet: Sheet) -> Table:
+        if not sheet.find(REFERENCE):
+            raise NotATable(f"{sheet.where(0)}: no REFERENCE VIRUSES label, not a titre sheet")
+        return SheetReader(sheet, rules).table()
+
+    return read_workbooks(paths, rules, reader="af.tables.cdc_xlsx", sheet_table=sheet_table)
 
 
 class SheetReader:
@@ -353,10 +325,11 @@ class SheetReader:
             if renamed:
                 antigens[-1].source[aliases.SOURCE_KEY] = renamed
             titres.append([self._titre(r, c) for c in titre_cols])
-        antigens, titres = self._merge_repeats(antigens, titres)
         keep = [i for i, row in enumerate(titres) if any(row)]
         self.dropped["antigens: no readings"] += len(titres) - len(keep)
-        return [antigens[i] for i in keep], [titres[i] for i in keep]
+        antigens, titres = [antigens[i] for i in keep], [titres[i] for i in keep]
+        self._mark_repeats(antigens)
+        return antigens, titres
 
     def _collected(self, r: int, c: int, test_date: dt.date) -> str | None:
         """The collection date; one after the test date is a typing error (fix the cell)."""
@@ -381,39 +354,34 @@ class SheetReader:
                 if TITRE_LIKE.fullmatch(self.s.cell(r, c)):
                     raise self.fail(r, c, "a titre in a column with no serum letter")
 
-    def _merge_repeats(
-        self, antigens: list[Antigen], titres: list[list[list[str]]]
-    ) -> tuple[list[Antigen], list[list[list[str]]]]:
-        """A sheet that lists one preparation on several rows (same name, passage cell,
-        harvest date and CDC id) gives one antigen with every row's readings, as the TSV reader
-        does for repeated rows of a test: both routes into a CDC table must agree, and a
-        chart cannot hold two points with one identity."""
-        first: dict[tuple[str, ...], int] = {}
-        out_ag: list[Antigen] = []
-        out_ti: list[list[list[str]]] = []
-        for antigen, row in zip(antigens, titres, strict=True):
+    def _mark_repeats(self, antigens: list[Antigen]) -> None:
+        """A sheet that lists one preparation on several rows (same name, passage cell, harvest
+        date and CDC id) keeps every row, and marks each later row as repeating the first:
+        ``source["repeats_row"]`` on the later row, ``source["repeated_rows"]`` on the first.
+
+        The rows are repeat tests of one preparation (the readings can differ: separate runs
+        against the same sera). The mark says the preparation is the same, not that the
+        readings agree; the chart pools the rows back into one antigen (af.chain.tables), so
+        the map is what it was when this reader pooled them itself, and the table keeps what
+        the lab wrote (Sarah, 8 Dec 2026: keep the repeat rows, merge when the
+        table is made into a map). Marking runs after rows with no readings are dropped, so a
+        mark never names a row that is not in the table."""
+        first: dict[tuple[str, ...], Antigen] = {}
+        for antigen in antigens:
             key = (
                 antigen.raw_name,
                 antigen.source["passage_cell"],
                 antigen.passage_date or "",
                 ",".join(antigen.lab_ids),
             )
-            if key not in first:
-                first[key] = len(out_ag)
-                out_ag.append(antigen)
-                out_ti.append([list(cell) for cell in row])
+            if (earlier := first.setdefault(key, antigen)) is antigen:
                 continue
-            i = first[key]
-            for cell, more in zip(out_ti[i], row, strict=True):
-                cell.extend(more)
-                cell.sort(key=_titre_order)
-            out_ag[i].source.setdefault("repeated_rows", []).append(antigen.source["row"])
-            self.dropped["antigens: repeated rows merged"] += 1
+            antigen.source["repeats_row"] = earlier.source["row"]
+            earlier.source.setdefault("repeated_rows", []).append(antigen.source["row"])
             self.warnings.append(
                 f"{self.s.where(antigen.source['row'] - 1)}: {antigen.raw_name!r} repeats row "
-                f"{out_ag[i].source['row']}; readings merged"
+                f"{earlier.source['row']}; kept, merged into it when charted"
             )
-        return out_ag, out_ti
 
     def _block_end(self, start: int, titre_cols: list[int]) -> int:
         """The antigen block ends at the SERUM CONTROL row; failing that, at the first blank row
@@ -509,7 +477,7 @@ class SheetReader:
         if (rule := self.rules.titre_tokens.find(raw, lab=LAB, assay="HI")) is not None:
             return [] if rule["titre"] == "*" else [rule["titre"]]
         if re.fullmatch(r"[<>]?[1-9]\d*", raw) and (raw[0] in "<>" or int(raw) >= 10):
-            if not _is_dilution(int(raw.lstrip("<>"))):
+            if not is_dilution(int(raw.lstrip("<>"))):
                 raise self.fail(r, c, f"titre {raw!r} is not a dilution (10 x 2^k): a typing error")
             return [raw]
         raise self.fail(r, c, f"titre {raw!r} matches no titre_tokens rule")

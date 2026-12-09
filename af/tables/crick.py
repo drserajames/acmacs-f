@@ -58,7 +58,6 @@ from __future__ import annotations
 
 import datetime as dt
 import decimal
-import hashlib
 import re
 from collections import Counter
 from collections.abc import Collection
@@ -71,8 +70,9 @@ from . import abbrev, aliases, dates
 from .cdc import ReadResult
 from .model import Antigen, Serum, Table
 from .passage import PassageParser
+from .reader import Book, NotATable, is_dilution, read_workbooks
 from .rules import Rules
-from .sheet import Sheet, SheetError, apply_cell_fixes, load_or_error
+from .sheet import Sheet, SheetError, apply_cell_fixes
 
 FERRET = re.compile(r"\s*Ferret\s+number\s*", re.IGNORECASE)
 PASSAGE_LABEL = re.compile(r"\s*Passage(\s+history)?\s*", re.IGNORECASE)
@@ -118,69 +118,62 @@ def read(
     that day's test; its sheets of other days are reported, not read. ``sheets``, when
     given, names the only sheets to read (a compilation of several tests); every one must
     be there and read."""
-    result = ReadResult(tables=[], rows=0)
-    for path in paths:
-        data = path.read_bytes()
-        provenance = {
-            "file": str(path),
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "reader": "af.tables.crick",
-        }
-        workbook = load_or_error(path, result.errors)
-        if workbook is None:
-            continue
-        file_date = _file_date(path)
-        read_here, errors_before = 0, len(result.errors)
-        read_sheets: set[str] = set()
-        if sheets is not None:
-            if missing := sorted(set(sheets) - {sh.name for sh in workbook}):
-                result.errors.append(f"{path.name}: sheets {missing} not in the workbook")
-            for sheet in workbook:
-                if sheet.name not in sheets:
-                    result.skipped_tests.append(f"{sheet.where(0)}: not a selected sheet")
-        for sheet in workbook if sheets is None else [s for s in workbook if s.name in sheets]:
-            if not sheet.find(FERRET.pattern, stop=40):
-                if any(any(row) for row in sheet.rows):
-                    result.skipped_tests.append(f"{sheet.where(0)}: no 'Ferret number' row")
-                continue
-            try:
-                reader = SheetReader(sheet, rules, lab, subtype, lineage)
-                if not reader.wanted:
-                    result.skipped_tests.append(
-                        f"{sheet.where(0)}: a {reader.title_type} table, not {subtype} {lineage}"
-                    )
-                    continue
-                if file_date is not None and reader.test_date.isoformat() != file_date:
-                    result.skipped_tests.append(
-                        f"{sheet.where(0)}: test date {reader.test_date} is not the file's"
-                        f" ({file_date}): another test's sheet, not read"
-                    )
-                    continue
-                table = reader.table()
-            except NoTestDate as err:
-                if file_date is not None:  # a dated file is one test: its table has a date
-                    result.errors.append(str(err))
-                else:
-                    result.skipped_tests.append(f"{err} (a summary sheet, not a test)")
-                continue
-            except (SheetError, dates.DateError, LookupError, ValueError) as err:
-                result.errors.append(str(err))
-                continue
-            read_here += 1
-            read_sheets.add(sheet.name)
-            table.provenance = dict(provenance)
-            result.dropped.update(table.dropped)
-            result.rows += len(table.antigens)
-            if problems := table.check() or aliases.check_titres(table, rules):
-                result.errors.extend(f"{sheet.where(0)}: {p}" for p in problems)
-            result.tables.append(table)
-        if sheets is not None and len(result.errors) == errors_before:
-            present = {sh.name for sh in workbook}
-            if unread := sorted(set(sheets) & present - read_sheets):
-                result.errors.append(f"{path.name}: selected sheets {unread} gave no table")
-        if file_date is not None and read_here != 1 and len(result.errors) == errors_before:
-            result.errors.append(f"{path.name}: {read_here} sheets with the file's test date")
-    return result
+
+    def select(book: Book, result: ReadResult) -> list[Sheet]:
+        if sheets is None:
+            return book.sheets
+        if missing := sorted(set(sheets) - {sh.name for sh in book.sheets}):
+            result.errors.append(f"{book.path.name}: sheets {missing} not in the workbook")
+        for sheet in book.sheets:
+            if sheet.name not in sheets:
+                result.skipped_tests.append(f"{sheet.where(0)}: not a selected sheet")
+        return [s for s in book.sheets if s.name in sheets]
+
+    def sheet_table(book: Book, sheet: Sheet) -> Table:
+        if not sheet.find(FERRET.pattern, stop=40):
+            empty = not any(any(row) for row in sheet.rows)
+            raise NotATable("" if empty else f"{sheet.where(0)}: no 'Ferret number' row")
+        try:
+            reader = SheetReader(sheet, rules, lab, subtype, lineage)
+            if not reader.wanted:
+                raise NotATable(
+                    f"{sheet.where(0)}: a {reader.title_type} table, not {subtype} {lineage}"
+                )
+            if book.date is not None and reader.test_date.isoformat() != book.date:
+                raise NotATable(
+                    f"{sheet.where(0)}: test date {reader.test_date} is not the file's"
+                    f" ({book.date}): another test's sheet, not read"
+                )
+            return reader.table()
+        except NoTestDate as err:
+            if book.date is None:  # a dated file is one test: its table has a date
+                raise NotATable(f"{err} (a summary sheet, not a test)") from err
+            raise
+
+    def finish(book: Book, result: ReadResult) -> None:
+        name = book.path.name
+        if sheets is not None and len(result.errors) == book.errors_before:
+            present = {sh.name for sh in book.sheets}
+            if unread := sorted(set(sheets) & present - set(book.read)):
+                result.errors.append(f"{name}: selected sheets {unread} gave no table")
+        # read after the check above, which may have added an error
+        if (
+            book.date is not None
+            and len(book.read) != 1
+            and len(result.errors) == book.errors_before
+        ):
+            result.errors.append(
+                f"{book.path.name}: {len(book.read)} sheets with the file's test date"
+            )
+
+    return read_workbooks(
+        paths,
+        rules,
+        reader="af.tables.crick",
+        sheet_table=sheet_table,
+        select=select,
+        finish=finish,
+    )
 
 
 @dataclass
@@ -249,13 +242,37 @@ class SheetReader:
         if len(serum_cols) < 2:
             raise self.fail(fr, None, f"{len(serum_cols)} serum columns")
         if serum_cols != list(range(serum_cols[0], serum_cols[-1] + 1)):
-            raise self.fail(fr, serum_cols[0], f"serum columns with gaps: {serum_cols}")
+            self._check_spacers(serum_cols, fr, antigen_rows[-1])
         filled = [r for r in range(fr - 2, -1, -1) if any(self.s.cell(r, c) for c in serum_cols)][
             :2
         ]
         if len(filled) != 2:
             raise self.fail(fr - 1, fc, "no two serum name rows above 'Passage'")
         return Header(fr, fc, serum_cols, antigen_rows[0], antigen_rows[-1], (filled[1], filled[0]))
+
+    def _check_spacers(self, serum_cols: list[int], fr: int, last_row: int) -> None:
+        """Accept the gaps between serum columns only when every gap column is wholly empty.
+
+        A lab may give each serum a *merged pair* of columns (Crick's neutralisation tables do).
+        openpyxl puts a merged value in the top-left cell, so the right-hand column of each pair
+        reads as empty and the serum columns come out evenly spaced. That is a spacer, not a gap,
+        and the table is read as if it were not there: the titres already sit in the left column.
+        A gap column that holds anything is unexplained — an unread column could be a serum whose
+        readings we would silently drop — so it stays an error (design rule 1), naming the cell."""
+        spacers = [c for c in range(serum_cols[0], serum_cols[-1]) if c not in serum_cols]
+        for c in spacers:
+            for r in range(last_row + 1):
+                if self.s.cell(r, c):
+                    raise self.fail(
+                        fr,
+                        serum_cols[0],
+                        f"serum columns with gaps: {serum_cols}; a column between them is "
+                        f"not empty ({self.s.where(r, c)})",
+                    )
+        self.warnings.append(
+            f"{self.s.where(fr, serum_cols[0])}: {len(spacers)} empty column(s) between the "
+            f"{len(serum_cols)} serum columns, read as merged-cell spacers"
+        )
 
     @staticmethod
     def _is_reading(text: str) -> bool:
@@ -674,11 +691,7 @@ class SheetReader:
                     r, c, f"'<' for serum {serum.source['id']!r}: {len(values)} footnote values"
                 )
             return [values.pop()]
-        if (
-            self.assay == "HI"
-            and TITRE.fullmatch(text)
-            and abbrev.is_dilution(int(text.lstrip("<>")))
-        ):
+        if self.assay == "HI" and TITRE.fullmatch(text) and is_dilution(int(text.lstrip("<>"))):
             return [text]
         if self.assay != "HI" and MEASURED.fullmatch(text) and float(text.lstrip("<>")) > 0:
             return [self._whole(text)]
@@ -752,13 +765,3 @@ def _candidates(text: str) -> list[str]:
     found = [(m.start(), f"CLONE {m[1]}") for m in CLONE.finditer(text)]
     found += [(m.start(), m[1].upper()) for m in TAG.finditer(text)]
     return [t for _, t in sorted(found)]
-
-
-def _file_date(path: Path) -> str | None:
-    m = re.search(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)", path.name)
-    if m is None:
-        return None
-    try:
-        return dt.date(int(m[1]), int(m[2]), int(m[3])).isoformat()
-    except ValueError:
-        return None

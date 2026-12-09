@@ -65,15 +65,22 @@ class FallbackCounts:
     qc_bad: int = 0
     renamed: tuple[tuple[str, str, int], ...] = ()
     """(name Nextclade reported, name the pin gives it, sequences): every resolved rename."""
+    collapsed: tuple[tuple[str, str, int], ...] | None = None
+    """With ``collapse_to_pin`` only: (clade Nextclade reported, the ancestor the pin defines,
+    sequences) for every call newer than the pin. ``None`` when collapsing was not asked for,
+    so a report without it is unchanged."""
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "sequences": self.sequences,
             "assigned": self.assigned,
             "unassigned": self.unassigned,
             "qc_bad": self.qc_bad,
             "renamed": [list(item) for item in self.renamed],
         }
+        if self.collapsed is not None:
+            result["collapsed"] = [list(item) for item in self.collapsed]
+        return result
 
 
 def dataset_subclades(dataset_dir: Path) -> set[str]:
@@ -103,7 +110,96 @@ def dataset_subclades(dataset_dir: Path) -> set[str]:
     return found
 
 
-def check_dataset_agrees(dataset_dir: Path, clade_set: CladeSet) -> set[str]:
+def dataset_parents(dataset_dir: Path) -> dict[str, set[str]]:
+    """Each clade on the dataset's reference tree, with the clade(s) directly above it.
+
+    "Above" is the label of the nearest ancestor node labelled differently. Read from the
+    tree, not from the name: an alias letter (a child named ``K`` under ``J.2``) has no
+    parent in its name, but always has one on the tree. A set, because nothing guarantees a
+    clade's nodes sit under one parent; :func:`ancestors_at_pin` refuses if they disagree.
+    """
+    tree_file = Path(dataset_dir) / "tree.json"
+    if not tree_file.is_file():
+        raise FallbackError(f"Nextclade dataset has no tree.json: {dataset_dir}")
+    with tree_file.open() as stream:
+        tree = json.load(stream)
+    parents: dict[str, set[str]] = {}
+    stack: list[tuple[dict[str, Any], str | None]] = [(tree.get("tree", {}), None)]
+    while stack:
+        node, above = stack.pop()
+        label = _node_clade(node)
+        if label is not None and label != above:
+            entry = parents.setdefault(label, set())
+            if above is not None:
+                entry.add(above)
+        here = label if label is not None else above
+        stack.extend((child, here) for child in node.get("children", []))
+    return parents
+
+
+def ancestors_at_pin(dataset_dir: Path, clade_set: CladeSet) -> dict[str, str]:
+    """For every clade the dataset can assign that the pin does not define, the nearest
+    ancestor (on the dataset's own tree) that the pin does define.
+
+    This is how an older round reads calls from a newer dataset: a clade designated after
+    the round's nomenclature pin did not exist then, and the pinned nomenclature would have
+    called those viruses by the clade they were designated out of (Q523 (a), Q568). It is
+    the only way the round can keep both its own pin and the tree's own sequence version,
+    whose stored calls came from whatever dataset aligned them.
+
+    Fatal, never a blank: a dataset clade with no ancestor the pin defines (design rule 1),
+    and one whose ancestors lead to different defined clades.
+    """
+    parents = dataset_parents(dataset_dir)
+    mapping: dict[str, str] = {}
+    for name in sorted(dataset_subclades(dataset_dir)):
+        if clade_set.resolve_alias(name) is not None:
+            continue
+        mapping[name] = _defined_ancestor(name, parents, clade_set, dataset_dir)
+    return mapping
+
+
+def _defined_ancestor(
+    name: str, parents: Mapping[str, set[str]], clade_set: CladeSet, dataset_dir: Path
+) -> str:
+    found: set[str] = set()
+    seen: set[str] = set()
+    pending = list(parents.get(name, ()))
+    while pending:
+        candidate = pending.pop()
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        resolved = clade_set.resolve_alias(candidate)
+        if resolved is not None:
+            found.add(resolved)
+        else:
+            pending.extend(parents.get(candidate, ()))
+    if not found:
+        raise FallbackError(
+            f"{name}, which the Nextclade dataset at {dataset_dir} can assign, has no ancestor "
+            f"that {clade_set.subtype} defines at {clade_set.version}: nothing to collapse it to"
+        )
+    if len(found) > 1:
+        raise FallbackError(
+            f"{name}, which the Nextclade dataset at {dataset_dir} can assign, collapses to "
+            f"several clades defined at {clade_set.version}: {sorted(found)}"
+        )
+    return found.pop()
+
+
+def _node_clade(node: Mapping[str, Any]) -> str | None:
+    attributes = node.get("node_attrs", {})
+    for key in SUBCLADE_COLUMNS:
+        value = attributes.get(key, {}).get("value")
+        if value and value not in UNASSIGNED:
+            return str(value)
+    return None
+
+
+def check_dataset_agrees(
+    dataset_dir: Path, clade_set: CladeSet, *, collapse: bool = False
+) -> set[str]:
     """Refuse a dataset whose clades are not the pinned nomenclature's.
 
     Returns the names they share. A name on the dataset's tree that the pinned
@@ -113,10 +209,16 @@ def check_dataset_agrees(dataset_dir: Path, clade_set: CladeSet) -> set[str]:
     The reverse — a pinned clade the dataset cannot assign — is *not* an error: a clade
     designated after the dataset was built simply has no sequences placed in it yet, and
     the tree engine will still assign it. It is reported by the caller, not refused here.
+
+    With ``collapse`` a newer dataset is accepted when every name the pin lacks has an
+    ancestor the pin defines (:func:`ancestors_at_pin`, which raises otherwise): the caller
+    then reads those calls as that ancestor, and counts them.
     """
     dataset = dataset_subclades(dataset_dir)
     unknown = sorted(name for name in dataset if clade_set.resolve_alias(name) is None)
-    if unknown:
+    if unknown and collapse:
+        ancestors_at_pin(dataset_dir, clade_set)
+    elif unknown:
         raise FallbackError(
             f"the Nextclade dataset at {dataset_dir} can assign {len(unknown)} clade(s) that "
             f"{clade_set.subtype} does not define at {clade_set.version}: {unknown[:5]}. "
@@ -137,6 +239,7 @@ def assign_from_rows(
     clade_set: CladeSet,
     *,
     identities: Mapping[str, str] | None = None,
+    collapse: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Assignment], FallbackCounts]:
     """Turn Nextclade rows into assignments.
 
@@ -145,10 +248,14 @@ def assign_from_rows(
     does not define is fatal — :func:`check_dataset_agrees` should have caught it at the
     dataset, and reaching it here means the output came from a different dataset than the
     one checked.
+
+    ``collapse`` (from :func:`ancestors_at_pin`) reads a call newer than the pin as its
+    ancestor the pin defines, and every such call is counted in ``FallbackCounts.collapsed``.
     """
     assignments: dict[str, Assignment] = {}
     sequences = assigned = unassigned = qc_bad = 0
     renamed: Counter[tuple[str, str]] = Counter()
+    collapsed: Counter[tuple[str, str]] = Counter()
     for row in rows:
         name = row.get(NAME_COLUMN)
         if not name:
@@ -163,6 +270,9 @@ def assign_from_rows(
         if clade is None:
             unassigned += 1
         else:
+            if collapse is not None and clade in collapse:
+                collapsed[(clade, collapse[clade])] += 1
+                clade = collapse[clade]
             resolved = clade_set.resolve_alias(clade)
             if resolved is not None and resolved != clade:
                 renamed[(clade, resolved)] += 1
@@ -182,6 +292,9 @@ def assign_from_rows(
         unassigned,
         qc_bad,
         tuple((old, new, n) for (old, new), n in sorted(renamed.items())),
+        None
+        if collapse is None
+        else tuple((old, new, n) for (old, new), n in sorted(collapsed.items())),
     )
     return assignments, counts
 
@@ -220,14 +333,30 @@ class StoreFallback:
     dataset: StoreRef
 
 
-def assign_from_store(store: Store, sequences: StoreRef, clade_set: CladeSet) -> StoreFallback:
+def assign_from_store(
+    store: Store, sequences: StoreRef, clade_set: CladeSet, *, collapse_to_pin: bool = False
+) -> StoreFallback:
     """Read the clade calls ``af.seq.nextclade`` stored with the sequences, and assign.
 
     The Nextclade dataset that made the calls is the ``raw/nextclade/...`` input in the
     version's provenance, and it is checked against the pinned nomenclature before any
     call is trusted (:func:`dataset_for_calls`).
+
+    ``collapse_to_pin`` is for a round rebuilt at an older nomenclature pin than the
+    dataset that made the stored calls: each call the pin does not define is read as its
+    nearest ancestor the pin defines, and counted (:func:`ancestors_at_pin`). Asked for
+    where the dataset already agrees, it would change nothing, and that is an error
+    (design rule 1), so it is never left switched on by accident.
     """
-    dataset = dataset_for_calls(store, sequences, clade_set)
+    dataset = dataset_for_calls(store, sequences, clade_set, collapse=collapse_to_pin)
+    collapse: dict[str, str] | None = None
+    if collapse_to_pin:
+        collapse = ancestors_at_pin(store.resolve(dataset) / "dataset", clade_set)
+        if not collapse:
+            raise FallbackError(
+                f"{sequences}: collapse_to_pin asked for, but {dataset.dataset} assigns no "
+                f"clade that {clade_set.subtype} lacks at {clade_set.version}: nothing to collapse"
+            )
     table = read_table(store, sequences, "sequences", STORE_COLUMNS)
     rows: list[dict[str, str]] = []
     keys: dict[str, tuple[str, str]] = {}
@@ -246,12 +375,14 @@ def assign_from_store(store: Store, sequences: StoreRef, clade_set: CladeSet) ->
                 QC_COLUMN: record["nextclade_qc_status"] or "",
             }
         )
-    by_name, counts = assign_from_rows(rows, clade_set)
+    by_name, counts = assign_from_rows(rows, clade_set, collapse=collapse)
     assignments = {keys[name]: assignment for name, assignment in by_name.items()}
     return StoreFallback(assignments, counts, no_call, dataset)
 
 
-def dataset_for_calls(store: Store, sequences: StoreRef, clade_set: CladeSet) -> StoreRef:
+def dataset_for_calls(
+    store: Store, sequences: StoreRef, clade_set: CladeSet, *, collapse: bool = False
+) -> StoreRef:
     """The one Nextclade dataset in ``sequences``' provenance that made its clade calls.
 
     A version may list more than one: B sequences are aligned against both lineages'
@@ -259,7 +390,7 @@ def dataset_for_calls(store: Store, sequences: StoreRef, clade_set: CladeSet) ->
     at all and agrees with the pinned nomenclature (:func:`check_dataset_agrees`); a
     dataset with no clades cannot have made any. Exactly one must qualify: none means
     the calls came from a dataset out of step with the pin, two means af cannot tell
-    which vocabulary the calls are in.
+    which vocabulary the calls are in. ``collapse`` is :func:`check_dataset_agrees`'s.
     """
     provenance = json.loads((store.resolve(sequences) / "PROVENANCE.json").read_text())
     qualifying: list[StoreRef] = []
@@ -270,7 +401,7 @@ def dataset_for_calls(store: Store, sequences: StoreRef, clade_set: CladeSet) ->
             continue
         ref = StoreRef.from_json(entry)
         try:
-            check_dataset_agrees(store.resolve(ref) / "dataset", clade_set)
+            check_dataset_agrees(store.resolve(ref) / "dataset", clade_set, collapse=collapse)
         except FallbackError as error:
             rejected.append(f"{ref.dataset}: {error}")
             continue

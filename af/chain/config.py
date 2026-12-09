@@ -47,6 +47,19 @@ from af.util.config import load_config
 
 CHOSEN_PROVENANCE = "chosen.ace.provenance.json"  # a step's build record (af.chain.engine CHOSEN)
 
+DISTINCT = "distinct"
+POOL = "pool"
+REPEAT_ROWS = (DISTINCT, POOL)
+"""``[tables] repeat_rows``, how two antigen rows of one test with one identity become points
+(af.chain.tables): the first is the default, as af built them before pooling (Sarah, Q554 and
+Q555 a)."""
+
+
+def check_repeat_rows(value: str) -> str:
+    if value not in REPEAT_ROWS:
+        raise ChainConfigError(f"[tables] repeat_rows must be one of {REPEAT_ROWS}: {value!r}")
+    return value
+
 
 class ChainConfigError(ValueError):
     pass
@@ -81,11 +94,20 @@ class MapOptions:
     # merge_type "simple", 10,000 optimisations); Sarah, 1 Oct 2026: all 18 maps from scratch
     # until chains' composition and selection issues are settled. Set scratch_starts with it.
     merge_all: bool = False
-    # How a map from scratch is relaxed. "rough": every start rough, then the best 5 fine, as AD's
-    # chart-relax-grid (and af's incremental maps) do; 2.8x cheaper per start on a 7,094-point H1
-    # merge with the same best (06-optimiser). "fine": every start fine, af's method before
-    # 2 Oct 2026. Sarah, 2 Oct 2026: "Yes, match AD".
+    # How a map from scratch is relaxed. "rough": every start rough, then the best
+    # `scratch_refine` fine; 2.8x cheaper per start on a 7,094-point H1 merge with the same best
+    # (06-optimiser). "fine": every start fine, af's method before 2 Oct 2026. Sarah, 2 Oct 2026:
+    # "Yes, match AD".
     scratch_precision: str = "rough"
+    # With scratch_precision = "rough": how many of the best rough scratch starts are minimised
+    # again at fine precision (1 to 5). AD's chart-relax-grid refines ONE (every start rough, then
+    # projection 0 fine: acmacs-chart-2 cc/chart-relax-grid.cc); af refined 5 from 2 Oct (Q336 a,
+    # declared). Sarah, Q458, 6 Dec 2026: "5 starts was an intentional change, but maybe
+    # unnecessary, leave it as option but make the chains going forward have a single". The
+    # default stays 5, the value every chain before it was made with, so nothing published moves;
+    # each new chain config says scratch_refine = 1. A search setting: the problem is unchanged.
+    # (Incremental maps refine their best 5 as ae relax_incremental does: INCREMENTAL_REFINED.)
+    scratch_refine: int = 5
     # How many of a map's best refined layouts the trapped-point loop resolves; the lowest is
     # kept. 1 (the default) resolves only the best, as every chain before 12 Oct 2026. A layout
     # that refines worse can resolve far lower (06-optimiser, gp-cnic: the best refined layout
@@ -123,6 +145,23 @@ class MapOptions:
             )
         if not 1 <= self.resolve_best <= 5:
             raise ChainConfigError(f"resolve_best must be 1 to 5: {self.resolve_best!r}")
+        if not 1 <= self.scratch_refine <= 5:
+            raise ChainConfigError(f"scratch_refine must be 1 to 5: {self.scratch_refine!r}")
+        refine_unchanged = self.scratch_refine == LATER_OPTIONS["scratch_refine"]
+        if self.scratch_precision == "fine" and not refine_unchanged:
+            # every start is fine already: the count would change no map, yet enter the step
+            # parameters (rerunning steps) and read as a search difference that searched nothing
+            raise ChainConfigError(
+                f'scratch_refine = {self.scratch_refine} needs scratch_precision = "rough":'
+                " with every start fine there is nothing to refine"
+            )
+        if self.scratch_precision == "rough" and self.resolve_best > self.scratch_refine:
+            # the trapped-point loop would run on rough layouts the refine stage never finished,
+            # and a rough layout's stress is not comparable with a refined one's
+            raise ChainConfigError(
+                f"resolve_best = {self.resolve_best} needs scratch_refine >= it: the scratch arm"
+                f" refines only its best {self.scratch_refine}, so the rest are rough layouts"
+            )
         if self.move_lower_rule not in MOVE_LOWER_RULES:
             raise ChainConfigError(
                 f"move_lower_rule must be one of {sorted(MOVE_LOWER_RULES)}:"
@@ -143,6 +182,7 @@ LATER_OPTIONS = {
     "merge_all": False,
     "scratch_precision": "fine",
     "resolve_best": 1,
+    "scratch_refine": 5,
     "move_lower": False,
     "move_lower_rule": DEFAULT_MOVE_LOWER_RULE,
     "step_choice": "lower-stress",
@@ -184,13 +224,19 @@ class TableSelection:
     order: str = "date"
     rerun_from: list[Rerun] = field(default_factory=list)  # revised or dropped tables, decided
     rerun_settings: list[SettingsRerun] = field(default_factory=list)  # changed parameters, decided
+    # "distinct" (default: every repeated antigen row its own point, as AD/ae) or "pool" (opt-in,
+    # Q551): af.chain.tables. A pooled table chart has its own file, so its steps are new steps.
+    repeat_rows: str = DISTINCT
 
     def __post_init__(self) -> None:
+        check_repeat_rows(self.repeat_rows)
         if self.order not in ORDERS:
             raise ChainConfigError(f"[tables] order must be one of {ORDERS}: {self.order!r}")
-        if (self.rerun_from or self.rerun_settings) and self.order != "append-to-published":
+        # rerun_from goes with either order: a date-order chain continuing its published version
+        # also stops before remaking published steps (af.chain.carry, Sarah 8 Dec 2026)
+        if self.rerun_settings and self.order != "append-to-published":
             raise ChainConfigError(
-                '[tables] rerun_from and rerun_settings go with order = "append-to-published"'
+                '[tables] rerun_settings goes with order = "append-to-published"'
             )
 
 
@@ -307,6 +353,8 @@ class TableRef:
     repeat_drops: tuple[str, ...] = ()
     # Different samples sharing an identity key in the test; later ones marked DISTINCT
     distinct_marked: tuple[str, ...] = ()
+    # Repeated antigen rows the table's chart pooled into one point (af.chain.tables rule B)
+    repeats_merged: tuple[str, ...] = ()
 
 
 @dataclass
@@ -344,6 +392,9 @@ class ChainConfig:
     # append-to-published chain, whose order is the published one's and not the dates'). None
     # leaves the order to the engine: a seed's post-seed tables, or the tables themselves.
     stepped: tuple[str, ...] | None = None
+    # [[tables.rerun_from]]: re-runs from a published step, decided (af.chain.carry checks them
+    # against today's tables before anything runs; af.chain.append against the published order)
+    rerun_from: list[Any] = field(default_factory=list)
 
     @property
     def bridged(self) -> bool:
@@ -460,7 +511,9 @@ def load_chain_config(
 
         if inputs_dir is None or tables_store is None:
             raise ChainConfigError(f"{path}: store tables need an inputs directory and a store")
-        ref, tables = tables_from_store(tables_store, t.dataset, inputs_dir, set(t.exclude))
+        ref, tables = tables_from_store(
+            tables_store, t.dataset, inputs_dir, set(t.exclude), t.repeat_rows
+        )
         tables = [
             x
             for x in tables
@@ -496,6 +549,7 @@ def load_chain_config(
             list(t.rerun_settings),
             s.seed_chart,
             stepped,
+            list(t.rerun_from),
         )
     if s.select.remove_by_sequence:
         raise ChainConfigError(
@@ -504,6 +558,8 @@ def load_chain_config(
         )
     if t.order != "date":
         raise ChainConfigError(f"{path}: [tables] order = {t.order!r} needs tables from the store")
+    if t.repeat_rows != DISTINCT:
+        raise ChainConfigError(f"{path}: [tables] repeat_rows needs tables from the store")
     if t.directory is not None and t.group is not None and t.dataset is None:
         tables = tables_from_directory(t.directory, t.group, start, end, set(t.exclude))
         return ChainConfig(
@@ -520,8 +576,21 @@ def load_chain_config(
             s.adjust_column_bases,
             s.select.drop_cell,
             seed_chart=s.seed_chart,
+            rerun_from=list(t.rerun_from),
         )
     raise ChainConfigError(f"{path}: [tables] needs either dataset or directory + group")
+
+
+def selected_table_ids(chain_path: Path, store_root: Path | None) -> list[str]:
+    """The table ids a chain selects (``len`` of this is a chain job's ``sources``), read
+    without running it. The loader writes a chart per store table into its inputs directory,
+    so that is a throwaway one here: reading a selection leaves the work area and the store as
+    they were (tested), which is what lets a job's checks run before the work area exists."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as scratch:
+        cfg = load_chain_config(chain_path, Path(scratch), tables_store=store_root)
+        return [t.table_id for t in cfg.tables]
 
 
 def _data_root(chain_path: Path) -> Path | None:
@@ -616,7 +685,7 @@ def _append_order(
 
     from af.chain.__main__ import dataset_from_path
     from af.chain.append import Published, append_order, table_changes
-    from af.store.ref import StoreError, StoreRef
+    from af.store.ref import DatasetRetired, NoSuchDataset, StoreRef
     from af.store.store import Store
     from af.tables.model import Table
 
@@ -624,8 +693,10 @@ def _append_order(
     store = Store.open(store_root)
     try:
         current = store.current("chains", dataset)
-    except StoreError:
+    except NoSuchDataset:
         current = None  # the first version
+    except DatasetRetired:
+        current = None  # a re-run of a retired chain starts its order afresh (af.store.retire)
     today_dir = store.resolve(ref)
     today_doc = json.loads((today_dir / "index.json").read_text())
     today_sha = {x.table_id: sha256_path(x.path) for x in tables}  # what keys each step
@@ -789,6 +860,8 @@ def _selection(t: TableSelection) -> dict[str, Any]:
     out = {k: v for k, v in asdict(t).items() if k != "store" and v not in (None, [])}
     if out.get("order") == "date":  # the default, written only when chosen otherwise
         del out["order"]
+    if out.get("repeat_rows") == DISTINCT:  # likewise: a record made before it existed is unchanged
+        del out["repeat_rows"]
     return {k: str(v) if isinstance(v, Path) else v for k, v in out.items()}
 
 
@@ -874,6 +947,7 @@ def config_to_json(cfg: ChainConfig) -> dict[str, Any]:
                 "warnings": list(t.warnings),
                 **({"repeat_drops": list(t.repeat_drops)} if t.repeat_drops else {}),
                 **({"distinct_marked": list(t.distinct_marked)} if t.distinct_marked else {}),
+                **({"repeats_merged": list(t.repeats_merged)} if t.repeats_merged else {}),
             }
             for t in cfg.tables
         ],

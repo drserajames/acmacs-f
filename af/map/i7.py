@@ -9,7 +9,6 @@ point is (passage class, vaccine, clade), which the renderer itself never reads.
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -21,6 +20,11 @@ from af.map.labels import Placed
 from af.map.render import DEFAULT_LOOK, CircleMark, Look, PointStyle, grey_of, look_opt_ins
 from af.map.style import Scene, ScenePoint
 from af.map.viewport import Frame
+from af.util.artefacts import sha256_path
+
+#: The outline width a point is drawn with when its style sets none (af.map.render.draw_points;
+#: ae's default, 1, as on the shipped report maps).
+DEFAULT_OUTLINE_WIDTH = 1.0
 
 #: sequence_why of a point no join looked up (a stand-in chart's colours, a scene built by hand)
 NOT_JOINED = "not joined"
@@ -71,7 +75,7 @@ def i7_document(
     if created.tzinfo is None:
         raise ValueError("I7 'created' needs a time zone")
     check_provenance_inputs(provenance.get("inputs"))
-    digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    digest = sha256_path(pdf)
     page = frame.page(scene.xy())
     inside = np.asarray((page >= 0).all(axis=1) & (page <= 1).all(axis=1), dtype=np.bool_)
 
@@ -96,8 +100,18 @@ def i7_document(
         # the reason when there is no one sequence; "not joined" when nothing was looked up.
         d["sequence"] = p.sequence.record() if p.sequence else None
         d["sequence_why"] = p.sequence.why if p.sequence else NOT_JOINED
+        # Only on a point with a sequence that is still counted unsequenced (the clade evidence
+        # left it so): every other point's sequenced/sequence_why already say why.
+        if p.unsequenced_why:
+            d["unsequenced_why"] = p.unsequenced_why
         if p.hidden_reason:
             d["hidden_reason"] = p.hidden_reason
+        if p.kind == "antigen":
+            # The outline width drawn (points on the report page; 1 unless the point's own style
+            # sets one): what the comparison reads to see the new-antigen outlines (Q456)
+            own = styles.get(p.id) if styles else None
+            width = own.outline_width if own is not None else None
+            d["outline_width"] = width if width is not None else DEFAULT_OUTLINE_WIDTH
         if p.kind == "serum":
             d["serum_id"] = p.serum_id
             # The base this map was optimised with (af.map.style.ScenePoint.column_base): the
@@ -166,7 +180,7 @@ def i7_document(
 
 def write_i7(document: dict[str, Any], out_pdf: Path) -> Path:
     """Write ``<pdf stem>.i7.json`` beside the PDF, after checking the PDF hash still matches."""
-    digest = hashlib.sha256(out_pdf.read_bytes()).hexdigest()
+    digest = sha256_path(out_pdf)
     if document["figure"]["sha256"] != digest:
         raise RuntimeError(f"{out_pdf} changed after its I7 was built")
     target = out_pdf.with_name(out_pdf.stem + ".i7.json")

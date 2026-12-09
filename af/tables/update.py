@@ -41,25 +41,28 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from af.pipeline.driver import Step, StepContext
 from af.store import ExternalInput, PathsConfig, Provenance, Store, Work
-from af.util.artefacts import Artefact
-from af.util.config import load_config, parse_config
+from af.util.config import load_config
 
-from . import archive, cdc, identity, ids, warnings
+from . import antigen_tags, archive, cdc, collisions, identity, ids, warnings
 from .model import Table
 from .passage import PassageParser
+from .reader import file_date as _file_date
 from .rules import Rule, Rules
 from .store import KIND, current_tables, previous_index, publish
+
+# DORMANT (5 Dec 2026): imports only make_step (commented out below) needs.
+# from collections.abc import Mapping
+# from af.pipeline.driver import Step, StepContext
+# from af.util.artefacts import Artefact
+# from af.util.config import parse_config
 
 STEP = "tables-update"
 
@@ -188,9 +191,19 @@ def update(
     staged, staging, sets = _stage_sources(settings, rules, sources, store)
     tables, report, errors = _read_all(staged, rules)
     report[:0] = staging
+    # Before identity, collisions and the repeat check: a hand-added tag is part of an antigen's
+    # identity, so it must be on the row before anything pairs rows up (af.tables.antigen_tags).
+    ann_counts, ann_lines = antigen_tags.apply(tables, rules.antigen_annotations)
+    report.append(
+        f"antigen annotations added by hand (antigen_annotations.tsv): "
+        f"{sum(ann_counts.values())} rows, {len(ann_counts)} rules"
+    )
+    report.extend(ann_lines)
     tables, repeats = exact_repeats(tables)
+    collided = collisions.add(tables)
     report.append(f"tests entered twice (dropped, the first kept): {len(repeats)}")
     report.extend(f"  {line}" for line in repeats)
+    report.append(f"antigen rows sharing one chart identity (review, listed below): {collided}")
     errors.extend(identity.assign(tables, previous))
     shape_counts, shape_flags = ids.check(tables, rules)
     report.extend(rules.usage_report())
@@ -422,11 +435,6 @@ def _folder_files(
     files, undated = _dated_files(inputs)
     errors.extend(undated)
     return _held_out(files, inputs, rules, report)
-
-
-def _file_date(path: Path) -> str | None:
-    m = re.search(r"(\d{4})(\d{2})(\d{2})", path.stem)
-    return dt.date(int(m[1]), int(m[2]), int(m[3])).isoformat() if m else None
 
 
 def _dated_files(inputs: AC21Inputs | VIDRLInputs) -> tuple[list[Path], list[str]]:
@@ -667,22 +675,13 @@ def _unnamed_originals(settings: TablesSettings, rules: Rules) -> list[str]:
             and p.resolve() not in named
             and p.name not in read_as
         ]
-        recent = [p for p in unnamed if (_safe_file_date(p) or "") >= start]
+        recent = [p for p in unnamed if (_file_date(p) or "") >= start]
         lines.append(
             f"{lab} workbooks in {root} not named by source_names: {len(unnamed)},"
             f" {len(recent)} dated on or after {start}"
         )
         lines += [f"  {p.relative_to(root)}" for p in recent]
     return lines
-
-
-def _safe_file_date(path: Path) -> str | None:
-    """A file-name date, or None when the eight digits are not a date (an original's name is
-    the lab's, not ours)."""
-    try:
-        return _file_date(path)
-    except ValueError:
-        return None
 
 
 def _check_round_trip(store: Store, tables: list[Table]) -> None:
@@ -761,29 +760,31 @@ def duplicates(tsv: list[Table], xlsx: list[Table]) -> list[str]:
     return out
 
 
-def make_step(parameters: Mapping[str, Any], *, base_dir: Path, paths: PathsConfig) -> Step:
-    """The pipeline step. ``parameters`` is a ``[parameters.tables-update]`` table with the
-    same keys as ``[tables]``; relative paths are resolved against ``base_dir`` (the
-    directory of the pipeline config) and the roots come from the config's ``[paths]``.
-    Inputs are named by role, so the step's record does not depend on where files live."""
-    settings = parse_config(dict(parameters), TablesSettings, base_dir=base_dir)
-    inputs = {"rules": settings.rules}
-    for path in _input_files(settings):  # loads the rules only for a names entry
-        inputs[f"input:{path.parent.name}/{path.name}"] = path
-    state = state_dir(paths, settings)
-
-    def action(_: StepContext) -> None:
-        status, report = update(settings, paths)
-        (state / REPORT).write_text("\n".join(report) + "\n", encoding="utf-8")
-        if status:
-            raise RuntimeError(f"{STEP} failed; see {state / REPORT}")
-
-    return Step(
-        name=STEP,
-        action=action,
-        outputs=[Artefact(state / PUBLISHED, parse=lambda p: json.loads(p.read_text()))],
-        inputs=inputs,
-    )
+# DORMANT (commented out 5 Dec 2026): the tables-update pipeline step. Never switched on: no
+# caller in af (the update runs through main below). Uncomment with af.pipeline.config.
+# def make_step(parameters: Mapping[str, Any], *, base_dir: Path, paths: PathsConfig) -> Step:
+#     """The pipeline step. ``parameters`` is a ``[parameters.tables-update]`` table with the
+#     same keys as ``[tables]``; relative paths are resolved against ``base_dir`` (the
+#     directory of the pipeline config) and the roots come from the config's ``[paths]``.
+#     Inputs are named by role, so the step's record does not depend on where files live."""
+#     settings = parse_config(dict(parameters), TablesSettings, base_dir=base_dir)
+#     inputs = {"rules": settings.rules}
+#     for path in _input_files(settings):  # loads the rules only for a names entry
+#         inputs[f"input:{path.parent.name}/{path.name}"] = path
+#     state = state_dir(paths, settings)
+#
+#     def action(_: StepContext) -> None:
+#         status, report = update(settings, paths)
+#         (state / REPORT).write_text("\n".join(report) + "\n", encoding="utf-8")
+#         if status:
+#             raise RuntimeError(f"{STEP} failed; see {state / REPORT}")
+#
+#     return Step(
+#         name=STEP,
+#         action=action,
+#         outputs=[Artefact(state / PUBLISHED, parse=lambda p: json.loads(p.read_text()))],
+#         inputs=inputs,
+#     )
 
 
 def main(argv: list[str] | None = None) -> int:

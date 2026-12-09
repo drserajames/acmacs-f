@@ -25,6 +25,7 @@ dependencies = [
   "openpyxl>=3.1",    # lab xlsx tables (tables workstream)
   "xlrd>=2.0.1",      # GISAID metadata .xls (legacy BIFF): the only source of exact collection dates
   "brotli>=1.1",      # brotli-compressed .ace charts and tables (chains, tables)
+  "pdfminer.six>=20260107",  # the printed page's drawing, read for the report compare (Q471)
 ]
 
 [project.optional-dependencies]

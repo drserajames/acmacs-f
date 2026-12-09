@@ -64,6 +64,7 @@ def workbook(
     reference: list[tuple] | None = None,
     stray: list[str] | None = None,
     extra_sheets: bool = False,
+    spacers: bool = False,
 ) -> Path:
     sera = sera or SERA
     wb = openpyxl.Workbook()
@@ -88,6 +89,8 @@ def workbook(
     for lab_id, name, other, date, passage, titres in TEST:
         rows.append([lab_id, name, other, "X.1", date, passage, *titres])
     rows += [[], ["*", "Superscripts refer to antiserum properties"], ["", LEGEND]]
+    if spacers:
+        rows = [_with_spacers(r) for r in rows]
     for r in rows:
         ws.append(r)
     if extra_sheets:
@@ -103,6 +106,17 @@ def workbook(
             )
     wb.save(path)
     return path
+
+
+def _with_spacers(row: list[str], first: int = 6) -> list[str]:
+    """One row with each serum's cell followed by an empty one: what a MERGED PAIR of columns
+    looks like to the reader, since openpyxl puts a merged value in the left cell only."""
+    if len(row) <= first:
+        return list(row)
+    spaced = list(row[:first])
+    for v in row[first:]:
+        spaced += [v, ""]
+    return spaced
 
 
 def read(path: Path, rules: Rules, subtype: str = "B", lineage: str = "VICTORIA"):
@@ -414,3 +428,29 @@ def test_a_reference_with_no_passage_takes_its_serums_word(tmp_path, rules):
         "homologous serum",
     )
     assert any("no passage written; E? from its serum" in w for w in t.warnings)
+
+
+def test_sera_in_merged_column_pairs_read_as_one_table(tmp_path, rules):
+    """A lab may give each serum a merged pair of columns. The right-hand column of each pair
+    reads as empty, so the serum columns come out evenly spaced; that is a spacer, not a gap,
+    and the table must read exactly as it does without them."""
+    plain = one_table(read(workbook(tmp_path / "labc-20300102.xlsx", stray=[]), rules))
+    nested = tmp_path / "spaced"
+    nested.mkdir()
+    spaced = one_table(read(workbook(nested / "labc-20300102.xlsx", stray=[], spacers=True), rules))
+    assert [s.name for s in spaced.sera] == [s.name for s in plain.sera]
+    assert [a.name for a in spaced.antigens] == [a.name for a in plain.antigens]
+    assert spaced.titres == plain.titres
+    assert [w for w in spaced.warnings if "merged-cell spacers" in w]
+    assert [w for w in plain.warnings if "merged-cell spacers" in w] == []
+
+
+def test_a_column_between_sera_that_is_not_empty_is_still_an_error(tmp_path, rules):
+    path = workbook(tmp_path / "labc-20300102.xlsx", stray=[], spacers=True)
+    book = openpyxl.load_workbook(path)
+    sheet = book.active
+    sheet.cell(row=11, column=8).value = "123"  # a spacer column, inside the antigen rows
+    book.save(path)
+    res = read(path, rules)
+    assert res.tables == []
+    assert any("is not empty" in e for e in res.errors)

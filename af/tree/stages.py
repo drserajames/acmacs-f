@@ -63,8 +63,9 @@ from af.pipeline.config import RunnerSettings, make_runner
 from af.run import Job, LocalRunner, Runner
 from af.run.job import run_main
 from af.store import Store, StoreRef
+from af.store.manifest import MANIFEST, Manifest
 from af.store.ref import ExternalInput
-from af.store.store import Provenance
+from af.store.store import VERSIONS, Provenance
 from af.store.work import PathsConfig, Work
 from af.tree.asr import get_backend
 from af.tree.asr.base import AncestralStates
@@ -79,12 +80,13 @@ from af.tree.config import JOB_STAGES, SubtypeSettings, TreeSettings
 from af.tree.export import check_matches, read_export
 from af.tree.io import i6, newick
 from af.tree.io.fasta import read_alignment, write_alignment
+from af.tree.keep import check_restriction, cut_to_keep_list, read_keep_list
 from af.tree.model import Tree
 from af.tree.placement import PlacementError, check_placement, limit_for, load_placement_limits
 from af.tree.populate import LeafRecord, af_clades_assigner, leaf_key, populate
 from af.tree.prebuild import ExclusionPlan, ExclusionRule
 from af.tree.prebuild import plan as prebuild_plan
-from af.util.artefacts import Artefact
+from af.util.artefacts import Artefact, sha256_path
 from af.util.config import load_config
 from af.util.launch import launch_record
 
@@ -155,6 +157,13 @@ class SubtypeInputs:
     incremental: bool = False
     """Start CMAPLE from ``previous`` rather than from scratch. Off by default: the incremental
     topology is not yet tested against a from-scratch build (notes/trees/CUT-NODE.md §3b)."""
+    keep_after_build: Path | None = None
+    """A list of leaf keys (one per line) to cut the built tree down to, after CMAPLE and before
+    ASR (af.tree.keep). For a tree built on a wider set than it shows, as the shipped weekly tree
+    was: the extra leaves are context for the build only. Every listed leaf, the outgroup among
+    them, must be in the built tree. The cut re-estimates nothing, and the step checks that the
+    tree it writes is the built tree restricted to the list. The cut is part of the build step,
+    so a changed list re-runs CMAPLE too. Absent: no cut."""
     clade_set: str | None = None
     """The nomenclature's subtype name (one with clade labels in af/subtypes.toml)."""
     nomenclature_repository: str | None = None
@@ -279,12 +288,24 @@ def write_leaves(records: Mapping[str, LeafRecord], path: Path) -> None:
     pq.write_table(pa.table(columns, schema=LEAF_SCHEMA), path, compression="zstd")
 
 
-def read_leaves(path: Path, alignment: Mapping[str, str]) -> dict[str, LeafRecord]:
-    """Leaf records joined to their aligned sequences. A leaf with no sequence is an error."""
+def read_leaves(
+    path: Path, alignment: Mapping[str, str], absent: frozenset[str] = frozenset()
+) -> dict[str, LeafRecord]:
+    """Leaf records joined to their aligned sequences. A leaf with no sequence is an error.
+
+    ``absent``: leaves the build cut away on purpose (af.tree.keep); their records are skipped, and
+    every one of them must have a record, so a wrong list cannot pass unnoticed.
+    """
     table = pq.read_table(path, schema=LEAF_SCHEMA)
     records: dict[str, LeafRecord] = {}
+    skipped: set[str] = set()
     for row in table.to_pylist():
         key = row.pop("leaf_id")
+        if key in absent:
+            if key in skipped:
+                raise StageError(f"{path}: leaf {key!r} appears twice")
+            skipped.add(key)
+            continue
         if key != leaf_key(row["epi_isl"], row["accession"]):
             raise StageError(f"{path}: leaf_id {key!r} does not match its EPI_ISL and accession")
         if key in records:
@@ -293,7 +314,29 @@ def read_leaves(path: Path, alignment: Mapping[str, str]) -> dict[str, LeafRecor
         if sequence is None:
             raise StageError(f"{path}: leaf {key!r} has no sequence in the alignment")
         records[key] = LeafRecord(nucleotides=sequence, **row)
+    if skipped != absent:
+        missing = sorted(absent - skipped)
+        raise StageError(
+            f"{path}: {len(missing)} of the {len(absent)} leaves cut after the build have no "
+            f"record, e.g. {missing[:3]}; the cut and the leaf records are not from the same export"
+        )
     return records
+
+
+def cut_away(layout: Layout) -> frozenset[str]:
+    """The leaves the build cut after CMAPLE (af.tree.keep): in built-full.nwk, not in the tree."""
+    cut = json.loads(layout.build_meta.read_text()).get("cut_after_build")
+    if cut is None:
+        return frozenset()
+    full = {leaf.name or "" for leaf in newick.load(layout.stage(BUILD) / FULL_TREE).leaves()}
+    kept = {leaf.name or "" for leaf in newick.load(layout.tree).leaves()}
+    gone = frozenset(full - kept)
+    if len(gone) != cut["removed"] or not kept <= full:
+        raise StageError(
+            f"build.json says the cut removed {cut['removed']} leaves, but the trees on disk "
+            f"differ by {len(gone)}; the build directory was changed after the build"
+        )
+    return gone
 
 
 def write_states(states: AncestralStates, tree: Tree, directory: Path) -> None:
@@ -516,6 +559,8 @@ def _build_step(
         named["export"] = inputs.export
     if inputs.previous is not None:
         named["previous"] = inputs.previous
+    if inputs.keep_after_build is not None:
+        named["keep_after_build"] = inputs.keep_after_build
     cmaple = settings.cmaple_for(subtype)
     rule = sub.long_branch_rule() if sub.drop_long_branches else None
     parameters = {
@@ -533,6 +578,9 @@ def _build_step(
         "long_branch_threshold": None if rule is None else rule.threshold,
         "incremental": inputs.incremental,
     }
+    if inputs.keep_after_build is not None:
+        # Only when set, so a build without a cut keeps its existing records.
+        parameters["keep_after_build"] = True
 
     def action(context: StepContext) -> None:
         out = layout.stage(BUILD)
@@ -557,8 +605,12 @@ def _build_step(
             runner=context.runner,
             exclude=exclude,
         )
-        newick.dump(result.tree, layout.tree, precision=12)
-        in_tree = {leaf.name or "" for leaf in result.tree.leaves()}
+        cut = None
+        if inputs.keep_after_build is not None:
+            cut = _cut_after_build(result.tree, inputs.keep_after_build, sub.outgroup, out, layout)
+        else:
+            newick.dump(result.tree, layout.tree, precision=12)
+        in_tree = {leaf.name or "" for leaf in load_finished_tree(layout.tree).leaves()}
         sequences = read_alignment(inputs.alignment)
         write_alignment(layout.alignment, {key: sequences[key] for key in sorted(in_tree)})
         meta = {
@@ -572,19 +624,47 @@ def _build_step(
             "cmaple": parameters["cmaple"],
             "incremental": inputs.incremental,
         }
+        if cut is not None:
+            meta["cut_after_build"] = cut
         layout.build_meta.write_text(json.dumps(meta, indent=1, default=str) + "\n")
 
+    outputs = [
+        Artefact(layout.tree, parse=_parse_tree),
+        Artefact(layout.alignment, parse=read_alignment),
+        Artefact(layout.build_meta, parse=_parse_json),
+    ]
+    if inputs.keep_after_build is not None:
+        # Only then, so builds without a cut keep their records. Populate reads it (cut_away).
+        outputs.append(Artefact(layout.stage(BUILD) / FULL_TREE, parse=_parse_tree))
     return Step(
         name=BUILD,
         action=action,
         inputs=named,
         parameters=parameters,
-        outputs=[
-            Artefact(layout.tree, parse=_parse_tree),
-            Artefact(layout.alignment, parse=read_alignment),
-            Artefact(layout.build_meta, parse=_parse_json),
-        ],
+        outputs=outputs,
     )
+
+
+FULL_TREE = "built-full.nwk"
+"""The built tree before the cut, kept beside the cut tree: the cut is checked against it."""
+
+
+def _cut_after_build(
+    built: Tree, keep_list: Path, outgroup: str, out: Path, layout: Layout
+) -> dict[str, Any]:
+    """Write the built tree whole (``built-full.nwk``), then cut to the list as ``layout.tree``.
+
+    The check reads both back from disk, so what it proves is about the files the next stages
+    read: the cut tree is the full tree restricted to the list, clades and node heights alike.
+    """
+    full_path = out / FULL_TREE
+    newick.dump(built, full_path, precision=12)
+    keep = read_keep_list(keep_list)
+    tree = newick.load(full_path)
+    record = cut_to_keep_list(tree, keep, outgroup, sha256_path(keep_list))
+    newick.dump(tree, layout.tree, precision=12)
+    check = check_restriction(newick.load(full_path), newick.load(layout.tree))
+    return {**record.to_json(), "restriction_check": check.to_json()}
 
 
 def _checked_export(
@@ -736,7 +816,8 @@ def build_record(meta: Mapping[str, Any]) -> dict[str, Any]:
     parameters["seed"] = counts["seed"]
     parameters["from_scratch"] = counts["from_scratch"] == "yes"
     starting = meta.get("starting_tree")
-    return {
+    cut = meta.get("cut_after_build")
+    record: dict[str, Any] = {
         "backend": builder.split("/", 1)[0],
         "version": builder,
         "parameters": parameters,
@@ -745,6 +826,81 @@ def build_record(meta: Mapping[str, Any]) -> dict[str, Any]:
         "collapse_tolerance": counts["collapse_tolerance"],
         "branches_collapsed": counts["branches_collapsed"],
     }
+    if cut is not None:
+        # Only when a cut was made, so tree.json of every other build is unchanged.
+        record["cut_after_build"] = {
+            key: cut[key] for key in ("list_sha256", "leaves_before", "kept", "removed")
+        }
+    return record
+
+
+PREVIOUS_AS_START = "starting_tree"
+PREVIOUS_FOR_LONG_BRANCHES = "long_branches"
+
+
+def previous_used_for(meta: Mapping[str, Any]) -> list[str]:
+    """What a build used the previous tree for, read from its build.json.
+
+    CMAPLE started from it when build.json has a ``starting_tree``. The long-branch rule was
+    measured on it when ``prebuild_not_applied`` is present and null: every other case of
+    :func:`_prebuild` names a reason instead.
+    """
+    used = []
+    if meta.get("starting_tree"):
+        used.append(PREVIOUS_AS_START)
+    if "prebuild_not_applied" in meta and meta["prebuild_not_applied"] is None:
+        used.append(PREVIOUS_FOR_LONG_BRANCHES)
+    return used
+
+
+def store_version_of(store: Store, tree: Path | None) -> StoreRef | None:
+    """The store version a previous tree is the ``tree.nwk`` of, or None if it is not one.
+
+    A build seeded from a published tree records that version as a store input, so its parent
+    is in PROVENANCE even when it is another dataset's (HISTORY's parent is the built dataset's
+    own previous version, None for a first version)."""
+    if tree is None:
+        return None
+    try:
+        parts = tree.resolve().relative_to((store.root / KIND).resolve()).parts
+    except ValueError:
+        return None
+    if len(parts) < 4 or parts[-3] != VERSIONS or parts[-1] != "tree.nwk":
+        return None
+    manifest = tree.resolve().parent / MANIFEST
+    if not manifest.is_file():
+        return None
+    sha = Manifest.from_bytes(manifest.read_bytes()).sha256()
+    if parts[-2] != sha[:16]:  # a copied or renamed directory: its name is not its id
+        return None
+    return StoreRef(KIND, "/".join(parts[:-3]), parts[-2], sha)
+
+
+def previous_input(
+    meta: Mapping[str, Any], previous: Path | None
+) -> tuple[ExternalInput | None, list[str]]:
+    """The previous tree as a declared input of the published version, and what it was used for.
+
+    A weekly or incremental tree grows from the last one, so a reader must be able to see from
+    the version alone which file it grew from (00, 5 Dec 2026): HISTORY's parent names a version,
+    not the file the build read. Declared only when the build used it. The file declared is the
+    previous tree as given: with ``incremental`` CMAPLE starts from it pruned to this build's
+    leaves (``starting.nwk``), which is what the tree grew from, not a separate input.
+
+    Hashed at publish, from the file the run config names. That is the file the build read: it
+    is a declared input of the build step, so the pipeline re-runs the build when it changes,
+    and publish runs only after an up-to-date build. build.json is left as it was: it is an
+    input of every file's provenance record, so a new key there would change the version id.
+    """
+    used = previous_used_for(meta)
+    if not used:
+        return None, []
+    if previous is None:
+        raise StageError(
+            f"build.json says the build used a previous tree ({', '.join(used)}), "
+            "but the run config names no previous tree"
+        )
+    return ExternalInput.of(previous), used
 
 
 def _populate_step(
@@ -767,6 +923,8 @@ def _populate_step(
     }
     if clades is not None:
         named["clades"] = clades.subclades
+    if inputs.keep_after_build is not None:
+        named["built_full"] = layout.stage(BUILD) / FULL_TREE
     limits_path = inputs.placement_limits
     clock = sub.clock_settings()
     parameters = {
@@ -784,7 +942,7 @@ def _populate_step(
         for stale in out.iterdir():
             stale.unlink()
         tree = load_finished_tree(layout.tree)
-        leaves = read_leaves(inputs.leaves, read_alignment(layout.alignment))
+        leaves = read_leaves(inputs.leaves, read_alignment(layout.alignment), cut_away(layout))
         names = {key: record.name for key, record in leaves.items()}
         excluded = json.loads(layout.build_meta.read_text())["excluded"]
         for row in excluded:
@@ -866,6 +1024,15 @@ def _publish_step(
             provenance_inputs.append(sequences)
         if clades is not None:
             provenance_inputs.append(clades.provenance())
+        parameters: dict[str, Any] = {"subtype": subtype, "purpose": inputs.purpose}
+        # PROVENANCE only, outside the manifest: a version id does not change (STORES-PLAN §2.2).
+        previous, used = previous_input(json.loads(layout.build_meta.read_text()), inputs.previous)
+        if previous is not None:
+            provenance_inputs.append(previous)
+            parameters["previous_used_for"] = used
+            seed = store_version_of(store, inputs.previous)
+            if seed is not None:  # the chain, readable from the store alone (05, 6 Dec 2026)
+                provenance_inputs.append(seed)
         with store.build(KIND, f"{subtype}/{inputs.purpose}") as builder:
             builder.copy(layout.i6, ".")  # from the work area: copy, never link (store.link)
             meta = i6.read_metadata(layout.i6)
@@ -879,7 +1046,7 @@ def _publish_step(
             provenance = Provenance(
                 step=f"{KIND}.{PUBLISH}",
                 inputs=tuple(provenance_inputs),
-                parameters={"subtype": subtype, "purpose": inputs.purpose},
+                parameters=parameters,
                 started=started,
                 finished=datetime.datetime.now(datetime.UTC),
                 launch=launch

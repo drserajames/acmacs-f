@@ -15,6 +15,7 @@ from af.chain import backend
 from af.chain.config import ChainConfigError, MapOptions, option_parameters
 from af.chain.engine import _loop
 
+from .stub_optimiser import StubOptimiser
 from .test_scratch_rough_core import many_minima
 
 
@@ -103,7 +104,7 @@ def test_k_above_one_never_ends_higher_than_k_one():
 
 def test_the_stub_takes_the_option():
     arrays = many_minima(5)
-    stub = backend.StubOptimiser()
+    stub = StubOptimiser()
     assert stub.optimise(arrays, 3, 2, 1, None, resolve_best=3)
 
 

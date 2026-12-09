@@ -9,6 +9,13 @@ with its own bases. This module is the override that sets them.
 
 Sera are selected by designation (design rule 2) and each must match exactly one serum, so a
 renamed or duplicated serum is an error rather than a silent partial change.
+
+`table_only_bases` is the other override: every serum's basis from the table alone (its highest
+titre), dropping every forced basis, the projection's and the chart's. A merge of tables holding
+`>` titres forces bases one dilution above them (ae's adjust-to-next); a `>` that does not survive
+into the merged table then leaves the serum's basis above every titre the map keeps. The older
+pipeline dropped those forced bases after the chain for one map (a post-download strip, then one
+relax); this is that strip, as a named map decision.
 """
 
 from __future__ import annotations
@@ -16,7 +23,9 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 
-from af.chart.model import Chart, Projection
+import numpy as np
+
+from af.chart.model import Chart, Projection, minimum_column_basis_value
 
 
 class ColumnBaseOverrideError(ValueError):
@@ -92,4 +101,25 @@ def apply_column_base_override(
         new[j] = rule.value
     return ColumnBaseResult(
         dataclasses.replace(projection, forced_column_bases=new, stress=None), tuple(changes)
+    )
+
+
+def table_only_bases(chart: Chart, projection: Projection) -> ColumnBaseResult:
+    """A copy of ``projection`` whose forced bases are the table's own: each serum's highest titre
+    (``Chart.raw_column_bases``) raised to the projection's minimum column basis, every forced
+    basis (the projection's and the chart's) dropped. Every serum is reported, changed or not.
+
+    The copy has no stress: the old value was computed with the old bases. Applying it twice
+    changes nothing the second time.
+    """
+    before = chart.column_bases(projection.minimum_column_basis, projection)
+    after = np.maximum(
+        chart.raw_column_bases(), minimum_column_basis_value(projection.minimum_column_basis)
+    )
+    changes = tuple(
+        ColumnBaseChange(j, serum.designation(), float(before[j]), float(after[j]))
+        for j, serum in enumerate(chart.sera)
+    )
+    return ColumnBaseResult(
+        dataclasses.replace(projection, forced_column_bases=after, stress=None), changes
     )

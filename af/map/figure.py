@@ -154,6 +154,7 @@ def chart_points(
     hidden: Mapping[int, str] | None = None,
     sequences: Sequence[SequenceLink] | None = None,
     column_bases: Sequence[float] | None = None,
+    dot_states: Sequence[str] | None = None,
 ) -> list[PointIn]:
     """One :class:`PointIn` per antigen then serum, ids "ag<i>" / "sr<j>".
 
@@ -163,6 +164,8 @@ def chart_points(
     ``hidden`` names the rule that hides an antigen. ``sequences`` are each antigen's
     :class:`~af.map.style.SequenceLink` from the colouring join; none means no join was made.
     A serum is never a preparation the join resolves, so each says so.
+    ``dot_states`` are each antigen's clade-evidence state (``DotStyle.state``): an antigen with
+    a sequence that is not counted sequenced records it as its ``unsequenced_why``.
 
     ``column_bases``: one base per serum, the bases the map was optimised with
     (``Chart.column_bases`` for the drawn projection, so a forced override is included). They are
@@ -176,6 +179,8 @@ def chart_points(
     if column_bases is not None and len(column_bases) != chart.n_sera:
         raise FigureError(f"{len(column_bases)} column bases for {chart.n_sera} sera")
     labels = labels if labels is not None else [frozenset()] * chart.n_antigens
+    if dot_states is not None and len(dot_states) != chart.n_antigens:
+        raise FigureError(f"{len(dot_states)} dot states for {chart.n_antigens} antigens")
     if sequenced is None:
         sequenced = [bool(a.extra.get("A")) for a in chart.antigens]
     hidden = hidden or {}
@@ -197,6 +202,7 @@ def chart_points(
                 hide=hidden.get(i),
                 passage=a.passage,
                 sequence=sequences[i] if sequences is not None else None,
+                unsequenced_why=_unsequenced_why(i, sequenced, sequences, dot_states),
                 marker=marker_for("antigen", passage_class(a.passage, a.reassortant)),
             )
         )
@@ -220,6 +226,47 @@ def chart_points(
     return points
 
 
+def unparsed_passages(points: list[PointIn]) -> dict[str, int]:
+    """How many of a map's points carry a passage af could not read, split by which it is.
+
+    A point whose passage af never parsed can be neither coloured by passage nor paired with a
+    serology row, so it is counted rather than left to be noticed on a page (design rule 1).
+    Two causes, kept apart because only one is a gap in af: ``no_passage`` is a point with
+    nothing recorded, and ``unreadable`` is a string af holds and did not classify.
+
+    A count only: nothing here classifies a passage or changes what is drawn. It reports the
+    classifier the map actually uses (:func:`af.map.vaccines.passage_class`), which is not the
+    rule-driven one the stored tables record — 9 antigens of 75,085 differed over the December
+    charts (00-v40, 8 December 2026: measure and count, do not reclassify before TC1).
+    """
+    counts = {"points": len(points), "no_passage": 0, "unreadable": 0, "hidden": 0}
+    for p in points:
+        if p.passage_class is not None:
+            continue
+        if (p.passage or "").strip():
+            counts["unreadable"] += 1
+        else:
+            counts["no_passage"] += 1
+        if p.hide is not None:
+            counts["hidden"] += 1
+    return counts
+
+
+def _unsequenced_why(
+    i: int,
+    sequenced: Sequence[bool],
+    sequences: Sequence[SequenceLink] | None,
+    dot_states: Sequence[str] | None,
+) -> str | None:
+    """Why antigen ``i`` counts as unsequenced although the join found its sequence: the clade
+    evidence's state. None for every other antigen, whose ``sequence_why`` already says why."""
+    if sequences is None or dot_states is None or sequenced[i]:
+        return None
+    if sequences[i].epi_isl is None:
+        return None
+    return dot_states[i] or None
+
+
 def chart_scene(
     chart: Chart,
     xy: NDArray[np.float64],
@@ -234,6 +281,7 @@ def chart_scene(
     points = chart_points(
         chart, xy, labels=colours.labels, sequenced=colours.sequenced,
         sequences=colours.sequences or None,
+        dot_states=[d.state for d in colours.styles] if colours.styles else None,
     )  # fmt: skip
     return style_points(
         points,

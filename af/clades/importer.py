@@ -10,11 +10,19 @@ Two things are worth carrying over and two are not:
 
 * **Carried:** the sub-groupings (``attributes``) and the colour schemes
   (``clades``, ``clades-vN``), which are the user's own choices.
-* **Not carried:** rows that match nothing today. 24 attribute rows name a clade
-  ``clades.json`` no longer defines, and four colour rows name neither a clade nor an
-  attribute (INVENTORY E §2.3). They are inert: the labels never appear, and nobody is
-  told. Rather than copy that silence forward, the importer lists every such row with its
-  table and line so the user can decide to re-anchor or drop it.
+* **Not carried:** rows that match nothing: an attribute row naming a clade that nothing
+  defines, or a colour row naming neither a clade nor an attribute. In ae such rows are
+  inert: the labels never appear, and nobody is told. Rather than copy that silence
+  forward, the importer lists every such row with its table and line
+  (:attr:`ImportReport.dead`, :func:`dead_row_report`) so the user can decide to re-anchor
+  or drop it. How many there are depends on the file read, so none is counted here: run the
+  importer over the file in question (INVENTORY E §2.3 counted the file of its day; the
+  file has changed since, and a count copied from there has misled since).
+  A round whose legends should still show such a colour row (ae's legends do, with a count
+  of 0) opts in with ``keep_dead_rows``: the row is kept as a legend row that matches nothing.
+
+A group is carried whether or not any colour row names it. A group that no colour scheme
+names paints nothing, and is not a dead row: it is not listed in the report.
 
 The old file is a Python module wrapping Org-mode tables, and importing it needs ae on
 the path. Rather than depend on ae, :func:`read_semantic_clades` runs the module with a
@@ -28,14 +36,19 @@ from __future__ import annotations
 
 import sys
 import types
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from af.clades.colours import ColourScheme, scheme_from_rows
-from af.clades.groups import SUBSTITUTION, Group, GroupSet
+from af.clades.groups import Group, GroupSet
 from af.clades.nomenclature import CladeSet
+from af.clades.substitution import parse_token
 from af.store import ExternalInput
+
+if TYPE_CHECKING:
+    from af.clades.snapshot import CladeTables
 
 #: The old file's subtype keys, and af's names for them.
 SUBTYPE_KEYS = {"A(H1N1)": "A(H1N1)", "A(H3N2)": "A(H3N2)", "BV": "B/Vic", "BY": "B/Yam"}
@@ -66,8 +79,8 @@ class ImportReport:
     Three outcomes, deliberately distinguished. A row is **carried** when its clade exists
     upstream; it **needs a local definition** when the name is one the old system defined
     but the nomenclature does not (a legacy or locally invented clade, which af keeps in
-    its local layer); and it is **dead** when nothing anywhere defines the name, which is
-    the 24 rows that have been labelling nothing at all.
+    its local layer); and it is **dead** when nothing anywhere defines the name, so it has
+    been labelling nothing at all.
     """
 
     groups: dict[str, GroupSet] = field(default_factory=dict)
@@ -77,6 +90,10 @@ class ImportReport:
     renamed: list[tuple[str, str, str]] = field(default_factory=list)
     repeated: list[DeadRow] = field(default_factory=list)
     """Rows that repeat an earlier row of the same name exactly: kept once, listed here."""
+    dead_colour_rows: dict[tuple[str, str], list[dict[str, str]]] = field(default_factory=dict)
+    """The dead rows of the colour tables, as they were written (order, key = the row's name,
+    legend, colour): not in any scheme, but at hand for a caller that opts to keep them as
+    legend rows that match nothing (:func:`read_user_clades`, ``keep_dead_rows``)."""
 
     def summary(self) -> str:
         lines = [
@@ -168,8 +185,8 @@ def import_semantic_clades(
 
     ``defined_locally`` is the set of clade names the *old* system defines (the entry
     names of ``clades.json``), per subtype. Without it every legacy and locally invented
-    clade looks dead, which overstates the problem by a factor of seven; with it, those
-    rows are reported separately as needing a local definition.
+    clade looks dead, which overstates the problem many times over; with it, those rows
+    are reported separately as needing a local definition.
     """
     report = ImportReport()
     data = read_semantic_clades(path)
@@ -267,10 +284,15 @@ def import_semantic_clades(
                         )
                     )
                     continue
+                dead_before = len(report.dead)
                 resolved = _resolve(
                     name, mapping, clade_set, report, subtype, index, name, table, local=local_names
                 )
                 if isinstance(resolved, _Unresolved):
+                    if len(report.dead) > dead_before:
+                        report.dead_colour_rows.setdefault((subtype, table), []).append(
+                            {"order": str(index), "key": name, "legend": legend, "colour": colour}
+                        )
                     continue
                 if resolved != name:
                     report.renamed.append((subtype, name, str(resolved)))
@@ -359,11 +381,11 @@ def _substitutions(text: str) -> tuple[tuple, str]:
     good: list[Substitution] = []
     bad: list[str] = []
     for token in text.split():
-        matched = SUBSTITUTION.fullmatch(token)
-        if matched is None:
+        locus = parse_token(token)
+        if locus is None:
             bad.append(token)
         else:
-            good.append(Substitution(int(matched.group("position")), matched.group("state")))
+            good.append(Substitution(locus.position, locus.state))
     return tuple(good), " ".join(bad)
 
 
@@ -426,12 +448,19 @@ def clades_json_names(path: Path) -> dict[str, set[str]]:
     }
 
 
-def clades_json_signatures(path: Path) -> dict[str, dict[str, tuple[str, ...]]]:
+def clades_json_signatures(
+    path: Path, *, names: Mapping[str, Collection[str]] | None = None
+) -> dict[str, dict[str, tuple[str, ...]]]:
     """Each old ``clades.json`` entry's signature, per subtype, in ``local.tsv`` notation.
 
     Amino acids as ``145S``, nucleotides as ``nuc1230A``. This is how carried-over local
     clades get their mutations while ``acmacs-data`` is still the one editable copy
     (:func:`af.clades.local.from_signatures`).
+
+    ``names`` (subtype -> names) reads only those entries: a past commit can define a name
+    the caller never uses twice, with different signatures (fixed upstream later), and that
+    must not stop a round that names the commit. A name that is read is still refused when
+    its two definitions differ.
     """
     import json
 
@@ -443,6 +472,8 @@ def clades_json_signatures(path: Path) -> dict[str, dict[str, tuple[str, ...]]]:
             continue
         for entry in entries:
             if not isinstance(entry, dict) or not entry.get("N"):
+                continue
+            if names is not None and entry["N"] not in names.get(subtype, ()):
                 continue
             tokens = (entry.get("aa") or "").split()
             tokens += [f"nuc{token}" for token in (entry.get("nuc") or "").split()]
@@ -494,6 +525,8 @@ class UserClades:
     groups: Mapping[str, GroupSet]
     report: ImportReport
     inputs: tuple[ExternalInput, ...]
+    source: str = ""
+    """``acmacs-data@<commit>``: the snapshot the tables were read from (Q435)."""
 
     def scheme(self, subtype: str, name: str) -> ColourScheme:
         """One scheme; an unknown subtype or scheme name is an error, never an empty scheme."""
@@ -518,45 +551,58 @@ class UserClades:
 
 
 def read_user_clades(
-    acmacs_data: Path,
+    tables: CladeTables,
     clade_sets: Mapping[str, CladeSet],
     *,
     legacy_names: Mapping[str, Mapping[str, str]] | None = None,
+    keep_dead_rows: bool = False,
 ) -> UserClades:
-    """Read the user's schemes and groups from ``acmacs_data`` now, for these clade sets.
+    """Read the user's schemes and groups from a clade-tables snapshot, for these clade sets.
 
-    ``acmacs_data`` is the directory (from config; there is no default). Only the subtypes
-    in ``clade_sets`` are read: a subtype without a clade set (B/Yamagata, by design) has
-    no schemes, and asking for one fails. Every scheme is checked exactly as a scheme file
-    would be (:func:`af.clades.colours.scheme_from_rows`), so a key naming no clade or
-    group is an error here, not a colour nobody sees. Rows that name nothing are not
-    errors: they are the user's to decide on, and are listed in ``report``.
+    ``tables`` is a snapshot of one acmacs-data commit (:mod:`af.clades.snapshot`), never the
+    working tree, so a round's figures are coloured by the commit it names (Q435). Only the
+    subtypes in ``clade_sets`` are read: a subtype without a clade set (B/Yamagata, by design)
+    has no schemes, and asking for one fails. Every scheme is checked exactly as a scheme file
+    would be (:func:`af.clades.colours.scheme_from_rows`), so a key naming no clade or group is
+    an error here, not a colour nobody sees. Rows that name nothing are not errors: they are
+    the user's to decide on, and are listed in ``report``.
 
-    Both files are hashed before and after parsing; a file edited mid-read is refused
-    rather than recorded under a hash that does not describe what was parsed.
+    The files are checked against the snapshot's record before and after parsing; a file
+    changed mid-read is refused rather than recorded under a hash that does not describe it.
+
+    ``keep_dead_rows`` (opt-in, a fidelity setting; off by default) keeps each dead colour
+    row in its scheme, in its own place, as a legend row that matches nothing: the legend
+    shows it with a count of 0, as ae's legend did, instead of leaving it out. It colours
+    nothing either way, and it is still listed in ``report.dead``.
     """
-    directory = Path(acmacs_data)
-    if not directory.is_dir():
-        raise UserCladesError(f"acmacs-data directory not found: {directory}")
-    paths = (directory / SEMANTIC_CLADES, directory / CLADES_JSON)
-    for path in paths:
-        if not path.is_file():
-            raise UserCladesError(f"{path.name} not found in {directory}")
-    before = tuple(ExternalInput.of(path) for path in paths)
+    from af.clades.snapshot import CladeTablesError
+
+    try:
+        tables.verify()
+        paths = (tables.path(SEMANTIC_CLADES), tables.path(CLADES_JSON))
+        before = (tables.input(SEMANTIC_CLADES), tables.input(CLADES_JSON))
+    except CladeTablesError as exc:
+        raise UserCladesError(str(exc)) from exc
     report = import_semantic_clades(
         paths[0],
         clade_sets,
         legacy_names=legacy_names,
         defined_locally=clades_json_names(paths[1]),
     )
-    after = tuple(ExternalInput.of(path) for path in paths)
-    if before != after:
-        changed = [b.path.name for b, a in zip(before, after, strict=True) if b != a]
-        raise UserCladesError(f"changed while being read: {', '.join(changed)}; run again")
+    try:
+        tables.verify()
+    except CladeTablesError as exc:
+        raise UserCladesError(f"changed while being read: {exc}; run again") from exc
     schemes: dict[str, dict[str, ColourScheme]] = {subtype: {} for subtype in clade_sets}
-    for (subtype, table), rows in sorted(report.colour_rows.items()):
+    dead = report.dead_colour_rows if keep_dead_rows else {}
+    for subtype, table in sorted(report.colour_rows.keys() | dead.keys()):
         if subtype not in clade_sets:
             continue
+        kept_dead = dead.get((subtype, table), [])
+        rows = sorted(
+            [*report.colour_rows.get((subtype, table), []), *kept_dead],
+            key=lambda row: int(row["order"]),
+        )
         schemes[subtype][table] = scheme_from_rows(
             [(f"{subtype} {table} row {row['order']}", row) for row in rows],
             subtype,
@@ -564,6 +610,7 @@ def read_user_clades(
             clade_sets[subtype],
             report.groups.get(subtype),
             paths[0],
+            matches_nothing={row["key"] for row in kept_dead},
         )
     groups = {subtype: group for subtype, group in report.groups.items() if subtype in clade_sets}
-    return UserClades(schemes, groups, report, before)
+    return UserClades(schemes, groups, report, before, tables.label)

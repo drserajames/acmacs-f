@@ -21,7 +21,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from af.clades.groups import GroupSet
     from af.clades.nomenclature import CladeSet
     from af.clades.sequence import AlignedSequence
+    from af.clades.snapshot import CladeTables
     from af.map.vaccine_colours import StrainRecord, VaccineColour
     from af.seq.passage_match import PassageMatcher
     from af.serology.outputs import AlignedSequences, SubtypeColouring
@@ -99,7 +100,13 @@ def groups_sha256(groups: GroupSet) -> str:
 def scheme_sha256(scheme: CladeColourScheme) -> str:
     """A content hash of a scheme's rows (order, key, legend, colour, group or clade), so a
     figure coloured by a scheme with no file of its own still says exactly what coloured it."""
-    rows = [[e.order, e.key, e.legend, e.colour, e.is_group] for e in scheme.entries]
+    # a kept dead row (opt-in) is marked, so a scheme with it never hashes as one without it;
+    # a scheme with none hashes exactly as before
+    rows = [
+        [e.order, e.key, e.legend, e.colour, e.is_group]
+        + (["matches nothing"] if e.matches_nothing else [])
+        for e in scheme.entries
+    ]
     text = json.dumps({"subtype": scheme.subtype, "name": scheme.name, "rows": rows})
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -151,6 +158,13 @@ class PointSequence:
     ``amino_acids`` is the whole aligned protein (:data:`AA_NUMBERING`) or ``None``; exactly one
     of it and ``reason`` is set, so a caller cannot read an absent sequence as an empty one.
     ``how`` says how the record was reached, for a point that has one.
+
+    ``candidates`` holds the aligned proteins of a refused name tie's candidate records
+    (:data:`TIE`), and is empty for every other point. A tie has **no** ``amino_acids``: af
+    declines to say which virus the point is, and that is not a question one position can
+    settle. But a *position* often needs no record chosen, because every candidate carries the
+    same residue there, and :meth:`ChartSequences.residues_at` answers from them. The proteins
+    are kept, not a residue, because the caller names the positions, not this join.
     """
 
     epi_isl: str | None
@@ -158,6 +172,7 @@ class PointSequence:
     amino_acids: str | None
     reason: str  # "" when amino_acids is set
     how: str = ""
+    candidates: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (self.amino_acids is None) == (not self.reason):
@@ -165,6 +180,37 @@ class PointSequence:
                 f"point sequence: amino_acids {self.amino_acids!r} and reason {self.reason!r}: "
                 "exactly one of a sequence and a reason"
             )
+        if self.candidates and self.amino_acids is not None:
+            raise MapColouringError(
+                "point sequence: a point with a sequence has no tie candidates "
+                f"({len(self.candidates)} given)"
+            )
+
+
+@dataclass(frozen=True)
+class Residues:
+    """What one point's sequences say at the positions a caller asked about.
+
+    A position lands in exactly one of three places, so a caller never has to guess which it
+    was: ``at`` when every source carries the same residue there, ``disputed`` when they
+    differ, ``short`` when a source's protein does not reach the position. A predicate is
+    answered for this point when every position it names is in ``at``.
+
+    ``candidates`` is how many sequences answered: 1 for a point with a matched record, and 1
+    for a tie whose candidate records hold one sequence between them, so a caller needs one
+    path for all of them and can still tell them apart for a count. ``how`` is the point's own
+    (``"matched"``, ``"tie"``, a pairing).
+    """
+
+    at: Mapping[int, str]
+    disputed: tuple[int, ...] = ()
+    short: tuple[int, ...] = ()
+    candidates: int = 0
+    how: str = ""
+
+    def answers(self, positions: Iterable[int]) -> bool:
+        """Whether every one of ``positions`` has an agreed residue here."""
+        return all(p in self.at for p in positions)
 
 
 @dataclass(frozen=True)
@@ -184,6 +230,33 @@ class ChartSequences:
     def counts(self) -> dict[str, dict[str, int]]:
         """``{"antigens": {reason or "sequence": n}, "sera": ...}``, as the provenance records."""
         return {k: dict(self.provenance[k]) for k in ("antigens", "sera")}
+
+    def residues_at(self, positions: Iterable[int]) -> tuple[Residues | None, ...]:
+        """What each antigen's sequences say at ``positions``: one :class:`Residues`, or ``None``
+        where nothing is known.
+
+        The one way to test a chart's viruses at named positions, for a caller that asks about
+        positions rather than about records (a hide by substitution, a glycosylation site). It
+        reads the same join every map is coloured through, so a point tested here is the point
+        the map painted.
+
+        Three kinds of point answer, by the one rule "every source agrees":
+
+        - a point with a sequence: its own protein (``candidates = 1``);
+        - a point whose rows **refused a name tie**: the candidate records' proteins. af declines
+          to say which virus such a point is, and a position needs no such choice when every
+          candidate carries the same residue — the honest answer, and the one
+          :func:`af.serology.joins.preparation_clade` already gives for a clade. Where the
+          candidates differ the position is ``disputed``, never guessed and never ranked;
+        - ``None``: no sequence and no candidates (:data:`NO_SEQUENCE`, :data:`NO_AF_ROW`,
+          :data:`NO_RECORD`, :data:`NO_AMINO_ACIDS`, an unresolved :data:`CONFLICT`). What a
+          caller does with those is its own rule, not this join's.
+
+        Sera are not tested: a serum's record is chosen by name and passage, so it has no
+        candidates, and no predicate in af asks about one.
+        """
+        wanted = tuple(dict.fromkeys(positions))
+        return tuple(_residues_of(point, wanted) for point in self.antigens)
 
 
 @dataclass(frozen=True)
@@ -212,6 +285,34 @@ def sequence_link(found: PreparationSequence | None) -> SequenceLink:
     if found.tied:
         return SequenceLink.none(TIE)
     return SequenceLink.none(NO_SEQUENCE)
+
+
+def _residues_of(point: PointSequence, positions: tuple[int, ...]) -> Residues | None:
+    """:meth:`ChartSequences.residues_at` for one point: agreement over its sources."""
+    sources = (point.amino_acids,) if point.amino_acids is not None else point.candidates
+    if not sources:
+        return None
+    at: dict[int, str] = {}
+    disputed: list[int] = []
+    short: list[int] = []
+    for position in positions:
+        if any(len(aa) < position for aa in sources):
+            # A protein that does not reach the position cannot answer; counted apart rather
+            # than read as "not this residue" (which would hide or draw a point on no evidence).
+            short.append(position)
+            continue
+        residues = {aa[position - 1] for aa in sources}
+        if len(residues) == 1:
+            at[position] = residues.pop()
+        else:
+            disputed.append(position)
+    return Residues(
+        at=MappingProxyType(at),
+        disputed=tuple(disputed),
+        short=tuple(short),
+        candidates=len(sources),
+        how=point.how or point.reason,
+    )
 
 
 @dataclass(frozen=True)
@@ -334,6 +435,8 @@ class StoreColours:
     store_read: dict[str, Any] | None = None  # the guarded read, set by the constructor
     pins: Pins = Pins()  # the caller's pinned versions (none: everything read from CURRENT)
     _join: ChartJoin | None = None  # the chart-names join, when the config names a table
+    _keep_dead_rows: bool = False  # ColouringConfig.keep_dead_rows (opt-in), set by _read
+    _paint_clade: str = "evidence"  # ColouringConfig.paint_clade (Q455), set by _read
 
     def __init__(
         self,
@@ -378,7 +481,7 @@ class StoreColours:
         from af.serology.joins import link_from_store, preparation_sequences
         from af.serology.outputs import aligned_sequences, labelled_rows, read_clade_tables
 
-        assert cfg.nomenclature and cfg.acmacs_data  # checked by the config
+        assert cfg.nomenclature and cfg.clade_tables  # checked by the config
         self._store = store
         self._clones = cfg.nomenclature
         self.rules = rules
@@ -407,13 +510,42 @@ class StoreColours:
             except ChartJoinError as exc:
                 raise MapColouringError(str(exc)) from exc
         self._aligned = aligned_sequences(store, con, self.links)
+        self._rows = labelled_rows()  # the subtype rows the user's tables are read for
+        self._keep_dead_rows = cfg.keep_dead_rows
+        self._paint_clade = cfg.paint_clade
         self._user = read_clade_tables(
-            store, cfg.nomenclature, cfg.acmacs_data, labelled_rows(), self._clade_refs
+            store,
+            cfg.nomenclature,
+            cfg.clade_tables.resolve(),
+            self._rows,
+            self._clade_refs,
+            keep_dead_rows=cfg.keep_dead_rows,
         )
         self._colourings: dict[tuple[str, str], SubtypeColouring] = {}
         self._sets: dict[str, tuple[CladeSet, GroupSet | None]] = {}
         # sequence dataset -> name key -> (epi_isl, accession, passage), read on first need
         self._strains: dict[str, dict[tuple[str, str, str], list[tuple[str, str, str]]]] = {}
+
+    def with_clade_tables(self, tables: CladeTables) -> StoreColours:
+        """These colours with another clade-tables snapshot: a map's own ``clade_tables``
+        (opt-in by config, for a past round styled from two commits). The store join is shared;
+        only the user's schemes and groups are read again, from ``tables``."""
+        import copy
+
+        from af.serology.outputs import read_clade_tables
+
+        other = copy.copy(self)
+        other._user = read_clade_tables(
+            self._store,
+            self._clones,
+            tables,
+            self._rows,
+            self._clade_refs,
+            keep_dead_rows=self._keep_dead_rows,
+        )
+        other._colourings = {}
+        other._sets = {}
+        return other
 
     def _colouring(self, row: str, scheme_name: str) -> SubtypeColouring:
         from af.serology.outputs import subtype_colouring
@@ -479,7 +611,11 @@ class StoreColours:
         # The user's tables are an input only if a row names one of THEIR groups.
         uses_groups = groups is None and any(entry.is_group for entry in checked.entries)
         return SubtypeColouring(
-            checked, clade_set, group_set, self._user.inputs if uses_groups else ()
+            checked,
+            clade_set,
+            group_set,
+            self._user.inputs if uses_groups else (),
+            source=self._user.source if uses_groups else "",
         )
 
     def _clade_sets(self, row: str) -> tuple[CladeSet, GroupSet | None]:
@@ -592,6 +728,7 @@ class StoreColours:
             colouring.scheme,
             colouring.clade_set,
             colouring.group_set,
+            paint_clade=self._paint_clade,
         )
         legend_keys = key_for_legend(colouring.scheme)
         labels, sequenced, basis, styles = [], [], [], []
@@ -611,6 +748,9 @@ class StoreColours:
             "source": "store",
             "scheme": rows.name,
             "user_tables": {str(i.path): i.sha256 for i in colouring.inputs},
+            # the acmacs-data commit the scheme came from (Q435); None: the clade tables were
+            # not read (the caller's own scheme, and none of the user's groups)
+            "clade_tables": colouring.source or None,
             "matching_rules": self.rules.provenance(),
             "store_read": self.store_read,
             "coloured": dict(counts.coloured),
@@ -621,6 +761,15 @@ class StoreColours:
             "doubtful": dict(counts.doubtful),
             "rows": dict(counts.rows),
             "shadowed_rows": [str(s) for s in shadowed],
+            **(
+                {
+                    "kept_dead_rows": [
+                        e.key for e in colouring.scheme.in_order() if e.matches_nothing
+                    ]
+                }
+                if self._keep_dead_rows
+                else {}
+            ),
             # clade tables labelled from another sequences version than the join read: dataset
             # -> [the version they labelled, the version read]. Empty when they agree.
             "clades_behind": {
@@ -651,6 +800,16 @@ class StoreColours:
             "unpainted_clades": dict(sorted(counts.unpainted_clades.items())),
             # tree clades painted by placement alone, flagged (Q183 b): preparations
             "placement_clades": dict(sorted(counts.placement_clades.items())),
+            # paint_clade = "placement" (opt-in, Q455): the evidence states painted over by the
+            # tree's clade (preparations); absent under the default, which records what it did
+            **(
+                {
+                    "paint_clade": self._paint_clade,
+                    "evidence_painted_over": dict(sorted(counts.evidence_overridden.items())),
+                }
+                if self._paint_clade != "evidence"
+                else {}
+            ),
             "coloured_without_clade": [
                 f"ag{i}" for i, b in enumerate(basis) if b == BASIS_GROUP_NO_CLADE
             ],
@@ -741,6 +900,7 @@ class StoreColours:
                     colouring.scheme,
                     colouring.clade_set,
                     colouring.group_set,
+                    paint_clade=self._paint_clade,
                 )
                 styled = [(r, style_of(_record_key(i))) for i, r in enumerate(chosen)]
                 style, why = resolve(styled)
@@ -826,7 +986,7 @@ class StoreColours:
                 }  # fmt: skip
                 style_of, _ = dot_styles(
                     fake, aligned.get_pair, colouring.scheme, colouring.clade_set,
-                    colouring.group_set,
+                    colouring.group_set, paint_clade=self._paint_clade,
                 )  # fmt: skip
                 labels = labels_for(
                     style_of(_record_key(0)).label, key_for_legend(colouring.scheme)
@@ -862,7 +1022,10 @@ class StoreColours:
         """
         row = chart_subtype(chart).key
         keys, joined = self._chart_keys(chart)
-        antigens = tuple(self._point_sequence(link) for link in self._chart_links(keys, joined))
+        antigens = tuple(
+            self._point_sequence(link, candidates=self._tie_candidates(link, key))
+            for key, link in zip(keys, self._chart_links(keys, joined), strict=True)
+        )
         strains = self._strain_index(row) if chart.sera else {}
         sera = []
         for serum in chart.sera:
@@ -891,25 +1054,56 @@ class StoreColours:
             "datasets": sorted(datasets),
             "antigens": dict(_reason_counts(antigens)),
             "sera": dict(_reason_counts(sera)),
+            # Points a position can be answered for without a record being chosen (design rule
+            # 1). Not an agreement count: agreement is per position, and only the caller that
+            # names the positions can count it (:meth:`ChartSequences.residues_at`).
+            "tie_candidates": {
+                "points": sum(1 for p in antigens if p.candidates),
+                "records": sum(len(p.candidates) for p in antigens),
+            },
             "pins": self.pins.to_json(),
         }
         if joined is not None:
             provenance["chart_join"] = joined.counts
         return ChartSequences(AA_NUMBERING, antigens, tuple(sera), provenance)
 
+    def _tie_candidates(self, link: SequenceLink, key: PreparationKey) -> tuple[str, ...]:
+        """The aligned proteins of a refused name tie's candidate records, else nothing.
+
+        Only for a tie: every other point either has the one sequence its rows chose or has no
+        candidate to offer. The records come from the same join entry the tie was decided from,
+        and each protein from the run's one read of the alignments, so a residue read here is a
+        residue of the version the map was coloured by. A candidate the version holds no aligned
+        protein for is left out, and a tie whose candidates are all unaligned answers nothing
+        (:meth:`ChartSequences.residues_at` then returns ``None``, as for any point with no
+        sequence).
+        """
+        if link.why != TIE:
+            return ()
+        found = self._sequences.get(key)
+        proteins = []
+        for candidate in found.tied if found is not None else ():
+            sequence = self._aligned.get_pair(candidate.epi_isl, candidate.accession or "")
+            if sequence is not None and sequence.amino_acids:
+                proteins.append(sequence.amino_acids)
+        return tuple(proteins)
+
     def _point_sequence(
         self,
         link: SequenceLink,
         sequence: AlignedSequence | None = None,
         how: str = "",
+        candidates: tuple[str, ...] = (),
     ) -> PointSequence:
         """One point's aligned amino acids from the record its join chose, or the reason.
 
         ``sequence`` is the serum side's already-read alignment; an antigen's comes from the
         run's one read of the alignments (:func:`af.serology.outputs.aligned_sequences`).
+        ``candidates`` are a refused tie's candidate proteins (:meth:`_tie_candidates`), kept on
+        the point so a caller can ask about a position without a record being chosen.
         """
         if link.epi_isl is None:
-            return PointSequence(None, None, None, link.why)
+            return PointSequence(None, None, None, link.why, candidates=candidates)
         if sequence is None:
             sequence = self._aligned.get_pair(link.epi_isl, link.accession or "")
         if sequence is None or not sequence.amino_acids:
@@ -1086,7 +1280,9 @@ def chart_row(chart: Chart) -> str:
 
 def _strain_key(name: str) -> tuple[str, str, str] | None:
     """A strain's location/isolate/year key, the same for a table's antigen name and a sequence
-    record's name (af.seq.names normalises both as the matcher does)."""
+    record's name (af.seq.names normalises both as the matcher does). A chart's name may come from
+    ae or AD, or from an af table stored before table names went through the same normaliser, so
+    it is normalised here rather than trusted."""
     from af.seq.matching import name_key
     from af.seq.names import normalise
 
@@ -1113,24 +1309,25 @@ class SerumStrain:
 
 
 def serum_record_rank(serum_passage: str, record_passage: str, passages: PassageMatcher) -> int:
-    """How far a sequence record's passage is from a serum's, as ae ranks seqdb records
-    (SeqdbSelected::filter_name): 0 the same passage, 10 the same last step, 20 the same last
-    step name, 50 both egg or both not, 90 otherwise or when either has none. Passages are
-    compared written canonically (:class:`af.seq.passage_match.PassageMatcher`)."""
+    """How far a sequence record's passage is from a serum's, as ae ranks seqdb records: ae's
+    ladder, :func:`af.seq.matching.ae_rank_ladder`, which antigen ties use too. Here the passages
+    are compared written canonically (:class:`af.seq.passage_match.PassageMatcher`), and the egg
+    test is the last step's, as ae's; a passage that is not canonical ranks 90. Antigen ties
+    read passages differently, on purpose and after measurement: see ``ae_rank_ladder``."""
     from af.chart.serum_circles import last_step_is_egg
+    from af.seq.matching import ae_rank_ladder
 
     mine = _canonical_passage(serum_passage, passages)
     theirs = _canonical_passage(record_passage, passages)
     if not mine or not theirs:
         return 90
-    if mine == theirs:
-        return 0
     a, b = _STEPS.findall(mine), _STEPS.findall(theirs)
-    if a and b and a[-1] == b[-1]:
-        return 10
-    if a and b and a[-1][0] == b[-1][0]:
-        return 20
-    return 50 if last_step_is_egg(mine) == last_step_is_egg(theirs) else 90
+    return ae_rank_ladder(
+        mine == theirs,
+        a[-1] if a else None,
+        b[-1] if b else None,
+        last_step_is_egg(mine) == last_step_is_egg(theirs),
+    )
 
 
 def _canonical_passage(text: str, passages: PassageMatcher) -> str | None:

@@ -111,6 +111,12 @@ class Geometry:
     bar_width: float = 8.7
     bar_gap: float = 5.8
     row_stroke: float = 0.15  # matrix ticks and dash-bar rows (a row is thinner on big trees)
+    # Per-kind overrides of row_stroke; None = row_stroke. The shipped pages draw the time-series
+    # ticks and the dash-bar marks at different widths on some trees (09, 7 Dec 2026), so a round
+    # can set each; the defaults keep today's single width.
+    ts_stroke: float | None = None
+    dash_stroke: float | None = None
+    leader_stroke: float = 0.35  # aa-label leader lines
     branch_stroke: float = 0.5  # branch line width, as a fraction of the row height
     tick_start: float = 0.25  # matrix tick: where it starts in its month slot, and its length
     tick_length: float = 0.5
@@ -241,6 +247,10 @@ class Geometry:
     # heads at a 1-point line), which left adjacent brackets' tips 2 points apart where the
     # shipped pages' touch (R6 review). Scaled down with the head on a short bracket.
     bracket_tip_extend: float = 0.0
+    # The arrowheads' outline width; None = bracket_width, drawn as one patch (today). A number
+    # draws the shaft at bracket_width and the heads filled, outlined this wide (0 = fill only,
+    # as the shipped pages draw them).
+    bracket_head_stroke: float | None = None
 
 
 @dataclass
@@ -409,8 +419,20 @@ class _Page:
     @property
     def dash_width(self) -> float:
         """A row is far thinner than a printable line on a big tree; never go below the
-        geometry's row stroke (the shipped pages draw 0.15 units whatever the row count)."""
+        geometry's row stroke (ae draws 0.15 whatever the row count; AD's pages 0.1)."""
         return max(self.g.row_stroke, self.row_h)
+
+    @property
+    def ts_width(self) -> float:
+        """The time-series tick width: ts_stroke where set, else as dash_width."""
+        return self.dash_width if self.g.ts_stroke is None else max(self.g.ts_stroke, self.row_h)
+
+    @property
+    def bar_width(self) -> float:
+        """The dash-bar mark width: dash_stroke where set, else as dash_width."""
+        return (
+            self.dash_width if self.g.dash_stroke is None else max(self.g.dash_stroke, self.row_h)
+        )
 
 
 def _families(spec: FigureSpec) -> tuple[str, str]:
@@ -553,7 +575,7 @@ def _draw_matrix(ax: Axes, spec: FigureSpec, pg: _Page, colours: np.ndarray) -> 
     x0 = g.ts_left + (ts.column[rows] + g.tick_start) * g.ts_slot
     ys = pg.row_y(rows)
     segs = [((a, y), (a + g.tick_length * g.ts_slot, y)) for a, y in zip(x0, ys, strict=True)]
-    ax.add_collection(LineCollection(segs, colors=list(colours[rows]), linewidths=pg.dash_width))
+    ax.add_collection(LineCollection(segs, colors=list(colours[rows]), linewidths=pg.ts_width))
     return right
 
 
@@ -575,13 +597,22 @@ def _draw_brackets(
             y0, y1 = pg.row_edge(b.first), pg.row_edge(b.last + 1)
             scale = _head_scale(g, y1 - y0)
             tip = g.bracket_tip_extend * scale
+            head_lw = g.bracket_width if g.bracket_head_stroke is None else g.bracket_head_stroke
+            if g.bracket_head_stroke is not None:  # the shaft at the bracket's width, heads apart
+                ax.plot(
+                    [x, x],
+                    [y1 + tip, y0 - tip],
+                    color="black",
+                    lw=g.bracket_width,
+                    solid_capstyle="butt",
+                )
             ax.add_patch(
                 FancyArrowPatch(
                     (x, y1 + tip),
                     (x, y0 - tip),
                     arrowstyle=style,
                     mutation_scale=scale,
-                    lw=g.bracket_width,
+                    lw=head_lw,
                     color="black",
                     shrinkA=0,
                     shrinkB=0,
@@ -739,7 +770,7 @@ def _draw_dash_bars(ax: Axes, spec: FigureSpec, pg: _Page, left: float) -> None:
             y = float(pg.row_y(r))
             segs.append(((x, y), (x + width, y)))
             cols.append(colour)
-        ax.add_collection(LineCollection(segs, colors=cols, linewidths=pg.dash_width))
+        ax.add_collection(LineCollection(segs, colors=cols, linewidths=pg.bar_width))
         first = g.top - 16 if g.legend_bottom is None else g.legend_bottom
         for k, (text, colour) in enumerate(bar.legend):
             ax.text(
@@ -937,10 +968,15 @@ def _draw_labels(ax: Axes, spec: FigureSpec, pg: _Page, grid: Grid, obstacles: l
         if g.placer == "ae":
             seg = _ae_leader(p, font, g)
             if seg is not None:
-                ax.plot([seg[0][0], seg[1][0]], [seg[0][1], seg[1][1]], color="#4d4d4d", lw=0.35)
+                ax.plot(
+                    [seg[0][0], seg[1][0]],
+                    [seg[0][1], seg[1][1]],
+                    color="#4d4d4d",
+                    lw=g.leader_stroke,
+                )
             continue
         (ex, ey), _ = _leader(p.box, p.text, p.anchor, width, g)
-        ax.plot([ex, p.anchor[0]], [ey, p.anchor[1]], color="#4d4d4d", lw=0.35)
+        ax.plot([ex, p.anchor[0]], [ey, p.anchor[1]], color="#4d4d4d", lw=g.leader_stroke)
     metrics = placement_metrics(placed, grid)
     if g.label_beside_gap is not None:
         metrics |= glyph_metrics(placed, width, g)

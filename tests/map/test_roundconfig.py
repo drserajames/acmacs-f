@@ -143,7 +143,7 @@ def test_windows_are_required(tmp_path: Path) -> None:
 STORE_COLOURING = """
 [colouring]
 source = "store"
-acmacs_data = "shared/acmacs-data"
+clade_tables = { snapshot = "shared/clade-tables/0123456789ab" }
 nomenclature = "shared/nomenclature"
 """
 
@@ -157,7 +157,8 @@ def test_store_colouring_resolves_its_paths(tmp_path: Path) -> None:
     config, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
     c = config.colouring
     assert c.source == "store"
-    assert c.acmacs_data == (tmp_path / "shared/acmacs-data").resolve()
+    assert c.clade_tables is not None
+    assert c.clade_tables.snapshot == (tmp_path / "shared/clade-tables/0123456789ab").resolve()
     assert config.af_data == (tmp_path / "shared/acmacs-f-data").resolve()
 
 
@@ -196,6 +197,48 @@ def test_store_colouring_names_its_chart_names_table_by_path_and_hash(tmp_path: 
 def test_chart_names_needs_both_a_path_and_a_sha256(tmp_path: Path, lines: str) -> None:
     with pytest.raises(ConfigError, match="chart_names"):
         load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + lines))
+
+
+def test_store_colouring_keeps_dead_rows_only_when_asked(tmp_path: Path) -> None:
+    """A fidelity setting: off unless the round's config turns it on, and a boolean."""
+    plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert plain.colouring.keep_dead_rows is False
+    kept, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + "keep_dead_rows = true\n"))
+    assert kept.colouring.keep_dead_rows is True
+    with pytest.raises(ConfigError, match="keep_dead_rows"):
+        load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + 'keep_dead_rows = "yes"\n'))
+
+
+def test_colouring_versions_pin_sequences_and_clades_only(tmp_path: Path) -> None:
+    """[colouring] versions: a past round pins the sequences and clades its colours were read
+    from (so its nomenclature commit too); kept sorted; serology and non-versions refused."""
+    plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert plain.colouring.versions == ()
+    text = (
+        GOOD + STORE_COLOURING + "[colouring.versions]\n"
+        '"clades/h3" = "0123456789abcdef"\n"clades/h1" = "fedcba9876543210"\n'
+    )
+    pinned, _ = load_maps_config(write(tmp_path, text))
+    assert pinned.colouring.versions == (
+        ("clades/h1", "fedcba9876543210"), ("clades/h3", "0123456789abcdef")
+    )  # fmt: skip
+    for bad in ('"serology/all" = "0123456789abcdef"', '"clades/h1" = "HEAD"'):
+        with pytest.raises(ConfigError, match="versions"):
+            load_maps_config(
+                write(tmp_path, GOOD + STORE_COLOURING + f"[colouring.versions]\n{bad}\n")
+            )
+
+
+def test_paint_clade_defaults_to_evidence_and_takes_placement(tmp_path: Path) -> None:
+    """Q455: [colouring] paint_clade is opt-in per round; anything but the two values is refused."""
+    plain, _ = load_maps_config(write(tmp_path, GOOD + STORE_COLOURING))
+    assert plain.colouring.paint_clade == "evidence"
+    placed, _ = load_maps_config(
+        write(tmp_path, GOOD + STORE_COLOURING + 'paint_clade = "placement"\n')
+    )
+    assert placed.colouring.paint_clade == "placement"
+    with pytest.raises(ConfigError, match="paint_clade"):
+        load_maps_config(write(tmp_path, GOOD + STORE_COLOURING + 'paint_clade = "tree"\n'))
 
 
 def test_colouring_source_must_be_said(tmp_path: Path) -> None:
@@ -495,3 +538,125 @@ def test_moves_to_refuses(tmp_path: Path, old: str, new: str, message: str) -> N
     (tmp_path / "m.txt").write_text("ONE\n")
     with pytest.raises(ConfigError, match=message):
         load_maps_config(write(tmp_path, GOOD + MOVE_TO.replace(old, new)))
+
+
+def test_colouring_naming_acmacs_data_is_refused(tmp_path: Path) -> None:
+    """Q435: no round reads acmacs-data's working tree; the message names the replacement."""
+    old = STORE_COLOURING.replace(
+        'clade_tables = { snapshot = "shared/clade-tables/0123456789ab" }',
+        'acmacs_data = "shared/acmacs-data"',
+    )
+    with pytest.raises(ConfigError, match="colouring.acmacs_data: af no longer reads"):
+        load_maps_config(write(tmp_path, GOOD + old))
+
+
+def test_live_clade_tables_need_a_directory_of_their_own(tmp_path: Path) -> None:
+    live = STORE_COLOURING.replace(
+        'clade_tables = { snapshot = "shared/clade-tables/0123456789ab" }',
+        'clade_tables = { live = "shared/acmacs-data" }',
+    )
+    with pytest.raises(ConfigError, match="live needs into"):
+        load_maps_config(write(tmp_path, GOOD + live))
+
+
+def test_a_map_may_name_its_own_clade_tables_snapshot(tmp_path: Path) -> None:
+    """Opt-in (00-v34): a past round's map styled from another commit than the round's."""
+    own = 'clade_tables = { snapshot = "shared/clade-tables/older" }\n'
+    text = (GOOD + STORE_COLOURING).replace('folder = "', own + 'folder = "', 1)
+    config, _ = load_maps_config(write(tmp_path, text))
+    tables = config.maps[0].clade_tables
+    assert tables is not None
+    assert tables.snapshot == (tmp_path / "shared/clade-tables/older").resolve()
+    assert all(m.clade_tables is None for m in config.maps[1:])
+
+
+STORED = """
+[[new_antigen_outlines]]
+name = "new since the report before last"
+since = 2026-02-23
+outline_width = 3.0
+reason = "ae -new-2, read from the pinned chart"
+stored_new = 2
+
+[[new_antigen_outlines]]
+name = "new since the last report"
+since = 2026-08-05
+outline_width = 6.0
+reason = "ae -new-1, read from the pinned chart"
+stored_new = 1
+"""
+
+GREYS = """
+[new_antigen_outline_greys]
+window_grey = "outline"
+unpainted = "outline"
+reason = "as the shipped TC pages drew them (Q456a)"
+"""
+
+
+def test_a_pinned_round_reads_the_stored_flag_and_says_what_greys_get(tmp_path: Path) -> None:
+    from af.map.new_antigens import SUPPRESS_GREYS, OutlineGreys
+
+    config, _ = load_maps_config(write(tmp_path, GOOD + STORED))
+    assert [t.stored_new for t in config.new_antigen_outlines] == [2, 1]
+    assert config.new_antigen_outline_greys == SUPPRESS_GREYS  # Sarah, 26 Oct 2026, by default
+    config, _ = load_maps_config(write(tmp_path, GOOD + STORED + GREYS))
+    assert config.new_antigen_outline_greys == OutlineGreys(window_grey=False, unpainted=False)
+    with pytest.raises(ConfigError, match="unpainted is required"):
+        load_maps_config(write(tmp_path, GOOD + GREYS.replace('unpainted = "outline"\n', "")))
+    with pytest.raises(ConfigError, match="must be suppress or outline"):
+        load_maps_config(write(tmp_path, GOOD + GREYS.replace('"outline"', '"yes"', 1)))
+    with pytest.raises(ConfigError, match="stored_new must be an integer"):
+        text = GOOD + STORED.replace("stored_new = 2", 'stored_new = "2"')
+        load_maps_config(write(tmp_path, text))
+    with pytest.raises(ConfigError, match="give one"):
+        load_maps_config(
+            write(tmp_path, GOOD + STORED.replace(
+                "stored_new = 2", 'stored_new = 2\nprevious_maps = { "x" = "a/b@0123" }'
+            ))
+        )  # fmt: skip
+
+
+def test_non_ferret_sera_is_per_round_with_a_per_map_override(tmp_path: Path) -> None:
+    """Sarah, Q463: exclude non-ferret sera from track N, include in track V. One round can draw
+    both af's own charts and charts pinned to reproduce an AD map, so the policy is per map with a
+    round default -- and the default is what every round did before Q463, so an existing config
+    keeps building exactly what it built."""
+    from af.chart.sera import REFUSE, REPORT
+
+    config, _ = load_maps_config(write(tmp_path, GOOD))
+    assert config.non_ferret_sera == REPORT
+    assert all(m.non_ferret_sera is None for m in config.maps)
+    assert all(config.non_ferret_policy(m) == REPORT for m in config.maps)
+
+    config, _ = load_maps_config(write(tmp_path, f'non_ferret_sera = "{REFUSE}"\n' + GOOD))
+    assert config.non_ferret_sera == REFUSE
+    assert all(config.non_ferret_policy(m) == REFUSE for m in config.maps)
+
+    # one map pinned to an AD chart keeps AD's sera while the rest of the round refuses
+    second = '\n[[maps]]\nfolder = "other-lab"\nclade_scheme = "clades-v2"\n'
+    second += 'layout_stand_in = "charts/example.ace"\n'
+    text = (f'non_ferret_sera = "{REFUSE}"\n' + GOOD + second).replace(
+        'folder = "', f'non_ferret_sera = "{REPORT}"\nfolder = "', 1
+    )
+    config, _ = load_maps_config(write(tmp_path, text))
+    # two maps, so the override is checked against a map that does NOT set it: on a one-map
+    # config the maps[1:] assertion below is an empty slice and all() passes vacuously
+    assert [m.folder for m in config.maps] == ["example-lab", "other-lab"]
+    assert config.non_ferret_policy(config.maps[0]) == REPORT
+    assert [config.non_ferret_policy(m) for m in config.maps[1:]] == [REFUSE]
+
+
+def test_an_unknown_non_ferret_policy_is_rejected_at_load(tmp_path: Path) -> None:
+    """A typo must not leave the setting at its default and silently draw the serum (the reason
+    this file validates every key at all)."""
+    with pytest.raises(ConfigError, match="non_ferret_sera 'exclude': expected one of"):
+        load_maps_config(write(tmp_path, 'non_ferret_sera = "exclude"\n' + GOOD))
+    # a map's own bad value is raised by MapConfig itself, as a sibling key's is (see the
+    # colouring case above): the loader does not wrap the per-map dataclass's ValueError
+    text = GOOD.replace('folder = "', 'non_ferret_sera = "exclude"\nfolder = "', 1)
+    with pytest.raises((ConfigError, ValueError), match="non_ferret_sera 'exclude': expected one"):
+        load_maps_config(write(tmp_path, text))
+    text = GOOD.replace('folder = "', 'non_ferret_seraa = "report"\nfolder = "', 1)
+    with pytest.raises(ConfigError, match="non_ferret_seraa"):
+        load_maps_config(write(tmp_path, text))

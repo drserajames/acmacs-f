@@ -141,6 +141,7 @@ def publish_clades(
     accept_disagreement: str | None = None,
     conflicts: ConflictLimit | None = None,
     accept_conflict: str | None = None,
+    collapse_to_pin: bool = False,
 ) -> StoreRef:
     """One ``clades/<subtype>`` table: the tree's calls, and the fallback's for the rest.
 
@@ -162,6 +163,12 @@ def publish_clades(
     With a tree, ``conflicts`` is required too: a tree whose largest topmost sibling conflict
     covers at least the limit's leaves is refused unless ``accept_conflict`` names a reason
     (:mod:`af.clades.conflicts`), and so is a tree carrying no conflict review at all.
+
+    ``collapse_to_pin`` lets the fallback read stored calls from a dataset newer than
+    ``clade_set``'s pin, each call the pin lacks becoming its nearest ancestor the pin
+    defines; the report's ``fallback.collapsed`` counts every one
+    (:func:`af.clades.fallback.assign_from_store`). Off by default: the live store's dataset
+    and pin are kept in step, and a mismatch there should still refuse.
     """
     if tree is None and sequences is None:
         raise CladeStoreError(f"{subtype}: give a tree version, a sequence version, or both")
@@ -177,6 +184,8 @@ def publish_clades(
         )
     if accept_conflict is not None and tree is None:
         raise CladeStoreError(f"{subtype}: accept_conflict given, but there is no tree to check")
+    if collapse_to_pin and sequences is None:
+        raise CladeStoreError(f"{subtype}: collapse_to_pin given, but there is no fallback")
     if accept_disagreement is not None and (tree is None or sequences is None):
         raise CladeStoreError(
             f"{subtype}: accept_disagreement given, but there is no tree and fallback to compare"
@@ -211,7 +220,7 @@ def publish_clades(
             raise CladeStoreError(
                 f"{sequences}: expected a sequence-store version, got kind {sequences.kind!r}"
             )
-        fallback = assign_from_store(store, sequences, clade_set)
+        fallback = assign_from_store(store, sequences, clade_set, collapse_to_pin=collapse_to_pin)
         rows, fallback_report, check = _with_fallback(
             rows, fallback, subtype, clade_set, agreement, accept_disagreement
         )

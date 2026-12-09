@@ -1096,3 +1096,13 @@ def test_sections_none_rules_only_where_brackets_end(tmp_path, monkeypatch):
 def test_sections_none_refuses_what_would_act_on_no_band(tmp_path, kw, match):
     with pytest.raises(SectionOverrideError, match=match):
         make_figure(standard_tree(), PARENTS, config(**kw), tmp_path / "f.pdf", {})
+
+
+def test_sections_none_changes_the_record_not_the_drawing(tmp_path):
+    """Every hz band edge is a drawn bracket's edge: the page is the same with or without bands."""
+    make_figure(standard_tree(), PARENTS, config(), tmp_path / "hz.pdf", {})
+    make_figure(standard_tree(), PARENTS, config(sections="none"), tmp_path / "none.pdf", {})
+    assert (tmp_path / "hz.pdf").read_bytes() == (tmp_path / "none.pdf").read_bytes()
+    hz = json.loads((tmp_path / "hz.i7.json").read_text())["tree"]["sections"]
+    none = json.loads((tmp_path / "none.i7.json").read_text())["tree"]["sections"]
+    assert hz and none == []

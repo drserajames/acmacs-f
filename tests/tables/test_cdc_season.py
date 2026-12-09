@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from af.tables import cdc_season
+from af.tables import cdc_season, warnings
 from af.tables.rules import Rules
 
 from .synthetic_rules import write_rules
@@ -65,6 +65,17 @@ def test_reads_only_the_rule_scope_and_says_flags_are_absent(tmp_path):
     assert t.titres == [[["640"], ["<10"]]]
     assert res.dropped["rows: outside season_files scope"] == 2
     assert res.dropped["rows: read with no not-for-use flags (absent in source)"] == 2
+
+
+def test_readings_the_file_cannot_place_in_rows_are_pooled_and_said(tmp_path):
+    """No row positions in season files: repeat readings stay in one cell, with a warning."""
+    rows = [season_row(), season_row(titer="1280")]
+    (t,) = cdc_season.read(
+        write(tmp_path / "season.tsv", rows), Rules(write_rules(tmp_path / "rules"))
+    ).tables
+    assert t.titres == [[["640", "1280"]]]
+    (w,) = [w for w in t.warnings if cdc_season.POOLED_NO_ROWS in w]
+    assert w.startswith("1 cells") and warnings.classify(w)[0] == "tolerated"
 
 
 def test_file_without_a_rule_is_an_error(tmp_path):

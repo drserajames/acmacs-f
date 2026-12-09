@@ -30,7 +30,6 @@ scripts and logs look for; keep them.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import sys
@@ -46,6 +45,7 @@ from af.clades.conflicts import (
     load_conflict_limits,
 )
 from af.store import Store
+from af.util.artefacts import sha256_path
 from af.util.subtypes import SubtypeError, subtypes
 
 TREE_JSON = "tree.json"
@@ -118,6 +118,12 @@ def _review_summary(review: dict[str, Any] | None) -> tuple[int, int, dict[str, 
     return under, in_label, (review or {}).get("counts") or {}
 
 
+def _cut_removed(meta: dict[str, Any]) -> int | None:
+    """Leaves cut after the build to a keep list, or None for a tree that was not cut."""
+    cut = (meta.get("build") or {}).get("cut_after_build")
+    return None if cut is None else int(cut["removed"])
+
+
 def gate_populate(
     i6: Path, export: Path, conflict_limits: Path, clade_pin: str, *, placement: float
 ) -> Report:
@@ -136,9 +142,18 @@ def gate_populate(
     dropped = meta.get("excluded_before_build")
     dropped_n = len(dropped) if isinstance(dropped, list) else dropped
     total = None if dropped_n is None else meta["leaves"] + int(dropped_n)
+    # A build cut to a keep list (af.tree.keep) holds fewer leaves than the export by design; the
+    # cut is recorded in the build block, and is counted here so the total still closes.
+    removed = _cut_removed(meta)
+    if removed is None:
+        name, value = "leaves + dropped pre-build", f"{meta['leaves']} + {dropped_n}"
+    else:
+        name = "leaves + dropped pre-build + cut after build"
+        value = f"{meta['leaves']} + {dropped_n} + {removed}"
+        total = None if total is None else total + removed
     report.check(
-        "leaves + dropped pre-build",
-        f"{meta['leaves']} + {dropped_n}",
+        name,
+        value,
         None if total is None else total == selection["leaves"],
         f"= the export's {selection['leaves']}",
     )
@@ -279,7 +294,7 @@ def check_copy(
     version = store.resolve(ref)
     meta = json.loads((version / TREE_JSON).read_text())
     counts = meta.get("counts", {})
-    nwk = hashlib.sha256((version / "tree.nwk").read_bytes()).hexdigest()
+    nwk = sha256_path(version / "tree.nwk")
     # test_only is in the publish event's summary (HISTORY.jsonl), not in tree.json.
     summary: dict[str, Any] = {}
     for event in store.history("trees", dataset):
@@ -297,6 +312,12 @@ def check_copy(
         f"  leaves {meta['leaves']}  internal {meta['internal_nodes']}  "
         f"embargoed {meta['embargoed_leaves']}  dropped pre-build {meta['excluded_before_build']}"
     )
+    if (removed := _cut_removed(meta)) is not None:
+        cut = meta["build"]["cut_after_build"]
+        report.say(
+            f"  cut after build to a keep list: {removed} removed, {cut['kept']} kept "
+            f"(list sha256 {cut['list_sha256'][:12]})"
+        )
     report.say(f"  asr {meta['asr']['version']}  clades {meta.get('clade_set_version')}")
     report.say(f"  tree.nwk sha256 {nwk}")
 

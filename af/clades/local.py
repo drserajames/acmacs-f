@@ -36,20 +36,20 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from af.clades.coordinates import Position
 from af.clades.nomenclature import CladeSet, Subclade
+from af.clades.substitution import parse_token
+from af.util.artefacts import sha256_path
 
 COLUMNS = ("subtype", "name", "parent", "mutations", "scope", "note")
 #: Columns a file may leave out. Without ``mutations`` every row takes its signature from
 #: the source it was carried over from (:func:`from_signatures`).
 OPTIONAL = ("mutations",)
 SCOPES = ("historical", "active")
-MUTATION = re.compile(r"^(?:(?P<nuc>nuc)\s*)?(?P<position>[0-9]+)(?P<state>[A-Z-])$", re.IGNORECASE)
 ROOT = {"", "-", "none", "root"}
 
 
@@ -80,19 +80,13 @@ def parse_mutations(text: str, problems: list[str], where: str) -> tuple[Positio
     """Parse ``145S nuc123A`` into mature-HA positions."""
     positions: list[Position] = []
     for token in text.split():
-        matched = MUTATION.fullmatch(token)
-        if matched is None:
+        locus = parse_token(token, nucleotide=True, ignore_case=True)
+        if locus is None:
             problems.append(
                 f"{where}: {token!r} is not a mutation like '145S', '163-' or 'nuc123A'"
             )
             continue
-        positions.append(
-            Position(
-                "nuc" if matched.group("nuc") else "aa",
-                int(matched.group("position")),
-                matched.group("state").upper(),
-            )
-        )
+        positions.append(locus)
     return tuple(positions)
 
 
@@ -144,7 +138,7 @@ def load_local_clades(path: Path) -> dict[str, list[LocalClade]]:
 
 def content_version(path: Path) -> str:
     """A short hash of the file's contents, for the clade-set version."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
+    return sha256_path(Path(path))[:12]
 
 
 def extend(

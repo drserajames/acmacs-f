@@ -12,6 +12,10 @@ These files differ from the main TSV, and the differences are stated, not papere
   cannot be told apart and become one table.
 - **No not-for-use flags.** Every row is read as reportable; each table's ``meta`` says
   ``"not_for_use_flags": "absent in source"`` and the run reports the count.
+- **No row positions.** The main TSV's ``ag_position`` lets its reader keep repeat rows of
+  one antigen apart (Sarah, 8 Dec 2026); these files have no such column, so several readings
+  of one antigen and serum cannot be placed in rows and stay pooled in one cell. Each table
+  that pools any says so in a warning, with the count: it is never silent.
 - **No harvest dates**, so ``passage_date`` is empty. Antigens therefore do not match the
   same virus in main-TSV tables (whose passages carry a harvest date) under ae's identity.
   A rule row with ``harvest_dates`` = ``from-tsv`` joins them (Sarah, Q83 (a); see
@@ -30,7 +34,7 @@ from pathlib import Path
 from af.util.subtypes import subtypes
 
 from . import aliases
-from .cdc import LAB, SUBTYPES, CDCFormatError, ReadResult, _titre_order
+from .cdc import LAB, SUBTYPES, CDCFormatError, ReadResult, _titre_order, named, token_titre
 from .model import Antigen, Serum, Table
 from .passage import PassageParser
 from .rules import Rule, Rules
@@ -148,6 +152,10 @@ def _rule_for(row: dict[str, str], rules: list[Rule]) -> Rule | None:
     return None
 
 
+#: the warning for readings pooled because the file has no row positions (af.tables.warnings)
+POOLED_NO_ROWS = "cells hold several readings this file cannot place in rows (no row positions)"
+
+
 def _make_table(
     file: str, key: tuple[str, str, str], rows: list[dict[str, str]], rules: Rules
 ) -> Table:
@@ -185,6 +193,8 @@ def _make_table(
         titre = _titre(row, assay, rules)
         if titre is not None:
             cells.setdefault((ag_key, sr_key), []).append(titre)
+    if pooled := sum(1 for readings in cells.values() if len(readings) > 1):
+        warnings.append(f"{pooled} {POOLED_NO_ROWS}")
     ag_keys = [k for k in antigens if any((k, s) in cells for s in sera)]
     sr_keys = [s for s in sera if any((a, s) in cells for a in antigens)]
     return Table(
@@ -217,21 +227,20 @@ def _antigen(
     passages: PassageParser,
     warnings: list[str],
 ) -> Antigen:
-    name, renamed = aliases.parse_name(
+    name, renamed, passage = named(
         rules,
         row["virus_strain"],
-        lab=LAB,
+        row["virus_strain_passage"],
         subtype=subtype,
         applies_to="antigen",
+        passages=passages,
         warnings=warnings,
     )
-    passage = passages.parse(row["virus_strain_passage"])
-    warnings.extend(passage.problems)
     antigen = Antigen(
         name=name.name,
         raw_name=row["virus_strain"],
-        passage=passage.text,
-        passage_class=passages.passage_class(passage.text),
+        passage=passage,
+        passage_class=passages.passage_class(passage),
         date=dt.date.fromisoformat(row["virus_collection_date"]).isoformat()
         if row["virus_collection_date"]
         else None,
@@ -255,17 +264,21 @@ def _serum(
     passages: PassageParser,
     warnings: list[str],
 ) -> Serum:
-    name, renamed = aliases.parse_name(
-        rules, row["serum_strain"], lab=LAB, subtype=subtype, applies_to="serum", warnings=warnings
+    name, renamed, passage = named(
+        rules,
+        row["serum_strain"],
+        row["serum_antigen_passage"],
+        subtype=subtype,
+        applies_to="serum",
+        passages=passages,
+        warnings=warnings,
     )
-    passage = passages.parse(row["serum_antigen_passage"])
-    warnings.extend(passage.problems)
     serum = Serum(
         name=name.name,
         raw_name=row["serum_strain"],
         serum_id=f"CDC {lot}" if lot else "",  # no lot column: join_lots
-        passage=passage.text,
-        passage_class=passages.passage_class(passage.text),
+        passage=passage,
+        passage_class=passages.passage_class(passage),
         reassortant=name.reassortant,
         annotations=name.annotations,
         lineage=lineage,
@@ -278,8 +291,9 @@ def _serum(
 
 def _titre(row: dict[str, str], assay: str, rules: Rules) -> str | None:
     raw = row["titer"]
-    if (rule := rules.titre_tokens.find(raw, lab=LAB, assay=assay)) is not None:
-        return None if rule["titre"] == "*" else rule["titre"]
+    found, titre = token_titre(raw, assay, rules)
+    if found:
+        return titre
     if raw.isdigit() and int(raw) >= 10:
         return raw
     raise CDCFormatError(f"line {row['_line']}: titre {raw!r} matches no titre_tokens rule")

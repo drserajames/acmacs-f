@@ -20,7 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from af.map.new_antigens import NewAntigenTier
+from af.chart.sera import NON_FERRET_POLICIES, REPORT
+from af.clades.snapshot import CladeTablesSource
+from af.map.new_antigens import SUPPRESS_GREYS, NewAntigenTier, OutlineGreys
 from af.map.pins import PinnedChart
 
 
@@ -103,11 +105,25 @@ class MoveConfig:
 #: ``MoveToConfig.target`` naming the antigen's own position on the reference round's drawn map.
 TARGET_SHIPPED = "shipped"
 
+#: One substitution of a sequence hide: a position (from 1) and an amino acid, e.g. "159Y".
+SUBSTITUTION = re.compile(r"(\d+)([A-Z])")
+
+#: What a sequence hide does with a point the sequence join found no sequence for. Per map, by
+#: config: "keep" draws it, "error" refuses the build, "designations" falls back to the rule's own
+#: list for those points only (:class:`HideConfig`).
+NO_SEQUENCE_CHOICES = ("keep", "error", "designations")
+
 
 @dataclass(frozen=True)
 class MoveToConfig:
-    """Move named antigens to GIVEN positions, then optionally relax (Sarah, Q354, 24 Nov 2026:
+    """Move named points to GIVEN positions, then optionally relax (Sarah, Q354, 24 Nov 2026:
     "need to implement ability to move to a given position").
+
+    Movers may be antigens or SERA (Sarah, Q477, 6 Dec 2026: "af should be able to move sera,
+    implement if not currently possible"). A stranded serum cannot be settled by moving antigens:
+    where a serum and its own antigens sit apart together, moving the antigens alone is undone by
+    the relax, which the sera hold. Sera are named as antigens are, with the serum id added where
+    several sera share a designation (af.map.build.point_designations).
 
     Why a sibling of :class:`MoveConfig` rather than an option on it: a legend-row median is the
     only target ``moves`` can express, and it is often not the position that was decided. And the
@@ -196,11 +212,35 @@ class Preparation:
 
 @dataclass(frozen=True)
 class HideConfig:
-    """Hide named points. The list must match exactly, so it cannot rot unnoticed.
+    """Hide points, by sequence or by name. A list must match exactly, so it cannot rot unnoticed.
+
+    ``substitutions`` hide by SEQUENCE (Sarah, Q488, 7 December 2026: "af should hide by
+    sequence"): each is a position and an amino acid in :data:`af.map.colouring.AA_NUMBERING`,
+    e.g. ``"159Y"``, and a point is hidden when it has ALL of them, so one rule describes one
+    group (``["135T", "145S"]`` is 135T *and* 145S). Several rules hide the union.
 
     ``designations`` hide every preparation sharing a designation (a hide by name);
     ``preparations`` hide exactly the named preparations (:class:`Preparation`), each of which
-    must match exactly one antigen. A rule may give both kinds."""
+    must match exactly one antigen. A rule may give both kinds.
+
+    ``no_sequence`` says what happens to a point the sequence join found none for, which is the
+    whole difficulty of hiding by sequence: af resolves a sequence for a fraction of some charts,
+    so a predicate alone draws viruses a transcribed list hides. **A rule that carries
+    substitutions must say which**, and there is no default (design rule 4): the choice decides
+    which viruses a page shows, so it is written in the round's config where a person can read
+    it, not inherited from whatever the code happened to prefer.
+
+    ``"keep"``
+        draw them. The predicate is the only rule; what af cannot see, it does not hide.
+    ``"error"``
+        refuse to build when the predicate's rule has any unsequenced point, so the gap is loud
+        rather than silent.
+    ``"designations"``
+        fall back to this rule's own ``designations``/``preparations`` for those points only. The
+        list stays the authority where af has no sequence, and the build reports how the two
+        agreed where it has one (the residue): a list entry on a sequenced point is counted as
+        confirmed or contradicted, never silently applied.
+    """
 
     name: str
     reason: str
@@ -209,10 +249,26 @@ class HideConfig:
     designations_file: Path | None = None
     preparations: tuple[Preparation, ...] = ()
     preparations_file: Path | None = None
+    substitutions: tuple[str, ...] = ()
+    no_sequence: str = ""
+
+    def __post_init__(self) -> None:
+        """A predicate without its no-sequence choice is refused here, not only at config load,
+        so no caller can build one by leaving the argument out."""
+        if self.substitutions and not self.no_sequence:
+            raise ValueError(
+                f"hide {self.name!r} hides by sequence, so it must say no_sequence: one of "
+                + ", ".join(NO_SEQUENCE_CHOICES)
+            )
+        if self.no_sequence and not self.substitutions:
+            raise ValueError(
+                f"hide {self.name!r}: no_sequence is for a hide by sequence; this rule has no "
+                "substitutions"
+            )
 
     def load(self) -> tuple[str, ...]:
         """The designations, from the inline list or the file beside the config (may be empty
-        when the rule names preparations instead)."""
+        when the rule names preparations or substitutions instead)."""
         if self.designations and self.designations_file:
             raise ValueError(
                 f"hide {self.name!r}: give designations or designations_file, not both"
@@ -220,9 +276,40 @@ class HideConfig:
         if self.designations_file is not None:
             lines = self.designations_file.read_text().splitlines()
             return tuple(ln.strip() for ln in lines if ln.strip() and not ln.startswith("#"))
-        if not self.designations and not self.preparations and self.preparations_file is None:
-            raise ValueError(f"hide {self.name!r}: no designations or preparations")
+        if (
+            not self.designations
+            and not self.preparations
+            and self.preparations_file is None
+            and not self.substitutions
+        ):
+            raise ValueError(f"hide {self.name!r}: no substitutions, designations or preparations")
         return self.designations
+
+    def load_substitutions(self) -> tuple[tuple[int, str], ...]:
+        """The substitutions as ``(position, amino acid)``, positions counted from 1
+        (:data:`af.map.colouring.AA_NUMBERING`). A repeat, two amino acids at one position, or
+        anything that is not ``<position><letter>`` is an error: a predicate that cannot be read
+        must not quietly become a predicate that matches nothing."""
+        parsed: dict[int, str] = {}
+        for s in self.substitutions:
+            m = SUBSTITUTION.fullmatch(s.strip())
+            if m is None:
+                raise ValueError(
+                    f"hide {self.name!r}: substitution {s!r}: expected a position and an amino "
+                    'acid, e.g. "159Y"'
+                )
+            pos, aa = int(m.group(1)), m.group(2)
+            if pos < 1:
+                raise ValueError(f"hide {self.name!r}: substitution {s!r}: position starts at 1")
+            if pos in parsed and parsed[pos] != aa:
+                raise ValueError(
+                    f"hide {self.name!r}: substitutions name {parsed[pos]} and {aa} at position "
+                    f"{pos}; no point can have both"
+                )
+            if pos in parsed:
+                raise ValueError(f"hide {self.name!r}: substitution {s!r} is listed twice")
+            parsed[pos] = aa
+        return tuple(sorted(parsed.items()))
 
     def load_preparations(self) -> tuple[Preparation, ...]:
         """The preparations, inline or from a tab-separated file beside the config (designation,
@@ -288,6 +375,17 @@ class ColumnBaseConfig:
     decided: dt.date
     sera: tuple[str, ...]
     value: float
+
+
+@dataclass(frozen=True)
+class TableOnlyBasesConfig:
+    """Every serum's column base from the table alone, every forced base dropped, then ONE relax of
+    every point from the chain's layout: the older pipeline's post-download strip (a map
+    decision, named, with its reason). See af.chart.column_bases.table_only_bases."""
+
+    name: str
+    reason: str
+    decided: dt.date
 
 
 @dataclass(frozen=True)
@@ -425,6 +523,9 @@ class MapConfig:
     # Steps run in the order a recipe needs: column bases first (they change what the stress
     # means), then moves, moves_to and block offsets in the order given, then hides.
     column_bases: tuple[ColumnBaseConfig, ...] = ()
+    # the table's own bases and one relax, before the moves; not with column_bases
+    # (TableOnlyBasesConfig)
+    table_only_bases: TableOnlyBasesConfig | None = None
     moves: tuple[MoveConfig, ...] = ()
     # after moves, before blocks (00-v21, Q354 plan Q5)
     moves_to: tuple[MoveToConfig, ...] = ()
@@ -440,6 +541,15 @@ class MapConfig:
     # one at a time, each once its loss against the round's colours is within the agreed limit
     # (Sarah, 29 Sep: "map by map now").
     colouring: str | None = None
+    # What this map does with a serum the markers say is not ferret (af.chart.sera), overriding
+    # the round's non_ferret_sera. Per map because one round draws both af's own charts, where a
+    # non-ferret serum means an upstream exclusion failed, and charts pinned to reproduce an AD
+    # map, where AD's own sera must stay (Sarah, Q463).
+    non_ferret_sera: str | None = None
+    # This map's own clade-tables snapshot, overriding the round's [colouring] clade_tables: for
+    # a past round whose shipped maps were styled from two acmacs-data commits (00-v34, 5 Dec;
+    # opt-in by config, never a default). Store-coloured maps only; the report must declare it.
+    clade_tables: CladeTablesSource | None = None
     # The map's labels placed by hand (af.map.hand): one file per map, beside the config. Named
     # means it must exist; a file of comments only has no rows.
     hand_labels: Path | None = None
@@ -455,12 +565,32 @@ class MapConfig:
             )
         if self.frame is not None and self.frame_shift is not None:
             raise ValueError(f"map {self.folder!r}: a given frame and a frame_shift: give one")
+        if self.table_only_bases is not None and self.column_bases:
+            raise ValueError(
+                f"map {self.folder!r}: table_only_bases and column_bases: give one (both set the"
+                " bases this map is relaxed and measured with)"
+            )
         if self.chain_until is not None and not self.chain:
             raise ValueError(f"map {self.folder!r}: chain_until needs a chain")
+        if self.table_only_bases is not None and not self.chain:
+            raise ValueError(
+                f"map {self.folder!r}: table_only_bases needs a chain (it relaxes from the chain's"
+                " layout)"
+            )
+        if self.clade_tables is not None and self.clade_tables.snapshot is None:
+            raise ValueError(
+                f"map {self.folder!r}: its own clade_tables names a snapshot (a past commit); the "
+                "live form is the round's"
+            )
         if self.colouring is not None and self.colouring not in COLOUR_SOURCES:
             raise ValueError(
                 f"map {self.folder!r}: colouring {self.colouring!r}: expected one of "
                 + ", ".join(COLOUR_SOURCES)
+            )
+        if self.non_ferret_sera is not None and self.non_ferret_sera not in NON_FERRET_POLICIES:
+            raise ValueError(
+                f"map {self.folder!r}: non_ferret_sera {self.non_ferret_sera!r}: expected one of "
+                + ", ".join(NON_FERRET_POLICIES)
             )
 
 
@@ -505,9 +635,10 @@ class ColouringConfig:
 
     ``"store"``: the shared clade colouring geo uses (Sarah, Q46). Each antigen is matched to
     its sequence, takes the store's clade, and is coloured by the user's scheme from
-    ``acmacs_data``; which entry wins is decided by the shared rule (the scheme's row order,
-    Sarah, Q80), not by the map. The join's rule tables come from the config's top-level
-    ``af_data`` (one root for acmacs-f-data, used by everything that reads it).
+    ``clade_tables`` (a snapshot of one acmacs-data commit, Q435); which entry wins is decided
+    by the shared rule (the scheme's row order, Sarah, Q80), not by the map. The join's rule
+    tables come from the config's top-level ``af_data`` (one root for acmacs-f-data, used by
+    everything that reads it).
 
     ``source`` is the default for every map; a map's own ``colouring`` overrides it, so maps can
     switch one at a time (Sarah, 29 Sep). A mixed round can draw one virus in two colours on
@@ -515,7 +646,7 @@ class ColouringConfig:
     """
 
     source: str
-    acmacs_data: Path | None = None
+    clade_tables: CladeTablesSource | None = None
     nomenclature: Path | None = None  # the influenza-clade-nomenclature clones
     # A past round's sequence pin manifest (af.seq.round_pin): store colouring uses only the
     # sequence records the round held. None: every stored record is a candidate.
@@ -525,6 +656,27 @@ class ColouringConfig:
     # so the file read is the one reviewed (Sarah, Q417). None: charts are joined as written.
     chart_names: Path | None = None
     chart_names_sha256: str | None = None
+    # Keep the user's dead colour rows (rows naming nothing) in the legend with a count of 0,
+    # as ae's legends show them, instead of leaving them out. A fidelity setting, opt-in per
+    # round (Sarah: fidelity fixes are opt-in by config, never a default); store colouring only.
+    keep_dead_rows: bool = False
+    # Paint each vaccine the stand-in chart's own vaccine layer fills explicitly (the
+    # ``-vaccines*`` style ae draws last) as the scheme row of that colour, instead of the row its
+    # clade labels select: ae draws the layer's fill, and the two can differ (an egg vaccine
+    # whose labels carry an extra substitution). A fidelity setting, opt-in per round; stand-in
+    # coloured maps only (:func:`af.map.build.vaccine_layer_fills`).
+    vaccine_layer_fills: bool = False
+    # What decides a tree-labelled virus's colour (Q455): "evidence" (the default, Sarah 8 Oct
+    # 2026: an unobserved clade is drawn unsequenced, a contradicted one as its deepest supported
+    # ancestor) or "placement" (the tree's clade, as the tree pages draw it; the evidence is
+    # recorded and counted only). Opt-in per round; store colouring only.
+    paint_clade: str = "evidence"
+    # Store versions store colouring reads instead of CURRENT, ``(("clades/h1", version), ...)``:
+    # a past round's rebuild pins the sequences and clades its figures were coloured from, so a
+    # later sequence pull or relabel (a new nomenclature commit) does not recolour it. The
+    # nomenclature commit follows from the clades versions (af.clades.store.clade_set_for).
+    # Sequences and clades only, each all or none (af.map.colouring.pinned_refs); empty: CURRENT.
+    versions: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.source not in COLOUR_SOURCES:
@@ -536,10 +688,26 @@ class ColouringConfig:
         sha = self.chart_names_sha256
         if sha is not None and not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
             raise ValueError("colouring.chart_names_sha256: a sha256, 64 lower-case hex digits")
+        if not isinstance(self.keep_dead_rows, bool):
+            raise ValueError("colouring.keep_dead_rows: true or false")
+        if not isinstance(self.vaccine_layer_fills, bool):
+            raise ValueError("colouring.vaccine_layer_fills: true or false")
+        for key, version in self.versions:
+            kind = key.partition("/")[0]
+            if kind not in ("sequences", "clades"):
+                raise ValueError(
+                    f"colouring.versions {key!r}: only sequences/* and clades/* are pinned here"
+                )
+            if not (isinstance(version, str) and re.fullmatch(r"[0-9a-f]{16}", version)):
+                raise ValueError(f"colouring.versions {key!r}: a store version, 16 hex digits")
+        if self.paint_clade not in ("evidence", "placement"):
+            raise ValueError(
+                f"colouring.paint_clade {self.paint_clade!r}: expected evidence or placement"
+            )
 
     def missing_for_store(self) -> list[str]:
         """The inputs store colouring needs that are not configured."""
-        return [k for k in ("acmacs_data", "nomenclature") if getattr(self, k) is None]
+        return [k for k in ("clade_tables", "nomenclature") if getattr(self, k) is None]
 
 
 @dataclass(frozen=True)
@@ -568,6 +736,11 @@ class MapsConfig:
     # matcher's rule tables for store colouring, the non-ferret sera markers). Required by the
     # round config loader; None only for a config built in code that reads nothing from it.
     af_data: Path | None = None
+    # The round's default for what a map does with a serum the markers say is not ferret
+    # (af.chart.sera): "report" counts it and builds, "refuse" builds no map. A map's own
+    # non_ferret_sera overrides it. The default is "report", which is what every round built
+    # before Q463 did, so loading an existing round's config changes nothing it produces.
+    non_ferret_sera: str = REPORT
     # The round's figures.toml (af.util.fonts): the font files every figure is drawn in.
     # Required by the round config loader; None only for a config built in code, which then
     # draws in matplotlib's own default font.
@@ -582,13 +755,27 @@ class MapsConfig:
     # The interim reports' outlines for antigens newly titrated since cut-offs
     # (af.map.new_antigens); none: no map marks new antigens.
     new_antigen_outlines: tuple[NewAntigenTier, ...] = ()
+    # Which grey points keep no new-antigen outline (af.map.new_antigens.OutlineGreys): by default
+    # Sarah's rule of 26 Oct 2026, only what is drawn in a clade colour; ae outlined all (Q456a).
+    new_antigen_outline_greys: OutlineGreys = SUPPRESS_GREYS
 
     def __post_init__(self) -> None:
+        if self.non_ferret_sera not in NON_FERRET_POLICIES:
+            raise ValueError(
+                f"non_ferret_sera {self.non_ferret_sera!r}: expected one of "
+                + ", ".join(NON_FERRET_POLICIES)
+            )
         store = [m for m in self.maps if self.colour_source(m) == "store"]
         if store and (missing := self.colouring.missing_for_store()):
             raise ValueError(
                 f"store colouring ({', '.join(m.folder for m in store)}) needs colouring."
                 + ", colouring.".join(missing)
+            )
+        own = [m.folder for m in self.maps if m.clade_tables and self.colour_source(m) != "store"]
+        if own:
+            raise ValueError(
+                "these maps set their own clade_tables but are not coloured from the store: "
+                + ", ".join(own)
             )
         both = [m.folder for m in store if m.scheme_stand_in is not None]
         if both:
@@ -600,6 +787,10 @@ class MapsConfig:
     def colour_source(self, m: MapConfig) -> str:
         """The map's own colouring if it sets one, else the round's default."""
         return m.colouring or self.colouring.source
+
+    def non_ferret_policy(self, m: MapConfig) -> str:
+        """The map's own ``non_ferret_sera`` if it sets one, else the round's (Sarah, Q463)."""
+        return m.non_ferret_sera or self.non_ferret_sera
 
     def frame_size(self, subtype: str, assay: str) -> float:
         """Most specific frame rule wins: subtype+assay (a merged assay through its parts, see

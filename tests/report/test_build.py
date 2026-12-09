@@ -1352,3 +1352,128 @@ def test_the_geo_intro_page_with_its_clade_key_builds(tmp_path: Path) -> None:
     assert record["clade_key"]["sections"] == {"X geographic data": "x"}
     # cover, contents, the geo intro page, 2 geo pages, 1 map page
     assert record["output"]["pages"] == 6
+
+
+# ---- a map section's intro page ---------------------------------------------------------
+
+MAPS_INTRO = VCM.replace(
+    'kind = "maps"\ntitle = "X maps"\n',
+    'kind = "maps"\ntitle = "X maps"\n'
+    'intro = "Maps for {period}.\\n\\nViruses added since the last test meeting are shown with '
+    'a thick outline, and those since the one before with a thicker one."\n',
+)
+
+
+def test_a_map_section_takes_the_rounds_own_intro_before_its_pages(tmp_path: Path) -> None:
+    """A round says in words how its maps mark the viruses added since an earlier meeting, and
+    the wording changes from round to round (one tier of outline, then two), so it is round
+    config, as a geo or tree section's intro is. It gets the intro page those have, with the
+    section heading on it; the first map page then carries no second heading."""
+    cfg_path = tmp_path / "v.toml"
+    cfg_path.write_text(MAPS_INTRO)
+    cfg = load(cfg_path)
+    root = tmp_path / "figs"
+    for slot in cfg.all_slots():
+        placeholder.make(root, slot, slot, T0)
+    figs = build.resolve_all(cfg, root)
+    intros = build.intro_texts(cfg, figs, None)
+    i = next(n for n, s in enumerate(cfg.sections) if s.kind == "maps")
+    paragraphs, gaps = intros[i]
+    assert gaps == [] and len(paragraphs) == 2
+    assert paragraphs[0].startswith("Maps for ") and "{period}" not in paragraphs[0]
+    assert paragraphs[1].endswith("and those since the one before with a thicker one.")
+    out = tmp_path / "build"
+    out.mkdir()
+    tex = build.write_tex(cfg, figs, out, T0, intros=intros).read_text()
+    maps = tex[tex.index(r"\subsection{X maps}") :]
+    assert "shown with a thick outline" in maps[: maps.index(r"\begin{landscape}")]
+    assert maps.count(r"\subsection{X maps}") == 1
+
+
+def test_a_map_intro_refuses_a_placeholder_maps_cannot_fill(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "v.toml"
+    cfg_path.write_text(MAPS_INTRO.replace("Maps for {period}.", "Maps by {tree_method}."))
+    with pytest.raises(ConfigError, match="tree_method"):
+        load(cfg_path)
+
+
+# ---- a map section's caption: the footer under the grid ----------------------------------
+
+CAPTION = (
+    "Viruses added since the last test meeting are shown with a thick bold outline "
+    "and those since the one before with a thicker black outline"
+)
+MAPS_CAPTION = VCM.replace(
+    'slots = ["map/a", "map/b", "-", "map/c", "-", "-"]\n'
+    'windows = [{ name = "all", title = "" }]\n',
+    'slots = ["map/a", "map/b", "map/c", "map/d", "map/e", "map/f", "map/g"]\n'
+    'windows = [{ name = "all", title = "" }, { name = "recent", title = "(recent)" }]\n'
+    f'caption = "{CAPTION}\\n\\nA second line."\n',
+)
+
+
+def _caption_tex(tmp: Path, text: str) -> str:
+    cfg_path = tmp / "v.toml"
+    cfg_path.write_text(text)
+    cfg = load(cfg_path)
+    root = tmp / "figs"
+    for slot in cfg.all_slots():
+        placeholder.make(root, slot, slot, T0)
+    out = tmp / "build"
+    out.mkdir()
+    return build.write_tex(cfg, build.resolve_all(cfg, root), out, T0).read_text()
+
+
+@pytest.mark.parametrize("landscape", [True, False])
+def test_the_caption_is_printed_under_the_grid_on_each_windows_last_page_only(
+    tmp_path: Path, landscape: bool
+) -> None:
+    """The shipped reports print the outline sentence under the grid on the last page of each
+    map window (a window of one page: every page; a window running over two: its second only),
+    set as their report.tex sets it, one line per paragraph."""
+    text = MAPS_CAPTION if landscape else MAPS_CAPTION.replace("landscape = true\n", "")
+    tex = _caption_tex(tmp_path, text)
+    maps = tex[tex.index(r"\subsection{X maps}") :]
+    first = r"\noindent {\fontsize{7}{7} \selectfont \textbf{" + CAPTION + r"} }\par"
+    assert first in maps and r"\textbf{A second line.} }\par" in maps
+    # 7 maps on a 3 x 2 grid: two pages per window, two windows: the caption on pages 2 and 4
+    pages = maps.split(r"\end{landscape}" if landscape else r"\newpage")
+    with_caption = [i for i, page in enumerate(pages) if first in page]
+    if landscape:  # a landscape window is one environment: its caption follows its last grid
+        assert with_caption == [0, 1]
+        for page in pages[:2]:
+            assert page.rindex(r"\end{tabular}") < page.index(first)
+            assert page.count(first) == 1
+            assert page.index(first) > page.index(r"\newpage\vspace*{-2pt}")  # 2nd page only
+    else:
+        assert with_caption == [1, 3]
+        for i in (1, 3):
+            assert pages[i].rindex(r"\end{tabular}") < pages[i].index(first)
+
+
+def test_no_caption_no_footer(tmp_path: Path) -> None:
+    tex = _caption_tex(
+        tmp_path, MAPS_CAPTION.replace(f'caption = "{CAPTION}\\n\\nA second line."\n', "")
+    )
+    assert r"\fontsize{7}{7}" not in tex
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            lambda t: t.replace('caption = "', 'caption = "Since {period}: '),
+            "takes no placeholders",
+        ),
+        (lambda t: t.replace(
+            'slots = ["geo/x"]\ngrid = [1, 3]', 'slots = ["geo/x"]\ngrid = [1, 3]\ncaption = "x"'
+        ), "caption: only for maps sections"),
+    ],
+)  # fmt: skip
+def test_a_caption_is_maps_only_and_printed_as_written(
+    tmp_path: Path, edit: Any, message: str
+) -> None:
+    cfg_path = tmp_path / "v.toml"
+    cfg_path.write_text(edit(MAPS_CAPTION))
+    with pytest.raises(ConfigError, match=message):
+        load(cfg_path)

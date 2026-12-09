@@ -31,8 +31,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
 
-from af.report.compare.provenance import PROVENANCE_FILE, PROVENANCE_FORMAT, sha256_file
+from af.report.compare.provenance import PROVENANCE_FILE, PROVENANCE_FORMAT
 from af.report.compare.run import GEO_CHECKS, MAP_CHECKS, STAT_CHECKS, TABLE_CHECKS, TREE_CHECKS
+from af.util.artefacts import sha256_path
 
 COMPARISON_FILE = "COMPARISON.json"
 OUT_FORMAT = 1
@@ -62,6 +63,7 @@ CHECK_META: dict[str, tuple[str, str]] = {
     "reflected": (FLAG, "T2"),
     "vaccine marks differ": ("antigens", "T2"),
     "colour loss": ("fraction of reference-coloured antigens", "T2"),
+    "outline widths differ": ("antigens", "T2"),  # Q456; missing until 7 Dec 2026
     "stress rel diff": ("relative stress difference", "T2"),
     "serum base differences": ("sera", "T2"),
     "p95 displ, bases agree (not gated)": (ANTIGENIC, "T2"),
@@ -216,7 +218,7 @@ def read_round(label: str, directory: Path, variant: str = "") -> Round:
             f"round {label}: {prov_path} format {prov.get('format')!r}, "
             f"expected {PROVENANCE_FORMAT}"
         )
-    actual = sha256_file(comparison)
+    actual = sha256_path(comparison)
     if prov.get("comparison_sha256") != actual:
         raise AggregateError(
             f"round {label}: {prov_path} names COMPARISON.json sha256 "

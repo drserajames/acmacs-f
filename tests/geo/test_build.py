@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from af.clades.snapshot import CladeTablesSource
 from af.geo import build as geo_build
 from af.map.colouring import StoreColours
 from af.map.style import ColourRow, ColourScheme
@@ -44,6 +45,9 @@ title = "Geo"
 slots = ["geo/h3"]
 grid = [1, 2]
 """
+
+# never resolved here: StoreColours is a stand-in in these tests
+TABLES = CladeTablesSource(snapshot=Path("clade-tables-unused"))
 
 
 def _publish(
@@ -115,7 +119,8 @@ def _geo(
         serology=serology, geo_docs={"A(H3N2)": doc or _doc()}, coordinates=lambda _: (10.0, 20.0),
         colour_schemes={"h3": scheme},
         colour_provenance={"h3": {"datasets": ["h3"], "source": "store", "scheme": "h3 test",
-                                  "user_tables": {"tables.py": "ab" * 32}, "coloured": {}}},
+                                  "user_tables": {"tables.py": "ab" * 32}, "coloured": {},
+                                  "clade_tables": "acmacs-data@" + "c" * 40}},
     )  # fmt: skip
     monkeypatch.setattr(geo_build, "StoreColours", lambda *args, **kwargs: colours)
     monkeypatch.setattr(
@@ -133,7 +138,7 @@ def _geo(
     monkeypatch.setattr(geo_build, "load_fonts", lambda path: load_fonts(path, bundled))
     figures = tmp_path / "figures"
     geo_build.build_geo(
-        store, tmp_path, tmp_path, tmp_path, coastline_file(tmp_path),
+        store, tmp_path, tmp_path, TABLES, coastline_file(tmp_path),
         geo_build.Month(2021, 1), geo_build.Month(2021, 2), figures, tmp_path / "work",
         {"h3": "h3 test"}, {"A(H3N2)": "h3"}, _style(tmp_path), created=T0, cutoff=cutoff,
         allow_empty=allow_empty, sequence_pin=sequence_pin,
@@ -158,7 +163,12 @@ def test_geo_figures_carry_created_and_the_store_versions_read(
         # the slot's own facts, for its how-made note (af.report.howmade.geo_note)
         assert i7["provenance"]["table_subtype"] == "A(H3N2)"
         assert i7["provenance"]["colour_source"] == {
-            "h3": {"source": "store", "scheme": "h3 test", "user_tables": {"tables.py": "ab" * 32}}
+            "h3": {
+                "source": "store",
+                "scheme": "h3 test",
+                "user_tables": {"tables.py": "ab" * 32},
+                "clade_tables": "acmacs-data@" + "c" * 40,
+            }
         }
         assert i7["provenance"]["undated"] == 0 and i7["provenance"]["no_location"] == 0
         fonts = i7["provenance"]["fonts"]  # the font files it was drawn in, hashed (rule 5)
@@ -166,7 +176,7 @@ def test_geo_figures_carry_created_and_the_store_versions_read(
         assert Path(fonts["font_sans"]["path"]).name == "STIXGeneral.ttf"
     with pytest.raises(ValueError, match="time zone"):
         geo_build.build_geo(
-            Store.open(tmp_path / "store"), tmp_path, tmp_path, tmp_path, tmp_path,
+            Store.open(tmp_path / "store"), tmp_path, tmp_path, TABLES, tmp_path,
             geo_build.Month(2021, 1), geo_build.Month(2021, 1), figures, tmp_path / "work",
             {}, {}, _style(tmp_path, ""), created=dt.datetime(2026, 9, 1),  # noqa: DTZ001
         )  # fmt: skip
@@ -186,7 +196,7 @@ def test_a_cut_off_inside_the_last_month_is_in_its_title(
     assert titles == {"2021-01": "h3 January 2021", "2021-02": "h3 February 2021 (to 10 February)"}
     with pytest.raises(ValueError, match="cut-off 2021-01-20 is before the window's last month"):
         geo_build.build_geo(
-            Store.open(tmp_path / "store"), tmp_path, tmp_path, tmp_path, tmp_path,
+            Store.open(tmp_path / "store"), tmp_path, tmp_path, TABLES, tmp_path,
             geo_build.Month(2021, 1), geo_build.Month(2021, 2), tmp_path / "unwritten",
             tmp_path / "work", {}, {}, _style(tmp_path), created=T0, cutoff=dt.date(2021, 1, 20),
         )  # fmt: skip
@@ -210,7 +220,7 @@ def test_a_slot_allowed_empty_is_drawn_blank_and_recorded(
     assert i7["provenance"]["allowed_empty"] is True
     with pytest.raises(ValueError, match=r"allow_empty names slots that are not drawn: \['bvic'\]"):
         geo_build.build_geo(
-            Store.open(tmp_path / "store"), tmp_path, tmp_path, tmp_path, tmp_path,
+            Store.open(tmp_path / "store"), tmp_path, tmp_path, TABLES, tmp_path,
             geo_build.Month(2021, 1), geo_build.Month(2021, 1), tmp_path / "unwritten",
             tmp_path / "work", {}, {"A(H3N2)": "h3"}, _style(tmp_path), created=T0,
             allow_empty=("bvic",),
@@ -229,7 +239,7 @@ def test_geo_figures_are_drawn_in_the_rounds_fonts(
     store = Store.open(tmp_path / "store")
     with pytest.raises(ConfigError, match="fonts: required table missing"):
         geo_build.build_geo(
-            store, tmp_path, tmp_path, tmp_path, tmp_path,
+            store, tmp_path, tmp_path, TABLES, tmp_path,
             geo_build.Month(2021, 1), geo_build.Month(2021, 1), tmp_path / "unwritten",
             tmp_path / "work", {}, {}, _style(tmp_path, "", fonts=""), created=T0,
         )  # fmt: skip
@@ -281,3 +291,16 @@ def test_a_rounds_sequence_pin_reaches_the_matcher(
     pin = tmp_path / "pin.toml"
     _geo(tmp_path, monkeypatch, sequence_pin=pin, rules_read=read)
     assert read == [(tmp_path, pin)]
+
+
+def test_the_cli_refuses_live_clade_tables_without_a_directory(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A usage error, not a traceback (10's review)."""
+    argv = ["--store", "s", "--af-data", "a", "--clones", "c", "--clade-tables-live", "x"]
+    argv += ["--coastline", "c.shp", "--first", "2021-01", "--last", "2021-02"]
+    argv += ["--figures", "f", "--work", "w", "--figure-config", "f.toml"]
+    with pytest.raises(SystemExit) as exit_:
+        geo_build.main(argv)
+    assert exit_.value.code == 2
+    assert "live needs into" in capsys.readouterr().err

@@ -136,6 +136,9 @@ class CladeResult:
 CladeAssigner = Callable[[Sequence[CladeInput]], CladeResult]
 """Nodes in, calls keyed by node id out. See :func:`af_clades_assigner`."""
 
+CLADE_COUNTS = ("leaves_without_clade", "clade_set_version", "clade_review", "gap_blind_override")
+"""The counts :func:`assign_clades_to` owns. A relabel replaces all of them and keeps the rest."""
+
 
 @dataclass
 class PopulatedTree:
@@ -364,44 +367,68 @@ def populate(
         counts["continents"] = dict(sorted(tally.items()))
 
     if assign_clades is not None:
-        inputs = [
-            CladeInput(
-                node_id=node.id_hex,
-                parent_id=node.parent.id_hex if node.parent is not None else None,
-                nucleotides=sequence_of(node) or "",
-                is_leaf=node.is_leaf,
-                gaps_reconstructed=True if node.is_leaf else gaps_reconstructed,
-            )
-            for node in tree.preorder()
-        ]
-        clade_result = assign_clades(inputs)
-        version, calls = clade_result.version, clade_result.calls
-        unassigned = [item.node_id for item in inputs if item.node_id not in calls]
-        if unassigned:
-            raise PopulateError(
-                f"the clade engine returned no call for {len(unassigned)} nodes, "
-                f"e.g. {unassigned[:3]}"
-            )
-        populated.clades = {item.node_id: calls[item.node_id] for item in inputs}
-        populated.clade_set_version = version
-        populated.clade_parents = dict(clade_result.parents)
-        # DECISIONS, 25 Sep 2026: a backend that cannot represent a deletion must not quietly
-        # label a subtype whose clades are defined by one. B/Vic has six; H3 and H1 have none.
-        if backend is not None and not allow_gap_blind:
-            check_gap_capability(backend, clade_result.deletion_defined_positions)
-        elif clade_result.deletion_defined_positions and not gaps_reconstructed:
-            counts["gap_blind_override"] = len(clade_result.deletion_defined_positions)
-        named = {call.clade for call in populated.clades.values() if call.clade}
-        if populated.clade_parents and named - set(populated.clade_parents):
-            unknown = sorted(named - set(populated.clade_parents))
-            raise PopulateError(f"clades not in the clade set's hierarchy: {unknown[:5]}")
-        leaf_calls = [populated.clades[node.id_hex] for node in tree.leaves()]
-        counts["leaves_without_clade"] = sum(call.clade is None for call in leaf_calls)
-        counts["clade_set_version"] = version
-        if clade_result.review:
-            counts["clade_review"] = dict(clade_result.review)
+        assign_clades_to(
+            populated, assign_clades, sequence_of, backend=backend, allow_gap_blind=allow_gap_blind
+        )
 
     return populated
+
+
+def assign_clades_to(
+    populated: PopulatedTree,
+    assign_clades: CladeAssigner,
+    sequence_of: Callable[[Node], str | None],
+    *,
+    backend: Backend | None = None,
+    allow_gap_blind: bool = False,
+) -> None:
+    """Label every node of ``populated`` with ``assign_clades`` and record what that wrote.
+
+    One copy of the clade step, used by :func:`populate` and by af.tree.relabel (a published
+    tree relabelled at another nomenclature pin without rebuilding). It sets ``clades``,
+    ``clade_set_version`` and ``clade_parents``, and the counts the clade step owns
+    (``leaves_without_clade``, ``clade_set_version``, ``clade_review``, ``gap_blind_override``);
+    any earlier values of those are replaced, never merged. Nothing else is touched.
+    """
+    tree, counts = populated.tree, populated.counts
+    for key in CLADE_COUNTS:
+        counts.pop(key, None)
+    gaps_reconstructed = populated.gaps_reconstructed
+    inputs = [
+        CladeInput(
+            node_id=node.id_hex,
+            parent_id=node.parent.id_hex if node.parent is not None else None,
+            nucleotides=sequence_of(node) or "",
+            is_leaf=node.is_leaf,
+            gaps_reconstructed=True if node.is_leaf else gaps_reconstructed,
+        )
+        for node in tree.preorder()
+    ]
+    clade_result = assign_clades(inputs)
+    version, calls = clade_result.version, clade_result.calls
+    unassigned = [item.node_id for item in inputs if item.node_id not in calls]
+    if unassigned:
+        raise PopulateError(
+            f"the clade engine returned no call for {len(unassigned)} nodes, e.g. {unassigned[:3]}"
+        )
+    populated.clades = {item.node_id: calls[item.node_id] for item in inputs}
+    populated.clade_set_version = version
+    populated.clade_parents = dict(clade_result.parents)
+    # DECISIONS, 25 Sep 2026: a backend that cannot represent a deletion must not quietly
+    # label a subtype whose clades are defined by one. B/Vic has six; H3 and H1 have none.
+    if backend is not None and not allow_gap_blind:
+        check_gap_capability(backend, clade_result.deletion_defined_positions)
+    elif clade_result.deletion_defined_positions and not gaps_reconstructed:
+        counts["gap_blind_override"] = len(clade_result.deletion_defined_positions)
+    named = {call.clade for call in populated.clades.values() if call.clade}
+    if populated.clade_parents and named - set(populated.clade_parents):
+        unknown = sorted(named - set(populated.clade_parents))
+        raise PopulateError(f"clades not in the clade set's hierarchy: {unknown[:5]}")
+    leaf_calls = [populated.clades[node.id_hex] for node in tree.leaves()]
+    counts["leaves_without_clade"] = sum(call.clade is None for call in leaf_calls)
+    counts["clade_set_version"] = version
+    if clade_result.review:
+        counts["clade_review"] = dict(clade_result.review)
 
 
 def _collapse_one(node: Node) -> int:
@@ -468,6 +495,7 @@ def af_clades_assigner(clade_set: Any, *, require_gap_support: bool = True) -> C
 __all__ = [
     "BRANCH_SCALES",
     "BranchScale",
+    "CLADE_COUNTS",
     "CladeAssigner",
     "CladeCall",
     "CladeInput",
@@ -476,6 +504,7 @@ __all__ = [
     "PopulateError",
     "PopulatedTree",
     "af_clades_assigner",
+    "assign_clades_to",
     "leaf_key",
     "nucleotide_changes",
     "populate",

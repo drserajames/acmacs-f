@@ -13,6 +13,7 @@ period is ordered, map sections have windows, and every pin names a slot the rep
 from __future__ import annotations
 
 import datetime as dt
+import re
 import zoneinfo
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -91,9 +92,15 @@ class Section:
     grid: list[int] = field(default_factory=lambda: [2, 2])  # columns, rows per page
     landscape: bool = False
     group: str = ""  # e.g. a subtype: consecutive sections of one group sit under its heading
-    # An intro page before the figures (geo and trees): the report's words; facts are
+    # An intro page before the figures (geo, trees and maps): the report's words; facts are
     # placeholders filled from recorded artefacts (af.report.text). Paragraphs: blank lines.
+    # Maps may take one too, as its own page; the shipped reports put the outline sentence in
+    # the caption below instead.
     intro: str = ""
+    # maps: a footer under the grid on the LAST page of each window, as the shipped reports print
+    # which viruses are outlined and since when (one or two tiers; the wording changes from round
+    # to round, so it is the round's text). Paragraphs: blank lines; printed as written.
+    caption: str = ""
     # geo: the subtype in the geo build's clade key (<figures>/geo/clade-key.json) whose colours
     # the intro page lists, as the delivered report does; the key comes with the figures.
     clade_key: str = ""
@@ -150,6 +157,17 @@ class Figures:
 
 
 @dataclass(frozen=True)
+class DeclaredCladeTables:
+    """A clade-tables commit some of the report's figures were coloured from besides the
+    report's one, declared with exactly those figures and the evidence (00-v34, 5 Dec 2026):
+    a past round whose shipped maps were styled from two commits. Opt-in; none by default."""
+
+    commit: str  # as the figures record it: "acmacs-data@<40 hex>"
+    slots: list[str]
+    why: str  # the evidence, e.g. the legend comparison it rests on
+
+
+@dataclass(frozen=True)
 class TreeMethod:
     """How an imported tree (its provenance says "not an af build") was aligned and built, which
     its ``tree.json`` does not record: declared, with the records it rests on (00, 19 Oct 2026).
@@ -170,6 +188,8 @@ class ReportConfig:
     figures: Figures = field(default_factory=Figures)
     # Tree dataset -> its declared method, for imported trees only; each must be drawn.
     imported_tree_methods: dict[str, TreeMethod] = field(default_factory=dict)
+    # Clade-tables commits beyond the report's one, each with its figures (none by default).
+    clade_tables: list[DeclaredCladeTables] = field(default_factory=list)
 
     def months(self) -> list[str]:
         """Every month of the report period, "YYYY-MM", first to last inclusive."""
@@ -260,9 +280,25 @@ def _placeholders(section: Section) -> list[str]:
 
 
 def _intro_problems(where: str, section: Section) -> list[str]:
-    if section.kind not in ("geo", "trees"):
-        return [f"{where}.intro: only for geo and trees sections"]
+    if section.kind not in ("geo", "trees", "maps"):
+        return [f"{where}.intro: only for geo, trees and maps sections"]
     return _placeholder_problems(f"{where}.intro", section.intro, section.kind, "section")
+
+
+def _caption_problems(where: str, section: Section) -> list[str]:
+    """A caption is the round's words, printed as written: maps only, and no placeholders, which
+    nothing on a map page would fill."""
+    from af.report.text import placeholders
+
+    if section.kind != "maps":
+        return [f"{where}.caption: only for maps sections"]
+    try:
+        names = placeholders(section.caption)
+    except ValueError as err:
+        return [f"{where}.caption: {err}"]
+    if names:
+        return [f"{where}.caption: takes no placeholders, found {names} (printed as written)"]
+    return []
 
 
 def _about_problems(about: About) -> list[str]:
@@ -347,6 +383,8 @@ def load(path: Path) -> ReportConfig:
             problems += _span_problems(where, section)
         if section.intro:
             problems += _intro_problems(where, section)
+        if section.caption:
+            problems += _caption_problems(where, section)
         if section.clade_key and (section.kind != "geo" or not section.intro):
             problems.append(f"{where}.clade_key: only for a geo section with an intro page")
         problems += _key_class_problems(where, section)
@@ -357,6 +395,16 @@ def load(path: Path) -> ReportConfig:
     unknown_pins = sorted(set(cfg.figures.pins) - set(slots))
     if unknown_pins:
         problems.append(f"figures.pins: slots not in any section {unknown_pins}")
+    for i, d in enumerate(cfg.clade_tables):
+        where = f"clade_tables[{i}]"
+        if not re.fullmatch(r"acmacs-data@[0-9a-f]{40}(\+uncommitted\.[0-9a-f]{12})?", d.commit):
+            problems.append(f"{where}.commit: {d.commit!r} is not 'acmacs-data@<40 hex>'")
+        if not d.slots:
+            problems.append(f"{where}.slots: empty (name the figures this commit colours)")
+        if not d.why.strip():
+            problems.append(f"{where}.why: empty (cite the evidence)")
+    if len({d.commit for d in cfg.clade_tables}) != len(cfg.clade_tables):
+        problems.append("clade_tables: a commit is declared twice")
     for dataset, method in cfg.imported_tree_methods.items():
         where = f"imported_tree_methods.{dataset!r}"
         if any(not v.strip() for v in (method.region, method.model, method.source)):

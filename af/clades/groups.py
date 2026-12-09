@@ -31,15 +31,14 @@ anchor clade, so it is rejected.
 from __future__ import annotations
 
 import csv
-import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from af.clades.nomenclature import CladeSet
 from af.clades.sequence import AlignedSequence, Evidence
+from af.clades.substitution import parse_token
 
-SUBSTITUTION = re.compile(r"^(?P<position>[0-9]+)(?P<state>[A-Z-])$")
 COLUMNS = ("subtype", "group", "anchor", "substitutions", "note")
 
 
@@ -148,11 +147,11 @@ def parse_substitutions(text: str, problems: list[str], where: str) -> tuple[Sub
     """Parse ``145R 155E``. A token that is not a position and a residue is an error."""
     substitutions: list[Substitution] = []
     for token in text.split():
-        matched = SUBSTITUTION.fullmatch(token)
-        if matched is None:
+        locus = parse_token(token)
+        if locus is None:
             problems.append(f"{where}: {token!r} is not a substitution like '145R' or '163-'")
             continue
-        substitutions.append(Substitution(int(matched.group("position")), matched.group("state")))
+        substitutions.append(Substitution(locus.position, locus.state))
     return tuple(substitutions)
 
 

@@ -2,8 +2,18 @@
 
 Reads the report's build record (``<id>.build.json``: which figures it used), finds the
 reference I7 for each slot (``<reference>/<slot with / as .>.i7.json``), compares, applies the
-limits file, and writes ``COMPARISON.json`` and ``COMPARISON.md``. Every figure is compared, and
-the exit status is 1 if any gated check fails, so a pipeline can stop on it.
+limits file, and writes ``COMPARISON.json`` and ``COMPARISON.md``. Every figure is compared.
+
+**Exit status**: 0, no gated check fails; **1, the comparison ran and found differences** (a
+gated check fails, or a page is a STOP): a RESULT, with both files written, and on rounds
+still being matched the usual one, so a wrapper must not treat it as a failure of the tool;
+2, an error (bad arguments, or an exception: what was written, if anything, is not a finished
+comparison).
+
+Every row names the files it compared, as they were (``compared``: resolved path, mtime and
+sha256 of each side's file: the I7 figure records, the report PDFs for ``page/`` rows, the
+stat files): files here are rebuilt while others read them, and a row copied out of this file
+must still say which build it measured.
 
 Known differences are data, not code (design rule 9): an ``[[expected]]`` entry in the limits
 file names a slot, a check and the reason (e.g. a deliberate rotation, or a curated arrangement
@@ -25,12 +35,14 @@ import json
 import math
 import sys
 import tomllib
+import traceback
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.report.compare import ae_hash, geo, maps, provenance, sidebyside, trees
+from af.report.compare import ae_hash, geo, maps, pagedraw, pagetext, provenance, sidebyside, trees
 from af.report.compare import stat as stat_compare
 from af.report.compare.tables import (
     TABLE_CHECKS,
@@ -44,6 +56,7 @@ from af.report.howmade import figure_warnings
 from af.store import Store, StoreRef
 from af.store.work import PathsConfig
 from af.tables.labs import Lab, read_labs
+from af.util.artefacts import sha256_path
 from af.util.config import ConfigError, load_config
 from af.util.running import running_af
 
@@ -79,6 +92,9 @@ class MapLimits:
     colour_loss_max: float | None = (
         None  # share of ref-coloured antigens af leaves uncoloured (Q81)
     )
+    # Antigens drawn on both sides with a different outline width (maps.outline_change): the
+    # interim reports' new-antigen outlines (Q456, 6 Dec 2026). 0 gates every difference.
+    outline_differences_max: float | None = None
 
 
 @dataclass(frozen=True)
@@ -142,13 +158,19 @@ def draft_problems(approved_by: str, decided: dt.date, reason: str) -> list[str]
 @dataclass(frozen=True)
 class Expected:
     """A named, approved known difference. Who approved it and when are required: an
-    expectation without them is how exception lists rot. A drafted entry is refused."""
+    expectation without them is how exception lists rot. A drafted entry is refused.
+
+    ``items`` names exactly what is excused, for checks that list what they found (the printed-page
+    checks: the lines, counts or labels on one side only). With items, the check is excused only
+    when everything it found is among them: a second missing sentence on the same page still fails.
+    """
 
     slot: str
     check: str
     reason: str
     approved_by: str
     decided: dt.date
+    items: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         problems = draft_problems(self.approved_by, self.decided, self.reason)
@@ -215,12 +237,18 @@ class CladesConfig:
 
     paths: PathsConfig  # [paths]: nomenclature (the upstream clones) is required here
     local: Path  # acmacs-f-data clades/local.tsv (local sub-groups under their upstream parent)
-    clades_json: Path  # acmacs-data clades.json: the local groups' signatures, until switch-over
+    # The round's clade-tables snapshot (Q435; af.clades.snapshot): its clades.json gives the
+    # local groups' signatures, from the acmacs-data commit the round names, never the tree.
+    clade_tables: Path
     subtypes: dict[str, str]  # tree I7 subtype -> clade-set subtype, e.g. h3 = "A(H3N2)"
 
 
 def load_clades(path: Path) -> CladesConfig:
     """Load a clades config; ``[paths] nomenclature`` must be set, since every mapping reads it."""
+    from af.clades.snapshot import REPLACED
+
+    if "clades_json" in tomllib.loads(Path(path).read_text()):
+        raise ConfigError(path, [f"clades_json: {REPLACED}"])
     cfg = load_config(path, CladesConfig)
     if cfg.paths.nomenclature is None:
         raise ConfigError(path, ["[paths] nomenclature (the nomenclature clones) is required"])
@@ -246,7 +274,14 @@ def clade_set_for(tree_doc: dict[str, Any], cfg: CladesConfig, cache: dict[str, 
     repository, commit = pin_text.rsplit("@", 1)
     assert cfg.paths.nomenclature is not None  # load_clades checks it
     clade_set = load_clade_set(name, cfg.paths.nomenclature, Pin(name, repository, commit))
-    signatures = clades_json_signatures(cfg.clades_json).get(name, {})
+    from af.clades.local import load_local_clades
+    from af.clades.snapshot import CLADES_JSON
+    from af.clades.snapshot import load as load_tables
+
+    # only the names local.tsv carries over: the ones whose signature the mapping uses
+    used = {name: {row.name for row in load_local_clades(cfg.local).get(name, [])}}
+    path = load_tables(cfg.clade_tables).path(CLADES_JSON)
+    signatures = clades_json_signatures(path, names=used).get(name, {})
     cache[pin_text] = extend_from_file(clade_set, cfg.local, signatures=signatures)
     return cache[pin_text]
 
@@ -268,9 +303,13 @@ MAP_CHECKS = (
     "antigens jaccard", "sera jaccard", "clade ARI", "median displacement (not gated)",
     "p95 displacement", "max displacement", "frac moved > 1",
     "clade centroid max diff", "rotation deg", "reflected", "vaccine marks differ",
-    "colour loss", "stress rel diff", "serum base differences",
+    "colour loss", "outline widths differ", "stress rel diff", "serum base differences",
     "p95 displ, bases agree (not gated)", "RMSD (not gated)",
 )  # fmt: skip
+"""Every map check, in the order :func:`map_checks` makes them: COMPARISON.md's map table takes its
+headings from here and its cells from the checks, so a check made but not listed here shifts every
+cell after it under the wrong heading (7 Dec 2026: "outline widths differ" sat under "stress rel
+diff"). :func:`markdown` refuses a row whose checks differ from this list."""
 
 
 def _check(name: str, value: float, op: str, limit: float | None) -> dict[str, Any]:
@@ -319,6 +358,17 @@ def _base_check(cb: dict[str, Any], limit: float | None) -> dict[str, Any]:
     return _check("serum base differences", float(cb.get("differ", float("nan"))), "<=", limit)
 
 
+def _outline_check(antigens: dict[str, Any], limit: float | None) -> dict[str, Any]:
+    """Outline widths that differ, or UNMEASURED when either side records none: a reference
+    extracted before the field existed would otherwise read as agreeing (design rule 1)."""
+    outline = antigens.get("outline")
+    if not outline:
+        return {"check": "outline widths differ", "value": float("nan"), "limit": limit,
+                "ok": None, "not_tested": "no outline width recorded on one or both sides "
+                "(an I7 written before the field existed records none)"}  # fmt: skip
+    return _check("outline widths differ", float(outline["differ"]), "<=", limit)
+
+
 def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
     nan = float("nan")
     a, s = res["antigens"], res["sera"]
@@ -358,6 +408,7 @@ def map_checks(res: dict[str, Any], lim: MapLimits) -> list[dict[str, Any]]:
             lim.vaccine_differences_max,
         ),  # fmt: skip
         _check("colour loss", a.get("colour", {}).get("lost_frac", nan), "<=", lim.colour_loss_max),
+        _outline_check(a, lim.outline_differences_max),
         _stress_check(res.get("stress", {}), lim.stress_rel_diff_max),
         _base_check(res.get("column_bases", {}), lim.serum_base_differences_max),
         # The same displacement with the differing sera left out: reported beside the gated one,
@@ -424,7 +475,13 @@ def apply_expected(slot: str, checks: list[dict[str, Any]], expected: list[Expec
                 continue
             origin = f"{exp.reason} (approved by {exp.approved_by}, {exp.decided.isoformat()})"
             found = f"{check['value']:.3f} against limit {check['limit']}"
-            if check["ok"] is False:
+            beyond = Counter(check.get("items", [])) - Counter(exp.items) if exp.items else None
+            if check["ok"] is False and beyond:
+                check["expected"] = (
+                    f"NOT excused: found {sorted(beyond.elements())} beyond the items signed for "
+                    f"{origin}"
+                )
+            elif check["ok"] is False:
                 check["ok"] = "expected"
                 check["expected"] = f"expected difference: {origin}; found {found}"
             elif check["ok"] is True:
@@ -525,7 +582,7 @@ def compare_report(
     record: dict[str, Any], reference: Path, limits: Limits, how: str,
     clades: CladesConfig | None = None, store: Store | None = None,
     stat: tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None] | None = None,
-    tables: bool = False,
+    tables: bool = False, pdfs: tuple[Path, Path] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """Compare every figure in a build ``record``; return the rows and the number failing.
 
@@ -536,6 +593,8 @@ def compare_report(
     build record lists figures only, so these are given apart, and add one row per subtype.
     ``tables`` adds a ``table/`` row per map figure: its titre table against the shipped chart's
     (:mod:`af.report.compare.tables`), which needs ``store`` to read af's chain chart.
+    ``pdfs`` (af's report PDF, the reference's) adds a ``page/`` row per page pair: the printed
+    text, which no figure record carries (:mod:`af.report.compare.pagetext`).
     """
     manifest = record
     if limits.adoption.status not in ("provisional", "final"):
@@ -543,7 +602,15 @@ def compare_report(
     if limits.adoption.status == "provisional" and not limits.adoption.review:
         raise ValueError("adoption.review: a provisional set must say what re-tests it")
     known = {e.check for e in limits.expected}
-    valid = [*MAP_CHECKS, *TREE_CHECKS, *GEO_CHECKS, *STAT_CHECKS, *TABLE_CHECKS]
+    valid = [
+        *MAP_CHECKS,
+        *TREE_CHECKS,
+        *GEO_CHECKS,
+        *STAT_CHECKS,
+        *TABLE_CHECKS,
+        *pagetext.PAGE_CHECKS,
+        *pagedraw.DRAW_CHECKS,
+    ]
     unknown = sorted(known - set(valid))
     if unknown:
         raise ValueError(f"expected: unknown check names {unknown}; valid: {valid}")
@@ -551,6 +618,14 @@ def compare_report(
     used = {f["slot"] for f in manifest["figures"]} | {row["slot"] for row in stat_rows}
     if tables:
         used |= {table_slot(f["slot"]) for f in manifest["figures"] if f["slot"].startswith("map/")}
+    page_rows: list[dict[str, Any]] = []
+    if pdfs is not None:
+        drawn = pagetext.drawn_as_paths(
+            json.loads(Path(f["i7"]).read_text())
+            for f in manifest["figures"] if f["slot"].startswith("map/")
+        )  # fmt: skip
+        page_rows = pagetext.compare_pdfs(*pdfs, drawn)
+        used |= {row["slot"] for row in page_rows}
     orphans = sorted(
         ({e.slot for e in limits.expected} | {s for e in limits.excused for s in e.slots}) - used
     )
@@ -609,7 +684,48 @@ def compare_report(
             rows.append({"slot": slot, "status": f"{new['kind']}: not compared on I7 yet"})
     rows += stat_rows
     failed += sum(row["status"] == "FAIL" for row in stat_rows)
+    for row in page_rows:
+        apply_expected(row["slot"], row["page_checks"], limits.expected)
+        row["status"] = pagetext.page_status(row["page_checks"], slot_status(row["page_checks"]))
+        failed += row["status"] in ("FAIL", pagetext.STOP)
+    rows += page_rows
+    stamp_rows(rows, manifest, reference, pdfs)
     return rows, failed
+
+
+def stamp(path: Path | None, cache: dict[Path, dict[str, Any]]) -> dict[str, Any] | None:
+    """Which file a row compared, as it was when compared: resolved path, mtime (UTC) and
+    sha256. Each file is hashed once however many rows name it."""
+    if path is None or not path.is_file():
+        return None
+    path = path.resolve()
+    if path not in cache:
+        mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
+        cache[path] = {"path": str(path), "mtime": mtime.isoformat(timespec="seconds"),
+                       "sha256": sha256_path(path)}  # fmt: skip
+    return cache[path]
+
+
+def stamp_rows(
+    rows: list[dict[str, Any]], manifest: dict[str, Any], reference: Path,
+    pdfs: tuple[Path, Path] | None, cache: dict[Path, dict[str, Any]] | None = None,
+) -> None:  # fmt: skip
+    """Set ``compared`` on every figure, table and page row (see the module)."""
+    cache = {} if cache is None else cache
+    files: dict[str, tuple[Path, Path | None]] = {}
+    for fig in manifest["figures"]:
+        pair = (Path(fig["i7"]), reference / (fig["slot"].replace("/", ".") + ".i7.json"))
+        files[fig["slot"]] = pair
+        if fig["slot"].startswith("map/"):
+            files[table_slot(fig["slot"])] = pair
+    for row in rows:
+        if row["slot"] in files:
+            new, ref = files[row["slot"]]
+        elif row["slot"].startswith("page/") and pdfs is not None:
+            new, ref = pdfs
+        else:
+            continue
+        row["compared"] = {"new": stamp(new, cache), "reference": stamp(ref, cache)}
 
 
 def table_row(
@@ -812,7 +928,7 @@ def tree_topology(
     tjz = Path(prov["tree"])
     if not tjz.is_file():
         return {"tested": False, "why": f"reference tree file not found: {tjz}"}
-    if (found := trees.sha256_file(tjz)) != prov["tree_sha256"]:
+    if (found := sha256_path(tjz)) != prov["tree_sha256"]:
         raise ValueError(f"{tjz}: sha256 {found} is not the recorded {prov['tree_sha256']}")
     store_refs = new_doc.get("provenance", {}).get("store_refs", [])
     refs = [r for r in store_refs if r.get("kind") == "trees"]
@@ -978,6 +1094,8 @@ def markdown(
     for row in rows:
         if "tree_checks" in row or "geo_checks" in row or "stat_checks" in row:
             continue
+        if "page_checks" in row:
+            continue
         if row["slot"].startswith("table/"):
             continue
         if "checks" in row:
@@ -986,6 +1104,12 @@ def markdown(
                 f"{a['only_ref']} / {a['only_new']} | {s['only_ref']} / {s['only_new']} | "
                 f"{len(a['in_frame_only_ref_keys'])} / {len(a['in_frame_only_new_keys'])}"
             )
+            made = tuple(c["check"] for c in row["checks"])
+            if made != MAP_CHECKS:
+                raise ValueError(
+                    f"{row['slot']}: map checks {made} are not MAP_CHECKS {MAP_CHECKS}: "
+                    "the table's cells would sit under the wrong headings"
+                )
             lines.append(f"| {row['slot']} | {row['status']} | {counts} | "
                          + " | ".join(_cell(c) for c in row["checks"]) + " |")  # fmt: skip
             one_sided += _one_sided(row["slot"], a, s, labs)
@@ -1050,6 +1174,11 @@ def markdown(
                       for c in row["geo_checks"] if "expected" in c]  # fmt: skip
     if stat_rows:
         lines += ["", *_stat_lines(stat_rows)]
+    page_rows = [row for row in rows if "page_checks" in row]
+    if page_rows:
+        page_lines, page_notes = _page_lines(page_rows)
+        lines += ["", *page_lines]
+        notes += page_notes
     if table_rows:
         lines += ["", *table_lines(table_rows)]
         notes += [f"- {row['slot']} / {c['check']}: {c['expected']}"
@@ -1075,6 +1204,69 @@ def markdown(
     if one_sided:
         lines += ["", "Points on one side only (after excused points):", *one_sided]
     return "\n".join(lines) + "\n"
+
+
+PAGE_DETAIL = {
+    pagetext.PROSE_REF: "prose_only_reference", pagetext.PROSE_NEW: "prose_only_new",
+    pagetext.COUNTS_REF: "counts_only_reference", pagetext.COUNTS_NEW: "counts_only_new",
+    pagetext.LABELS_REF: "labels_only_reference", pagetext.LABELS_NEW: "labels_only_new",
+}  # fmt: skip
+
+
+def _page_lines(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """The printed pages' table, and a note naming what differs on every failing check."""
+    names = (*pagetext.PAGE_CHECKS[:-1], *pagedraw.DRAW_CHECKS, pagetext.PIXELS)
+    lines = [
+        "Printed pages, as text (af.report.compare.pagetext) and as drawing "
+        "(af.report.compare.pagedraw: shapes per fill colour, per stroke width): any difference "
+        "fails; a page whose text cannot be read is a STOP. The drawn extent and pixel "
+        "differences (separate blobs, and the box holding them) are reported, not gated. Labels "
+        "drawn as outlines are counted as labels, not shapes, and gated only where both sides "
+        "draw them so.", "",
+        "| Page | ref / new | Heading | Status | " + " | ".join(names) + " |",
+        "|---|---|---|---|" + "---|" * len(names),
+    ]  # fmt: skip
+    notes: list[str] = []
+    for row in rows:
+        by = {c["check"]: c for c in row["page_checks"]}
+        cells = " | ".join(_cell(by[n]) if n in by else "" for n in names)
+        heading = str(row["heading"]).replace("|", "/")[:60]
+        lines.append(f"| {row['slot']} | {row['reference_page']} / {row['new_page']} | "
+                     f"{heading} | {row['status']} | {cells} |")  # fmt: skip
+        box = (row.get("pixels") or {}).get("box_px")
+        if box:
+            notes.append(f"- {row['slot']}: pixels differ in {row['pixels']['blobs']:,} blob(s), "
+                         f"all within x {box[0]} to {box[2]}, y {box[1]} to {box[3]} px "
+                         f"at {row['pixels']['dpi']} dpi")  # fmt: skip
+        detail = row.get("detail", {})
+        for c in row["page_checks"]:
+            if "stop" in c:
+                notes.append(f"- {row['slot']}: STOP, text not read: {c['stop']}")
+            if "expected" in c:
+                notes.append(f"- {row['slot']} / {c['check']}: {c['expected']}")
+            if "declared" in c and c.get("items"):
+                notes.append(f"- {row['slot']} / {c['check']}: {c['items']}, {c['declared']}")
+            if c["ok"] is not False and c["ok"] != "expected":
+                continue
+            if c["check"] in PAGE_DETAIL:
+                notes.append(f"- {row['slot']} / {c['check']}: {detail[PAGE_DETAIL[c['check']]]}")
+            elif c["check"] in pagedraw.DRAW_CHECKS and c.get("items"):
+                shown = [_both_counts(i, c.get("counts", {})) for i in c["items"]]
+                shown = shown[: pagetext.EXAMPLES]
+                more = len(c["items"]) - len(shown)
+                notes.append(f"- {row['slot']} / {c['check']}: {shown}"
+                             + (f" and {more} more" if more else ""))  # fmt: skip
+            elif c["check"] == pagetext.ORDER:
+                order = f"reference {detail['order_reference']}; new {detail['order_new']}"
+                notes.append(f"- {row['slot']} / {c['check']}: {order}")
+    return lines, notes
+
+
+def _both_counts(item: str, counts: dict[str, dict[str, int]]) -> str:
+    """``"#cccccc x138"`` as ``"#cccccc x138 (reference 18,631, new 18,493)"``: the excess
+    with both pages' whole counts beside it, when the check carries them."""
+    both = counts.get(item.rsplit(" x", 1)[0])
+    return f"{item} (reference {both['reference']:,}, new {both['new']:,})" if both else item
 
 
 def _stat_lines(rows: list[dict[str, Any]]) -> list[str]:
@@ -1210,6 +1402,21 @@ def sides_from(args: argparse.Namespace, manifest: dict[str, Any]) -> Sides:
     )
 
 
+def report_pdfs(record: Path, manifest: dict[str, Any], reference_pdf: Path) -> tuple[Path, Path]:
+    """af's report PDF (beside its build record, as built: its hash is checked) and the
+    reference's."""
+    output = manifest.get("output") or {}
+    if "pdf" not in output or "sha256" not in output:
+        raise ValueError(f"{record}: the build record names no output PDF")
+    new = record.parent / output["pdf"]
+    for pdf in (new, reference_pdf):
+        if not pdf.is_file() or pdf.stat().st_size == 0:
+            raise ValueError(f"report PDF missing or empty: {pdf}")
+    if sha256_path(new) != output["sha256"]:
+        raise ValueError(f"{new}: not the PDF this build record made (sha256 differs)")
+    return new, reference_pdf
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare a built report with a reference.")
     parser.add_argument("record", type=Path, help="the build record, <report id>.build.json")
@@ -1240,6 +1447,11 @@ def main(argv: list[str] | None = None) -> int:
         "--tables", action="store_true",
         help="also compare each map's titre table with the shipped chart's (needs --store)",
     )  # fmt: skip
+    parser.add_argument(
+        "--reference-pdf", type=Path,
+        help="the reference report's PDF (the shipped report): adds the printed-page text checks "
+        "against af's report PDF, the one the build record names",
+    )  # fmt: skip
     parser.add_argument("--stat", type=Path, help="af's stat.json (with --stat-reference)")
     parser.add_argument(
         "--stat-legacy-sera", type=Path,
@@ -1266,9 +1478,16 @@ def main(argv: list[str] | None = None) -> int:
     clades = load_clades(args.clades) if args.clades else None
     manifest = json.loads(args.record.read_text())
     store = Store.open(args.store) if args.store else None
+    pdfs = report_pdfs(args.record, manifest, args.reference_pdf) if args.reference_pdf else None
     rows, failed = compare_report(
-        manifest, args.reference, limits, args.match, clades, store, stat, args.tables
+        manifest, args.reference, limits, args.match, clades, store, stat, args.tables, pdfs
     )
+    cache: dict[Path, dict[str, Any]] = {}
+    for row in rows:
+        if "stat_checks" in row:
+            row["compared"] = {"new": stamp(args.stat, cache),
+                               "reference": stamp(args.stat_reference, cache),
+                               "legacy_sera": stamp(args.stat_legacy_sera, cache)}  # fmt: skip
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "COMPARISON.json").write_text(json.dumps(rows, indent=1))
     # What these numbers came from (reference, build, limits, comparing af), beside the unchanged
@@ -1290,13 +1509,28 @@ def main(argv: list[str] | None = None) -> int:
         sides_text = (sides.new, sides.ref)
         sidebyside.write_procrustes(pairs, sides_text, [], args.out / name, how=args.match)
     missing = sum(r["status"] == "no reference" for r in rows)
+    stops = sum(r["status"] == pagetext.STOP for r in rows)
     print(
         f"{len(rows)} figures, {failed} failing, {missing} without reference "
-        f"(limits {limits.adoption.status})",
+        f"(limits {limits.adoption.status})"
+        + (f"; {stops} page(s) STOP: text not read" if stops else ""),
         file=sys.stderr,
     )
     return 1 if failed else 0
 
 
+def cli(argv: list[str] | None = None) -> int:
+    """:func:`main` with its exit status kept to the three the module names: an exception is 2,
+    never Python's 1, which would read as "differences found"."""
+    try:
+        return main(argv)
+    except SystemExit:
+        raise
+    except Exception:
+        traceback.print_exc()
+        print("ERROR: the comparison did not finish (exit 2)", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

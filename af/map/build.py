@@ -20,7 +20,6 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
-import re
 import sys
 import time
 from collections import Counter
@@ -38,6 +37,7 @@ from af.chart.column_bases import (
     ColumnBaseOverride,
     ColumnBaseOverrideError,
     apply_column_base_override,
+    table_only_bases,
 )
 from af.chart.model import Chart
 from af.chart.sera import FERRET_ONLY, Marker, non_ferret, read_markers
@@ -49,11 +49,12 @@ from af.map.addenda import (
     load_addenda,
     run_addenda,
 )
-from af.map.colouring import MapColouringError, StoreColours
+from af.map.colouring import ChartSequences, MapColouringError, StoreColours
 from af.map.config import (
     RECORDED,
     TARGET_SHIPPED,
     FrameShiftConfig,
+    HideConfig,
     MapConfig,
     MapsConfig,
     MoveToConfig,
@@ -68,12 +69,12 @@ from af.map.curate import (
     MoveToOverride,
     MoveToResult,
     apply_block_offset,
-    apply_move,
-    apply_move_to,
     near_cap_flags,
 )
+from af.map.curate import apply_moves as curate_moves
+from af.map.curate import apply_moves_to as curate_moves_to
 from af.map.editor import editor_path, save_name
-from af.map.figure import chart_points
+from af.map.figure import chart_points, unparsed_passages
 from af.map.finish import EditorRequest, finish_map, shared_frame
 from af.map.hand import load_hand_labels
 from af.map.labels import LabelAbbreviations, label_text
@@ -100,6 +101,8 @@ from af.map.viewport import Frame, FrameError, from_y_down
 from af.store.busy import ReadGuard
 from af.store.ref import StoreError, StoreRef
 from af.store.store import Store
+from af.tables.passage import split_passage_date
+from af.util.artefacts import sha256_path
 from af.util.fonts import FigureFonts, load_fonts
 from af.util.subtypes import Subtype
 
@@ -107,8 +110,6 @@ FloatArray = NDArray[np.float64]
 
 #: Where the non-ferret sera markers live under the acmacs-f-data checkout (af_data).
 SERA_MARKERS = Path("rules/sera/non_ferret_markers.tsv")
-
-_DATE_IN_PASSAGE = re.compile(r" \(\d{4}-\d{2}-\d{2}\)")
 
 
 class BuildError(RuntimeError):
@@ -121,8 +122,33 @@ class BuildError(RuntimeError):
 def designation(a: Any) -> str:
     """A point as a person reads it, with the passage's date stripped: the form overrides use."""
     return " ".join(
-        p for p in (a.name, a.reassortant, *a.annotations, _DATE_IN_PASSAGE.sub("", a.passage)) if p
+        p for p in (a.name, a.reassortant, *a.annotations, split_passage_date(a.passage)[0]) if p
     )
+
+
+def point_designations(chart: Chart) -> list[str]:
+    """How a move_to names its movers: every point of the map, ANTIGENS THEN SERA, in the order
+    the layout holds them, so a row of this list is a row of the layout.
+
+    Sarah, Q477 (6 Dec 2026): "af should be able to move sera, implement if not currently
+    possible". A stranded serum cannot be settled by moving antigens: on TC2 h3-neut-crick the
+    group that sits apart is an antigen and the two sera of its own strains, and moving the
+    antigen alone is undone by the relax, because its sera hold it where it was.
+
+    Antigens are named as :func:`mover_designations` names them. Sera take the same designation,
+    told apart by their serum id where several share one ("<name> <passage> <serum id>"): a
+    strain is bled from more than one ferret, so a serum name alone is often not unique. A name
+    that would match a point of each kind is left ambiguous on purpose: :func:`match_movers`
+    refuses it rather than guess which was meant.
+    """
+    antigens = mover_designations(chart)
+    plain = [designation(s) for s in chart.sera]
+    shared = {d for d, n in Counter(plain).items() if n > 1}
+    sera = [
+        f"{d} {s.serum_id}" if d in shared and s.serum_id else d
+        for s, d in zip(chart.sera, plain, strict=True)
+    ]
+    return antigens + sera
 
 
 def mover_designations(chart: Chart) -> list[str]:
@@ -332,57 +358,24 @@ def apply_moves(
     relax: Any,
     stress: Any,
 ) -> tuple[np.ndarray, list[str], list[dict[str, Any]]]:
-    """Run the map's kept moves in order. A refused move leaves the layout alone and is flagged
-    on the figure rather than stopping the build: the reader should see that it was refused."""
-    designations = mover_designations(chart)
-    flags: list[str] = []
-    reports: list[dict[str, Any]] = []
-    current = stress(layout)
+    """The map's moves as curation rules, run by af.map.curate.apply_moves (which flags a refused
+    move on the figure and carries on). A rule that targets a legend row the scheme lacks is a
+    build error: it was written against another scheme."""
+    rules = []
     for m in cfg.moves:
         row = next((r for r in scheme.rows if r.legend == m.target_legend), None)
         if row is None:
             raise BuildError(
                 f"{cfg.folder}: move {m.name!r} targets unknown legend row {m.target_legend!r}"
             )
-        rule = MoveOverride(
-            m.name,
-            m.reason,
-            m.decided.isoformat(),
-            m.load_movers(),
-            scheme.name,
-            row.colour,
-            m.max_stress_rise,
-            m.max_from_target,
-            m.min_target_points,
-        )
-        try:
-            result = apply_move(
-                rule, layout, designations, painted, stress_before=current, relax=relax
-            )
-        except CurationError as exc:
-            flags.append(str(exc).split(";")[0])
-            flags.extend(near_cap_flags("move", m.name, False, exc.checks))
-            reports.append(
-                {
-                    "override": m.name,
-                    "applied": False,
-                    "why": str(exc).split(";")[0],
-                    **exc.fields(),
-                }
-            )
-            continue
-        layout, current = result.layout, result.stress_after
-        flags.extend(near_cap_flags("move", m.name, True, result.checks))
-        report = {**result.report(rule), "applied": True}
-        # A move that reports success and changes nothing is a known failure mode of the scripts
-        # this replaces (one ran for weeks moving nothing). Flag it: either the map already had
-        # the arrangement, or the rule is no longer doing what it was written to do.
-        if result.movers_moved < 0.01:
-            note = f"move {m.name!r} changed nothing (furthest mover {result.movers_moved:.4f} u)"
-            flags.append(note)
-            report["no_op"] = True
-        reports.append(report)
-    return layout, flags, reports
+        rules.append(
+            MoveOverride(m.name, m.reason, m.decided.isoformat(), m.load_movers(), scheme.name,
+                         row.colour, m.max_stress_rise, m.max_from_target, m.min_target_points)
+        )  # fmt: skip
+    out = curate_moves(
+        rules, layout, mover_designations(chart), painted, stress_before=stress(layout), relax=relax
+    )
+    return out.layout, out.flags, out.reports
 
 
 @dataclass(frozen=True)
@@ -402,13 +395,6 @@ class PendingMoveTo:
     reference_drawn: np.ndarray | None = None
     reference_pairs: NDArray[np.intp] | None = None
     reference_record: dict[str, str] | None = None
-
-
-def _serum_movers(chart: Chart, wanted: Sequence[str], designations: Sequence[str]) -> list[str]:
-    """Movers that name no antigen but do name a serum: moves_to moves antigens only (Q354 Q6),
-    and saying so beats "matches 0 antigens"."""
-    sera = {designation(s) for s in chart.sera} | {s.name for s in chart.sera}
-    return [w for w in wanted if w not in designations and w in sera]
 
 
 def _shipped_reference(
@@ -468,23 +454,13 @@ def apply_moves_to(
     if not cfg.moves_to:
         return layout, []
     where = cfg.folder
-    designations = mover_designations(chart)
-    moved_by_moves = {d for m in cfg.moves for d in m.load_movers()}
     need = config.defaults.min_common_points
-    pending: list[PendingMoveTo] = []
-    for m in cfg.moves_to:
+    placed: list[dict[str, Any]] = []
+
+    def targets_for(k: int, rows: Sequence[int], layout: np.ndarray) -> np.ndarray:
+        m = cfg.moves_to[k]
         at = f"{where}: move_to {m.name!r}"
         movers = m.load_movers()
-        if both := sorted(moved_by_moves & set(movers)):
-            raise BuildError(f"{at}: {both[0]!r} is also moved by a moves rule")
-        if sera := _serum_movers(chart, movers, designations):
-            raise BuildError(f"{at}: {sera[0]!r} is a serum; moves_to moves antigens only")
-        rows = []
-        for want in movers:
-            hits = [i for i, d in enumerate(designations) if d == want]
-            if len(hits) != 1:
-                raise BuildError(f"{at}: mover {want!r} matches {len(hits)} antigens")
-            rows.append(hits[0])
         extra: dict[str, Any] = {}
         if m.target == TARGET_SHIPPED:
             ref_drawn, ref_pairs, record = _shipped_reference(chart, m, where, cfg.clade_scheme, at)
@@ -528,32 +504,32 @@ def apply_moves_to(
             requested = np.tile(np.asarray(m.target, dtype=float), (len(rows), 1))
             matrix, translation = ori.matrix, ori.translation
             rmsd, common, frame = ori.fit.rmsd, ori.fit.n_common, "this map drawn"
-        targets = (requested - translation) @ matrix.T  # orthogonal: the inverse is the transpose
-        rule = MoveToOverride(
-            m.name,
-            m.reason,
-            m.decided.isoformat(),
-            tuple(movers),
-            m.max_stress_rise,
-            m.max_from_target,
-            m.relax,
+        placed.append(dict(requested=requested, placement_rmsd=rmsd, placement_common=common,
+                           frame=frame, **extra))  # fmt: skip
+        return (requested - translation) @ matrix.T  # orthogonal: the inverse is the transpose
+
+    rules = [
+        MoveToOverride(m.name, m.reason, m.decided.isoformat(), tuple(m.load_movers()),
+                       m.max_stress_rise, m.max_from_target, m.relax)
+        for m in cfg.moves_to
+    ]  # fmt: skip
+    try:
+        layout, results = curate_moves_to(
+            rules,
+            layout,
+            point_designations(chart),
+            targets_for=targets_for,
+            stress=stress,
+            relax=relax,
+            n_antigens=chart.n_antigens,
+            moved_by_moves={d for m in cfg.moves for d in m.load_movers()},
         )
-        try:
-            result = apply_move_to(
-                rule,
-                layout,
-                designations,
-                targets,
-                stress_before=stress(layout),
-                stress=stress,
-                relax=relax,
-            )
-        except CurationError as exc:
-            raise BuildError(f"{where}: {str(exc).split('; layout left')[0]}") from exc
-        layout = result.layout
-        pending.append(
-            PendingMoveTo(m, result, tuple(movers), requested, rmsd, common, frame, **extra)
-        )
+    except CurationError as exc:
+        raise BuildError(f"{where}: {str(exc).split('; layout left')[0]}") from exc
+    pending = [
+        PendingMoveTo(m, r, rule.movers, **p)
+        for m, r, rule, p in zip(cfg.moves_to, results, rules, placed, strict=True)
+    ]
     return layout, pending
 
 
@@ -617,6 +593,8 @@ def check_moves_to(
                 "reference": p.reference_record if shipped else p.config.reference,
                 "relax": p.config.relax,
                 "movers": len(p.movers),
+                # by kind, because a move_to may now name sera as well as antigens (Q477)
+                "movers_by_kind": dict(Counter(r.mover_kinds)) or None,
                 "stress_before": round(float(r.stress_before), 4),
                 "stress_after": round(float(r.stress_after), 4),
                 "stress_rise": round(float(rise), 4),
@@ -662,10 +640,40 @@ def check_moves_to(
     return out
 
 
-def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
-    """Named hides, by designation. Every listed designation must match, or the build fails:
-    a hide list that silently stops matching is how the old index-based hides went wrong."""
+@dataclass(frozen=True)
+class HideResult:
+    """What the hide rules did: the hidden antigens, and a report per rule for the provenance.
+
+    ``reports`` is what a reader needs to believe the hides without rerunning them (design rule
+    9): how many points each rule tested, hid, and could not judge, and for a sequence hide with
+    a list, how the two agreed.
+    """
+
+    hidden: dict[int, str]
+    reports: list[dict[str, Any]]
+
+
+def hidden_by_rules(
+    chart: Chart, cfg: MapConfig, sequences: ChartSequences | None = None
+) -> dict[int, str]:
+    """The hidden antigens alone; :func:`apply_hides` also returns the counts."""
+    return apply_hides(chart, cfg, sequences).hidden
+
+
+def apply_hides(
+    chart: Chart, cfg: MapConfig, sequences: ChartSequences | None = None
+) -> HideResult:
+    """Hides by sequence and by name. Every listed designation must match, or the build fails:
+    a hide list that silently stops matching is how the old index-based hides went wrong.
+
+    A rule with ``substitutions`` hides by SEQUENCE (Sarah, Q488, 7 December 2026: "af should
+    hide by sequence"), reading the same join the colours come from, so a map that is not
+    store-coloured cannot carry one. Its ``no_sequence`` setting decides the points af has no
+    sequence for, because a predicate alone draws viruses a transcribed list hides, and on some
+    charts af resolves a sequence for a fifth of the antigens (:class:`HideConfig`).
+    """
     hidden: dict[int, str] = {}
+    reports: list[dict[str, Any]] = []
     by_designation: dict[str, list[int]] = {}
     for i, a in enumerate(chart.antigens):
         by_designation.setdefault(designation(a), []).append(i)
@@ -675,17 +683,39 @@ def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
     for rule in cfg.hides:
         try:
             wanted, preparations = rule.load(), rule.load_preparations()
+            subs = rule.load_substitutions()
         except ValueError as exc:
             raise BuildError(f"{cfg.folder}: {exc}") from exc
+        report: dict[str, Any] = {
+            "name": rule.name,
+            "reason": rule.reason,
+            "decided": rule.decided.isoformat(),
+            "count": len(wanted),
+        }
+        unsequenced: list[int] = []
+        if subs:
+            report.update(_hide_by_sequence(chart, cfg, rule, subs, sequences, hidden, unsequenced))
+        by_sequence = bool(subs)
+        # With a predicate, the list speaks only for the points af has no sequence for; the
+        # config said so (no_sequence = "designations"), and a list entry on a sequenced point is
+        # counted as confirming or contradicting the predicate, never silently applied.
+        listed_rows = set(unsequenced) if by_sequence else None
         missing = [d for d in wanted if d not in by_designation]
         if missing:
             raise BuildError(
                 f"{cfg.folder}: hide {rule.name!r} lists {len(missing)} designation(s) that match "
                 f"no antigen, e.g. {missing[0]!r}"
             )
+        confirmed = contradicted = from_list = 0
         for d in wanted:
             for i in by_designation[d]:
-                hidden[i] = rule.name
+                if listed_rows is None or i in listed_rows:
+                    hidden[i] = rule.name
+                    from_list += 1
+                elif hidden.get(i) == rule.name:
+                    confirmed += 1
+                else:
+                    contradicted += 1
         # one named preparation, one antigen: a selector that matches none, or several it cannot
         # tell apart, is an error, so it can neither rot nor silently take a twin with it
         for prep in preparations:
@@ -696,8 +726,100 @@ def hidden_by_rules(chart: Chart, cfg: MapConfig) -> dict[int, str]:
                     f"passage {prep.passage!r}, which matches {len(rows)} antigens; it must "
                     "match exactly one"
                 )
-            hidden[rows[0]] = rule.name
-    return hidden
+            if listed_rows is None or rows[0] in listed_rows:
+                hidden[rows[0]] = rule.name
+                from_list += 1
+            elif hidden.get(rows[0]) == rule.name:
+                confirmed += 1
+            else:
+                contradicted += 1
+        if by_sequence:
+            report.update(
+                {"hidden_from_list": from_list, "list_confirmed": confirmed,
+                 "list_contradicted": contradicted}
+            )  # fmt: skip
+            if contradicted:
+                # Unprecedented where it has been measured (957 names at TC1, 339 on another
+                # folder, no disagreement), so it is an error rather than a line in a report: the
+                # list and the sequences disagree about a virus af can see, and a person must say
+                # which is right.
+                raise BuildError(
+                    f"{cfg.folder}: hide {rule.name!r}: {contradicted} listed designation(s) are "
+                    "NOT hidden by the substitutions, on points af has a sequence for; the list "
+                    "and the sequence join disagree"
+                )
+        reports.append(report)
+    return HideResult(hidden, reports)
+
+
+def _hide_by_sequence(
+    chart: Chart,
+    cfg: MapConfig,
+    rule: HideConfig,
+    subs: tuple[tuple[int, str], ...],
+    sequences: ChartSequences | None,
+    hidden: dict[int, str],
+    unsequenced: list[int],
+) -> dict[str, Any]:
+    """Apply one rule's substitutions, filling ``hidden`` and ``unsequenced``; the counts.
+
+    The predicate is read through :meth:`ChartSequences.residues_at`, the one join the map's
+    colours come through, so a point hidden here is the point the map painted. A position is
+    answered only where every source agrees (02's rule): a point whose rows refused a name tie
+    still answers when its candidate records carry the same residue, which is 143 of 143 ties at
+    position 159 over the December folders, and the only route Sarah's "fix the missing
+    sequences" leaves that chooses no record. Where they differ, or where a protein does not
+    reach the position, the point is counted apart and left drawn: a predicate no one can answer
+    must not hide a point on no evidence.
+    """
+    if sequences is None:
+        raise BuildError(
+            f"{cfg.folder}: hide {rule.name!r} hides by sequence, which needs the sequence join "
+            "the colours come from; this map has no store colouring"
+        )
+    if len(sequences.antigens) != chart.n_antigens:
+        raise BuildError(
+            f"{cfg.folder}: hide {rule.name!r}: the sequence join has "
+            f"{len(sequences.antigens)} antigens, the chart {chart.n_antigens}"
+        )
+    positions = tuple(pos for pos, _ in subs)
+    tested = matched = disputed = short = on_candidates = 0
+    for i, residues in enumerate(sequences.residues_at(positions)):
+        if residues is None:
+            unsequenced.append(i)
+            continue
+        if not residues.answers(positions):
+            # One point, one count: a point unanswered for both reasons is counted under the
+            # disagreement, which is the one a person has to settle.
+            if any(pos in residues.disputed for pos in positions):
+                disputed += 1
+            else:
+                short += 1
+            continue
+        tested += 1
+        if residues.candidates > 1:
+            on_candidates += 1
+        if all(residues.at[pos] == want for pos, want in subs):
+            hidden[i] = rule.name
+            matched += 1
+    if rule.no_sequence == "error" and unsequenced:
+        raise BuildError(
+            f"{cfg.folder}: hide {rule.name!r} hides by sequence and af has no sequence for "
+            f"{len(unsequenced)} antigen(s) of {chart.n_antigens}; the rule says "
+            'no_sequence = "error". Give the rule a list and no_sequence = "designations", or '
+            'say "keep" to draw them'
+        )
+    return {
+        "substitutions": list(rule.substitutions),
+        "numbering": sequences.numbering,
+        "no_sequence": rule.no_sequence,
+        "tested": tested,
+        "hidden_by_sequence": matched,
+        "judged_on_agreeing_candidates": on_candidates,
+        "no_sequence_points": len(unsequenced),
+        "sequence_disputed": disputed,
+        "sequence_too_short": short,
+    }
 
 
 def recorded_orientation(chart: Chart, cfg: MapConfig) -> Orientation:
@@ -715,12 +837,22 @@ def recorded_orientation(chart: Chart, cfg: MapConfig) -> Orientation:
             'orientation the chart records (orientation_reference "recorded")'
         )
     t = chart.projections[0].transformation
-    det = 1.0 if t is None else float(np.linalg.det(t))
+    if t is None:
+        # An af-built chart (a chain's) stores no transformation, and "recorded" would then
+        # silently mean "as the optimiser left it", not the round's hand orientation the setting
+        # promises (07-chains; 00-v35, 6 Dec 2026: raise, rule 4). Measured on 6 Dec: no config
+        # in use draws such a chart with "recorded".
+        raise BuildError(
+            f'{cfg.folder}: orientation_reference "recorded" needs a chart that records an '
+            "orientation, and this chart stores no transformation (an af-built chart never does);"
+            " orient it to the previous round instead"
+        )
+    det = float(np.linalg.det(t))
     try:
         return recorded(
             t,
             f"{cfg.folder}: recorded in its chart",
-            {"transformation": None if t is None else [float(v) for v in np.ravel(t)],
+            {"transformation": [float(v) for v in np.ravel(t)],
              "transformation_det": round(det, 6),
              "drawn_as": "layout @ t, y down (as ae and kateri draw it), shown y up"},
         )  # fmt: skip
@@ -869,6 +1001,94 @@ def _stand_in_colours(
     return scheme, labels
 
 
+def _vaccine_layer(styles: dict[str, Any], scheme_name: str, folder: str) -> tuple[str, list[Any]]:
+    """The one ``-vaccines*`` style the map's named scheme composes (ae draws it last)."""
+    style = styles.get(scheme_name)
+    if not isinstance(style, dict):
+        raise BuildError(f"{folder}: vaccine_layer_fills: the chart has no style {scheme_name!r}")
+    refs = [
+        m["R"]
+        for m in style.get("A", ())
+        if isinstance(m, dict) and set(m) == {"R"} and str(m["R"]).startswith("-vaccines")
+    ]
+    if len(refs) != 1:
+        raise BuildError(
+            f"{folder}: vaccine_layer_fills: style {scheme_name!r} composes {len(refs)} vaccine"
+            " layers; expected exactly one"
+        )
+    layer = styles.get(refs[0])
+    if not isinstance(layer, dict):
+        raise BuildError(f"{folder}: vaccine_layer_fills: the chart has no style {refs[0]!r}")
+    return refs[0], list(layer.get("A", ()))
+
+
+def vaccine_layer_fills(
+    scheme_chart: Chart,
+    chart: Chart,
+    scheme: ColourScheme,
+    labels: list[frozenset[str]],
+    cfg: MapConfig,
+) -> dict[str, Any]:
+    """Paint each antigen the scheme chart's vaccine layer fills explicitly as the scheme row of
+    that fill: ``labels`` are changed in place to that row's, so dot, legend and I7 agree.
+
+    Why: ae draws the vaccine layer after the clade rows, so a vaccine's drawn colour is the
+    layer's fill wherever the layer sets one, whatever its clade labels select. A layer entry
+    names its antigen by index in the chart that carries the style; it is carried to the layout
+    chart by designation (as the stand-in's labels are). Exact (design rule 1): a fill no scheme
+    row has, a fill two rows share, an antigen the layout chart lacks, or one designation given
+    two fills is an error. Only explicit fills by antigen are read; other layer entries (the
+    marker size, outline and label of every vaccine) are af's own vaccine marks.
+    """
+    layer_name, entries = _vaccine_layer(
+        scheme_chart.extra.get("R") or {}, cfg.clade_scheme, cfg.folder
+    )
+    rows_by_colour: dict[str, list[ColourRow]] = {}
+    for row in scheme.rows:
+        rows_by_colour.setdefault(row.colour.lower(), []).append(row)
+    fills: dict[str, str] = {}
+    for m in entries:
+        select = m.get("T") if isinstance(m, dict) else None
+        if not isinstance(select, dict) or set(select) != {"!i"} or "F" not in m:
+            continue
+        index, fill = select["!i"], str(m["F"]).lower()
+        if not isinstance(index, int) or not 0 <= index < scheme_chart.n_antigens:
+            raise BuildError(f"{cfg.folder}: {layer_name}: antigen index {index!r} out of range")
+        key = designation(scheme_chart.antigens[index])
+        if fills.setdefault(key, fill) != fill:
+            raise BuildError(f"{cfg.folder}: {layer_name}: one designation given two fills")
+    by_key: dict[str, list[int]] = {}
+    for i, a in enumerate(chart.antigens):
+        by_key.setdefault(designation(a), []).append(i)
+    changed, agreed = [], 0
+    for key, fill in fills.items():
+        rows = rows_by_colour.get(fill, [])
+        if len(rows) != 1:
+            raise BuildError(
+                f"{cfg.folder}: {layer_name}: fill {fill} is the colour of {len(rows)} rows of"
+                f" scheme {scheme.name!r}; expected exactly one"
+            )
+        if key not in by_key:
+            raise BuildError(f"{cfg.folder}: {layer_name}: an antigen the layout chart lacks")
+        row = rows[0]
+        for i in by_key[key]:
+            before = scheme.paint(labels[i])
+            if before == row:
+                agreed += 1
+                continue
+            labels[i] = row.labels
+            changed.append(
+                {"antigen": f"ag{i}", "from": before.legend if before else None, "to": row.legend}
+            )
+    return {
+        "layer": layer_name,
+        "fills": len(fills),
+        "agreed": agreed,
+        "changed": changed,
+        "count": len(changed),
+    }
+
+
 # ---------------------------------------------------------------- one map
 
 
@@ -916,10 +1136,14 @@ def build_map(
 
     ``colours`` is the run's store colouring when the round's ``[colouring] source`` is
     "store"; without it the map is painted from its stand-in chart, as in bring-up.
-    ``sera_markers`` (the non-ferret markers) make the map REPORT any serum that is not ferret
-    (Sarah, 1 Oct: ferret sera only). It reports and does not refuse: the build draws whatever
-    chart it is given, and refusing is a deliberate later change, once every map comes from a
-    path that already filters.
+    ``sera_markers`` (the non-ferret markers) make the map report any serum that is not ferret
+    (Sarah, 1 Oct: ferret sera only). What it then does is the map's ``non_ferret_sera``
+    (af.chart.sera, Sarah Q463): ``report`` counts it in the map's record and builds anyway, which
+    is what a chart pinned to reproduce an AD map needs; ``refuse`` raises
+    :class:`af.chart.sera.SeraPolicyError`, which is what af's own charts need, because the chains
+    exclude these sera at table read and one arriving here means that did not happen. Neither
+    value drops a serum from a chart: the map's column bases are already set by this point, so
+    excluding is the chains' job, not the build's.
     """
     started = time.monotonic()
     inputs: dict[str, Any] = {}
@@ -956,6 +1180,7 @@ def build_map(
     if not chart.projections:
         raise BuildError(f"{cfg.folder}: chart has no projection to draw")
     sequenced: list[bool]
+    layer_fills: dict[str, Any] | None = None
     if colours is not None:
         try:
             coloured = colours.for_chart(chart, cfg.clade_scheme)
@@ -971,6 +1196,11 @@ def build_map(
     else:
         dots = ()
         scheme, labels = _stand_in_colours(chart, cfg, inputs)
+        if config.colouring.vaccine_layer_fills:
+            layer_fills = vaccine_layer_fills(
+                read_chart(cfg.scheme_stand_in) if cfg.scheme_stand_in else chart,
+                chart, scheme, labels, cfg,
+            )  # fmt: skip
         sequenced = [bool(a.extra.get("A")) for a in chart.antigens]
         sequences = None  # no join: a stand-in chart's own rows colour it
         colour_note = {
@@ -993,15 +1223,21 @@ def build_map(
     # What was DECIDED about this map, as opposed to what it was built from: these carry reasons,
     # not content hashes, so they are not inputs.
     decisions: dict[str, Any] = {}
+    if layer_fills is not None:
+        decisions["vaccine_layer_fills"] = layer_fills
     non_ferret_count = 0
     if sera_markers is not None:
         sera = non_ferret(chart, sera_markers)
         non_ferret_count = len(sera.non_ferret)
+        policy = config.non_ferret_policy(cfg)
         decisions["sera"] = {
             "rule": FERRET_ONLY,
+            "policy": policy,
             **sera.to_json(),
             "verification": sera.verification(),
         }
+        # Before the figures are drawn, so a refusing map writes nothing (design rule 3).
+        sera.enforce(policy, f"map {cfg.folder!r}")
     if minority := lineage_minority(chart, chart_subtype(chart)):
         decisions["lineage_minority"] = minority
     if cfg.chain_until is not None:
@@ -1021,6 +1257,10 @@ def build_map(
             raise BuildError(f"{cfg.folder}: {exc}") from exc
         projection = result_cb.projection
         decisions.setdefault("column_bases", []).append(result_cb.report(rule_cb))
+    if cfg.table_only_bases is not None:
+        projection, layout, decisions["table_only_bases"] = _table_only_bases(
+            chart, projection, layout, cfg.table_only_bases
+        )
     # The bases this map is optimised and measured with, recorded on the sera (interface I7) so
     # the comparison can gate on them per serum: every table distance to a serum is measured from
     # its base, so two maps whose bases differ did not solve the same problem, and today the
@@ -1038,6 +1278,13 @@ def build_map(
     )
 
     relax, stress = relaxer_for(chart, projection=projection)
+    if off_map := without_coordinates(chart, projection, layout):
+        # recorded only when there are any, so a well-formed chart's provenance is unchanged
+        decisions["left_off_the_map"] = {
+            "why": "no coordinates, not disconnected by the chart; kept off the map by every relax",
+            "points": [designation(chart.antigens[i]) if i < chart.n_antigens
+                       else chart.sera[i - chart.n_antigens].designation() for i in off_map],
+        }  # fmt: skip
     layout, flags, move_reports = apply_moves(chart, layout, cfg, scheme, painted, relax, stress)
     if move_reports:
         decisions["moves"] = move_reports
@@ -1089,17 +1336,22 @@ def build_map(
         flags.extend(near_cap_flags("block", b.name, True, result_b.checks))
         decisions.setdefault("blocks", []).append({**result_b.report(rule_b), "applied": True})
 
-    hidden = hidden_by_rules(chart, cfg)
+    # A hide by sequence reads the same join the colours come from, so it is read once, here, and
+    # only when a rule asks for it: an unused join would cost every map a store read.
+    hide_sequences: ChartSequences | None = None
+    if any(r.substitutions for r in cfg.hides):
+        if colours is None:
+            raise BuildError(
+                f"{cfg.folder}: a hide by sequence needs store colouring, and this map has none"
+            )
+        try:
+            hide_sequences = colours.for_sequences(chart)
+        except (MapColouringError, ValueError) as exc:
+            raise BuildError(f"{cfg.folder}: hide by sequence: {exc}") from exc
+    hide_result = apply_hides(chart, cfg, hide_sequences)
+    hidden = hide_result.hidden
     if cfg.hides:
-        decisions["hides"] = [
-            {
-                "name": r.name,
-                "reason": r.reason,
-                "decided": r.decided.isoformat(),
-                "count": len(r.load()),
-            }
-            for r in cfg.hides
-        ]
+        decisions["hides"] = hide_result.reports
 
     # The stress of the layout this map draws, recorded for the comparison against the shipped
     # map's own stress (af.report.compare.maps.stress_change). Measured after curation has moved
@@ -1189,8 +1441,13 @@ def build_map(
     # says which virus the point is, not where its colour came from.
     points = chart_points(
         chart, xy, labels=labels, sequenced=sequenced, hidden=hidden, sequences=sequences,
-        column_bases=column_bases,
+        column_bases=column_bases, dot_states=[d.state for d in dots] if dots else None,
     )  # fmt: skip
+    passages = unparsed_passages(points)
+    if passages["no_passage"] or passages["unreadable"]:
+        # counted, never guessed at: such a point cannot be coloured by passage or paired with a
+        # serology row, and one of them cost a day in December (Q511)
+        decisions["passages"] = passages
     unpainted = unpainted_clades(chart, points, dots, scheme.name)
     if unpainted:
         decisions["unpainted_clades"] = unpainted
@@ -1223,7 +1480,7 @@ def build_map(
         hand = load_hand_labels(cfg.hand_labels)
         inputs["hand_labels"] = {
             "path": str(cfg.hand_labels),
-            "sha256": hashlib.sha256(cfg.hand_labels.read_bytes()).hexdigest(),
+            "sha256": sha256_path(cfg.hand_labels),
         }
         decisions["hand_labels"] = hand.record(cfg.hand_labels)
     note: tuple[str, ...] = ()
@@ -1309,8 +1566,9 @@ def build_map(
         page_styles, page_provenance = outlines, provenance
         if outlines is not None:
             page_styles, page_record = outlines_on_page(
-                points, scheme, window, vlabels, outlines, outline_record
-            )
+                points, scheme, window, vlabels, outlines, outline_record,
+                config.new_antigen_outline_greys,
+            )  # fmt: skip
             page_decisions = {
                 **provenance.get("decisions", {}),
                 "new_antigen_outlines": page_record,
@@ -1440,12 +1698,20 @@ def new_antigen_outlines(
     store_refs: list[dict[str, str]],
 ) -> tuple[dict[str, PointStyle], list[dict[str, Any]]]:
     """Each tier's previous report map, read from its pinned chain version and recorded as an
-    input of the figure (design rule 5), then the outlines (af.map.new_antigens)."""
-    if store is None:
+    input of the figure (design rule 5), then the outlines (af.map.new_antigens). A tier that
+    reads the stored flag (``stored_new``) reads no previous map: ae wrote the flag when it styled
+    the chart, so it is read from the map's styled stand-in chart (``scheme_stand_in``, already
+    an input) when it has one, else from the chart drawn."""
+    compared = [t for t in config.new_antigen_outlines if t.stored_new is None]
+    if compared and store is None:
         raise BuildError(f"{cfg.folder}: new-antigen outlines need --store (the previous maps)")
     loaded: dict[tuple[str, str], Chart] = {}
-    previous = []
+    previous: list[Chart | None] = []
     for tier in config.new_antigen_outlines:
+        if tier.stored_new is not None:
+            previous.append(None)
+            continue
+        assert store is not None  # refused above when any tier compares
         try:
             dataset, version = tier.previous_map(cfg.folder)
         except ValueError as exc:
@@ -1459,7 +1725,15 @@ def new_antigen_outlines(
                 "sha256": content_hash(ace),
             }
         previous.append(loaded[dataset, version])
-    return new_antigen_styles(chart, points, config.new_antigen_outlines, previous, marks)
+    flags = None
+    if cfg.scheme_stand_in and len(compared) < len(config.new_antigen_outlines):
+        flags = read_chart(cfg.scheme_stand_in)
+    try:
+        return new_antigen_styles(
+            chart, points, config.new_antigen_outlines, previous, marks, flags
+        )
+    except ValueError as exc:
+        raise BuildError(f"{cfg.folder}: new-antigen outlines: {exc}") from exc
 
 
 def _map_page(
@@ -1725,6 +1999,7 @@ def build(
                 store,
                 config.colouring,
                 matching_rules(config.af_data, config.colouring.sequence_pin),
+                versions=dict(config.colouring.versions) or None,
                 ignore_busy=ignore_busy,
                 chart_names=names,
             )
@@ -1743,6 +2018,23 @@ def build(
             if config.label_abbreviations is not None
             else None
         )
+        # A map's own clade_tables (opt-in, a past round styled from two commits): the same join,
+        # the user's tables read again from that snapshot, once per snapshot.
+        own_tables: dict[Any, StoreColours] = {}
+
+        def colours_for(cfg: MapConfig) -> StoreColours | None:
+            if colours is None or config.colour_source(cfg) != "store":
+                return None
+            if cfg.clade_tables is None:
+                return colours
+            if cfg.clade_tables not in own_tables:
+                try:
+                    tables = cfg.clade_tables.resolve()
+                except ValueError as exc:
+                    raise BuildError(f"{cfg.folder}: clade_tables: {exc}") from exc
+                own_tables[cfg.clade_tables] = colours.with_clade_tables(tables)
+            return own_tables[cfg.clade_tables]
+
         results = []
         for cfg in wanted:
             result = build_map(
@@ -1753,7 +2045,7 @@ def build(
                 vaccine_table=vaccine_list,
                 vaccine_defaults=vaccine_defaults,
                 created=created,
-                colours=colours if config.colour_source(cfg) == "store" else None,
+                colours=colours_for(cfg),
                 sera_markers=markers,
                 guard=guard,
                 fonts=fonts,
@@ -1894,6 +2186,43 @@ def _class(word: str) -> Any:
     return word
 
 
+def _table_only_bases(
+    chart: Chart, projection: Any, layout: FloatArray, rule: Any
+) -> tuple[Any, FloatArray, dict[str, Any]]:
+    """The older pipeline's post-download strip, as a named decision: the table's own column bases
+    (af.chart.column_bases.table_only_bases), then ONE relax of every point from ``layout`` (the
+    chain's), no random start and no grid. Returns the new projection, the relaxed layout and the
+    record: the bases changed, and the stress under the old bases, under the new ones before the
+    relax, and after it, with how far the points moved."""
+    _, stress_old = relaxer_for(chart, projection=projection)
+    before = float(stress_old(layout))
+    result = table_only_bases(chart, projection)
+    relax, stress_new = relaxer_for(chart, projection=result.projection)
+    at_start = float(stress_new(layout))
+    relaxed, after = relax(layout, np.ones(layout.shape[0], dtype=np.bool_))
+    moved = np.linalg.norm(relaxed - layout, axis=1)
+    moved = moved[np.isfinite(moved)]
+    changed = [c for c in result.changes if c.before != c.after]
+    record = {
+        "name": rule.name,
+        "reason": rule.reason,
+        "decided": rule.decided.isoformat(),
+        "sera": len(result.changes),
+        "changed": len(changed),
+        "changes": [
+            {"designation": c.designation, "before": c.before, "after": c.after} for c in changed
+        ],
+        "relax": "one relax of every point from the chain's layout (no random start, no grid)",
+        "stress": {"old_bases": before, "new_bases_before_relax": at_start, "after_relax": after},
+        "moved": {
+            "points": int(moved.size),
+            "mean": float(moved.mean()) if moved.size else 0.0,
+            "max": float(moved.max()) if moved.size else 0.0,
+        },
+    }
+    return result.projection, relaxed, record
+
+
 def relaxer_for(chart: Chart, projection_no: int = 0, projection: Any = None) -> tuple[Any, Any]:
     """`(relax, stress)` bound to this chart's optimiser problem.
 
@@ -1901,32 +2230,63 @@ def relaxer_for(chart: Chart, projection_no: int = 0, projection: Any = None) ->
     what a curation move needs: the moved points settle and the rest of the map follows. Built
     from the projection's own arrays, so a projection carrying its own forced column bases (a
     chain stage that lowered some) is measured against those, not the chart's.
+
+    A row of the layout with no coordinates is a point off the map, and both functions leave it
+    out exactly as a disconnected one (:data:`af.map.curate.Relax`: such rows "stay NaN"). The
+    optimiser core would otherwise give it a random place, which a chain's new points need and a
+    finishing move must never do, and its stress would be NaN, which no cap can judge. Charts
+    normally disconnect such points themselves, by their list or by having too few titres;
+    :func:`without_coordinates` names those that are left out only here, for the record.
+
+    A stress that is still not a number after that is refused, never compared.
     """
     from af.map.optimise import MapProblem, relax, stress
 
     if projection is None:
         projection = chart.projections[projection_no]
     arrays = chart.optimiser_arrays(projection.minimum_column_basis, projection)
-    problem = MapProblem(**{k: v for k, v in arrays.items() if k != "start_layout"})
+    disconnected = np.asarray(arrays["disconnected"], dtype=np.bool_)
+    base = {k: v for k, v in arrays.items() if k not in ("start_layout", "disconnected")}
+
+    def off_map(layout: FloatArray) -> Any:
+        return disconnected | ~np.isfinite(layout).all(axis=1)
+
+    def finite(value: float, what: str) -> float:
+        if not np.isfinite(value):
+            raise BuildError(f"{what} stress is {value}: a stress that is not a number is refused")
+        return value
 
     def do_relax(start: FloatArray, movable: Any) -> tuple[FloatArray, float]:
-        # A disconnected point takes no part in the stress, so it must not ALSO be called
+        start = np.asarray(start, dtype=float)
+        off = off_map(start)
+        # A point off the map takes no part in the stress, so it must not ALSO be called
         # unmovable: the optimiser rejects that combination, and "held still" means nothing for a
         # point with no coordinates.
-        disconnected = np.asarray(arrays.get("disconnected"), dtype=np.bool_)
-        held_still = ~np.asarray(movable, dtype=np.bool_) & ~disconnected
+        held_still = ~np.asarray(movable, dtype=np.bool_) & ~off
         held = MapProblem(
-            **{k: v for k, v in arrays.items() if k not in ("start_layout", "unmovable")},
+            **{k: v for k, v in base.items() if k != "unmovable"},
+            disconnected=off,
             unmovable=held_still,
         )
-        result = relax(held, n_starts=1, seed=0, start_layout=np.asarray(start, dtype=float))
+        result = relax(held, n_starts=1, seed=0, start_layout=start)
         best = result.projections[0]
-        return np.asarray(best.layout, dtype=float), float(best.stress)
+        return np.asarray(best.layout, dtype=float), finite(float(best.stress), "the relaxed")
 
     def do_stress(layout: FloatArray) -> float:
-        return stress(problem, np.asarray(layout, dtype=float))
+        layout = np.asarray(layout, dtype=float)
+        problem = MapProblem(**base, disconnected=off_map(layout))
+        return finite(float(stress(problem, layout)), "the layout's")
 
     return do_relax, do_stress
+
+
+def without_coordinates(chart: Chart, projection: Any, layout: FloatArray) -> list[int]:
+    """Points with no coordinates that the chart does not disconnect (by its list or by too few
+    titres): the ones :func:`relaxer_for` alone keeps off the map. A malformed chart, counted."""
+    arrays = chart.optimiser_arrays(projection.minimum_column_basis, projection)
+    disconnected = np.asarray(arrays["disconnected"], dtype=np.bool_)
+    no_xy = ~np.isfinite(np.asarray(layout, dtype=float)).all(axis=1)
+    return [int(i) for i in np.flatnonzero(no_xy & ~disconnected)]
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -33,8 +33,8 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip                          # wheels reused across runs: fewer PyPI round trips
           cache-dependency-path: pyproject.toml
-      # Builds the C++ optimiser too once cpp/optimiser/ exists (alglib is fetched
-      # and hash-checked by cpp/CMakeLists.txt); until then this is pure Python.
+      # Builds the C++ optimiser core too (alglib is fetched and hash-checked by
+      # cpp/CMakeLists.txt); af makes no map without it.
       # Every extra, so no test skips for want of one. Retried only on network errors.
       - name: Install
         run: tools/ci-pip-install.sh -e '.[dev,geo]'
@@ -136,7 +136,8 @@ jobs:
       # dpkg lock. texlive-fonts-recommended: the report sets Times (psnfss times, ptmr8t), as the
       # delivered report does; latex-extra alone has no Times metrics. poppler-utils: pdftoppm
       # and pdfinfo for the side-by-side documents' pixel measure (af.report.compare.pixels);
-      # skipped on macOS with pdflatex, which those documents also need.
+      # skipped on macOS with pdflatex, which those documents also need. qpdf: the printed-page
+      # checks count a page's text operators with it (af.report.compare.pagetext).
       - name: LaTeX (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 25
@@ -146,7 +147,7 @@ jobs:
           apt="-o Acquire::Retries=3 -o DPkg::Lock::Timeout=120"
           sudo apt-get $apt update
           sudo apt-get $apt install -y --no-install-recommends texlive-latex-extra \
-            texlive-fonts-recommended poppler-utils
+            texlive-fonts-recommended poppler-utils qpdf
       # Apple clang on macOS: conda-forge's clang cannot link with recent Xcode linkers
       # (`-lto_library` rejected); Apple clang gives bit-identical optimiser results.
       - name: Install af into the environment
@@ -157,5 +158,5 @@ jobs:
         run: |
           set -o pipefail
           skip=""
-          if [ "$RUNNER_OS" = macOS ]; then skip="--skip-tool pdflatex --skip-tool pdftoppm --skip-tool pdftotext"; fi
+          if [ "$RUNNER_OS" = macOS ]; then skip="--skip-tool pdflatex --skip-tool pdftoppm --skip-tool pdftotext --skip-tool qpdf"; fi
           python -m pytest -m tool --require-tools $skip -rs | tee tools.log

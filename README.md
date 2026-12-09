@@ -9,8 +9,8 @@ them. It runs the same way on a laptop and on a SLURM cluster.
 
 - Distribution name: `acmacs-f`. Import name: `af`.
 - Python ≥ 3.11. The map optimiser is a small C++ core (on [alglib](https://www.alglib.net))
-  bound into the package. Until its sources land the package is pure Python and needs no
-  compiler.
+  bound into the package, so installing needs a C++ compiler (clang or gcc). af makes no map
+  without the core: there is no pure-Python fallback.
 
 ## Install
 

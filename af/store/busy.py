@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from af.store.ref import StoreError
+from af.util.atomic import write_json_atomic
 
 BUSY = "BUSY"
 DEFAULT_MAX_AGE_HOURS = 12.0
@@ -308,9 +309,7 @@ def _ours(path: Path, marker: Marker) -> bool:
 
 def _rewrite(path: Path, marker: Marker) -> None:
     """Replace the marker file atomically (readers never see half of it)."""
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(marker.to_json(), indent=2) + "\n")
-    temporary.replace(path)
+    write_json_atomic(path, marker.to_json(), indent=2, newline=True)
 
 
 def _release(path: Path, marker: Marker) -> None:

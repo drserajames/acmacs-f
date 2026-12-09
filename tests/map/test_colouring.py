@@ -62,6 +62,44 @@ def test_uncoloured_carries_no_label() -> None:
     assert map_scheme(s).paint(frozenset()) is None
 
 
+DEAD = ColourEntry(4, "31Y 32Z", "31Y 32Z", "#444444", False, matches_nothing=True)
+
+
+def test_a_kept_dead_row_is_a_legend_row_with_a_count_of_0() -> None:
+    """keep_dead_rows (opt-in): the row is drawn in the legend, in its place, and counts 0."""
+    from af.map.style import PointIn, Window, style_points
+
+    s = scheme(PARENT, CHILD, DEAD)
+    keys = key_for_legend(s)
+    points = [
+        PointIn("a1", "A/EXAMPLEVILLE/1/2029", "antigen", (0.0, 0.0), labels_for("X.1", keys)),
+        PointIn(
+            "a2", "A/EXAMPLEVILLE/2/2029", "antigen", (1.0, 0.0), labels_for("X (parent)", keys)
+        ),
+    ]
+    for counts in ("painted", "matched"):
+        scene = style_points(
+            points, map_scheme(s), Window("all", None), title="t", legend_counts=counts
+        )
+        assert {t: n for t, _, n in scene.legend} == {"X (parent)": 1, "X.1": 1, "31Y 32Z": 0}
+
+
+def test_a_kept_dead_row_changes_the_scheme_hash_and_nothing_else_does() -> None:
+    """A scheme with no kept row hashes exactly as before the option existed."""
+    import hashlib
+    import json
+
+    from af.map.colouring import scheme_sha256
+
+    plain = scheme(PARENT, CHILD)
+    rows = [[e.order, e.key, e.legend, e.colour, e.is_group] for e in plain.entries]
+    before = json.dumps({"subtype": "SUB", "name": "test", "rows": rows})
+    assert scheme_sha256(plain) == hashlib.sha256(before.encode()).hexdigest()
+    assert scheme_sha256(scheme(PARENT, CHILD, DEAD)) != scheme_sha256(
+        scheme(PARENT, CHILD, ColourEntry(4, "31Y 32Z", "31Y 32Z", "#444444", False))
+    )
+
+
 def test_shared_legend_text_is_an_error() -> None:
     twin = ColourEntry(2, "Y", "X (parent)", "#444444", False)
     with pytest.raises(MapColouringError, match="used by both"):

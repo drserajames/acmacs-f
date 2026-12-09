@@ -42,10 +42,15 @@ COUNTRY_INFO = "countryInfo.txt"
 
 
 def norm(text: str) -> str:
-    """A name as af.seq.names leaves a location: ASCII upper case, hyphens as spaces."""
-    ascii_ = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().upper()
+    """A location as a GeoNames lookup key: upper case, accents dropped, hyphens and underscores
+    as spaces. Letters of every script are kept; only non-ASCII symbols go. Encoding to ASCII
+    would delete a Chinese place name entirely, leaving an empty key."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    kept = "".join(
+        c for c in decomposed if not unicodedata.combining(c) and (c.isascii() or c.isalnum())
+    ).upper()
     return " ".join(
-        ascii_.replace("-", " ").replace("_", " ").replace("'", "").replace(".", "").split()
+        kept.replace("-", " ").replace("_", " ").replace("'", "").replace(".", "").split()
     )
 
 

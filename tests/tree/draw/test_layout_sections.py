@@ -81,6 +81,35 @@ def test_long_branch_rule_hides_the_subtree():
     assert lay.hidden["long branch"] == 2 and lay.n_rows == 1
 
 
+def test_long_branch_rule_matching_no_leaf_is_an_error():
+    t = build(inner(leaf(1, "X"), leaf(2, "X")))
+    with pytest.raises(HideRuleError, match="matches no leaf"):
+        compute_layout(t, HideRules(min_edge=0.1))
+
+
+def test_keep_list_draws_only_its_leaves_and_counts_the_rest():
+    t = build(inner(inner(leaf(1, "X"), leaf(2, "X")), leaf(3, "X")))
+    lay = compute_layout(t, HideRules(keep_ids=frozenset({"EPI_ISL_0000001", "EPI_ISL_0000003"})))
+    assert lay.n_rows == 2 and lay.hidden["not in keep list"] == 1
+
+
+def test_keep_list_comes_before_the_other_rules():
+    t = build(inner(inner(leaf(1, "X"), leaf(2, "X"), edge=0.5), leaf(3, "X")))
+    keep = frozenset({"EPI_ISL_0000001", "EPI_ISL_0000003"})
+    lay = compute_layout(t, HideRules(min_edge=0.1, keep_ids=keep))
+    assert lay.hidden["not in keep list"] == 1 and lay.hidden["long branch"] == 1
+    assert lay.n_rows == 1
+
+
+def test_keep_list_id_that_is_no_leaf_is_an_error():
+    with pytest.raises(HideRuleError, match="no leaf of the tree"):
+        compute_layout(standard_tree(), HideRules(keep_ids=frozenset({"EPI_ISL_9999999"})))
+
+
+def test_no_keep_list_count_without_a_keep_list():
+    assert "not in keep list" not in compute_layout(standard_tree()).hidden
+
+
 def test_membership_resolves_ancestry_from_single_labels():
     m = clade_membership(["X.1.1", "X.2", None], PARENTS)
     assert m["X"].tolist() == [True, True, False]

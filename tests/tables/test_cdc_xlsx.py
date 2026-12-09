@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from af.tables import collisions, warnings
+from af.tables.cdc import _titre_order
+from af.tables.collisions import chart_key
 from af.tables.rules import Rules
 
 from .broken import broken_workbooks
@@ -171,18 +174,39 @@ def test_non_titre_sheet_is_reported_not_silently_skipped(tmp_path: Path, rules:
     ]
 
 
-def test_a_repeated_row_merges_into_one_antigen(tmp_path: Path, rules: Rules):
-    """As the TSV reader does: one antigen, every row's readings (a chart cannot hold two
-    points with one identity)."""
+def test_a_repeated_row_is_kept_and_marked_as_the_first_rows_repeat(tmp_path: Path, rules: Rules):
+    """The table keeps what the sheet lists: both rows, each with its own readings. The later
+    row names the first (``repeats_row``), so the chart pools them back into one antigen."""
     res = cdc_xlsx.read([workbook(tmp_path / "t.xlsx", repeat=True)], rules)
     assert res.errors == []
     (table,) = res.tables
-    names = [a.name for a in table.antigens]
-    assert names.count("A(H3N2)/EXAMPLEOTHER/3/2030") == 1
-    i = names.index("A(H3N2)/EXAMPLEOTHER/3/2030")
-    assert table.titres[i] == [["320", "640"], ["160", "320"]]
-    assert table.dropped["antigens: repeated rows merged"] == 1
-    assert any("readings merged" in w for w in table.warnings)
+    rows = [(i, a) for i, a in enumerate(table.antigens) if a.name == "A(H3N2)/EXAMPLEOTHER/3/2030"]
+    assert len(rows) == 2
+    (i, first), (j, later) = rows
+    assert table.titres[i] == [["320"], ["320"]]
+    assert table.titres[j] == [["640"], ["160"]]
+    assert first.source["repeated_rows"] == [later.source["row"]]
+    assert later.source["repeats_row"] == first.source["row"]
+    assert "repeats_row" not in first.source
+    assert "antigens: repeated rows merged" not in table.dropped
+    (warning,) = [w for w in table.warnings if "repeats row" in w]
+    assert f"repeats row {first.source['row']}; kept, merged into it when charted" in warning
+    assert warnings.classify(warning) == ("applied", "repeat tests of one preparation")
+
+
+def test_a_repeated_row_charts_as_the_reader_used_to_pool_it(tmp_path: Path, rules: Rules):
+    """What the map sees is unchanged: the marked rows have one chart identity, and their
+    readings pooled in workbook-row order then sorted as the reader sorted them merge to the
+    titre the pooled cell gave before (the CDC parity of 8 Dec 2026)."""
+    (table,) = cdc_xlsx.read([workbook(tmp_path / "t.xlsx", repeat=True)], rules).tables
+    i, j = (k for k, a in enumerate(table.antigens) if a.name == "A(H3N2)/EXAMPLEOTHER/3/2030")
+    assert chart_key(table.antigens[i]) == chart_key(table.antigens[j])
+    assert collisions.warnings(table) == []  # the reader's own mark, warned there
+    pooled = [
+        sorted(a + b, key=_titre_order)
+        for a, b in zip(table.titres[i], table.titres[j], strict=True)
+    ]
+    assert pooled == [["320", "640"], ["160", "320"]]
 
 
 def test_a_cell_fix_repairs_a_passage_date(tmp_path: Path, rules: Rules):

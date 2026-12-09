@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import csv
 import datetime
-import hashlib
 import json
 import re
 import shutil
@@ -42,7 +41,7 @@ from af.run.job import Job, Resources
 from af.seq.gisaid import read_fasta
 from af.store.ref import StoreError, StoreRef
 from af.store.store import Provenance, Store
-from af.util.artefacts import Artefact
+from af.util.artefacts import Artefact, sha256_path
 
 DATASET_SERVER = "https://data.clades.nextstrain.org/v3"
 DATASET_ZIP = "dataset.zip"
@@ -157,7 +156,7 @@ def download(url: str, sha256: str, target: Path, *, curl: str = "curl") -> None
         ],
         check=True,
     )
-    actual = hashlib.sha256(target.read_bytes()).hexdigest()
+    actual = sha256_path(target)
     if actual != sha256:
         target.unlink()
         raise DatasetError(f"{url}: sha256 {actual} does not match the pinned {sha256}")

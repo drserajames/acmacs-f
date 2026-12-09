@@ -17,6 +17,7 @@ from af.chain.append import (
     Rerun,
     RevisedTablesError,
     SettingsChangedError,
+    SettingsRerun,
     append_order,
     table_changes,
 )
@@ -128,8 +129,11 @@ def test_an_acknowledgement_that_matches_nothing_is_an_error():
 def test_the_settings_are_checked():
     with pytest.raises(ChainConfigError, match="order must be one of"):
         TableSelection(dataset="x", order="arrival")
-    with pytest.raises(ChainConfigError, match="go with order"):
-        TableSelection(dataset="x", rerun_from=[Rerun("t", "d", table_sha256="h")])
+    with pytest.raises(ChainConfigError, match="goes with order"):
+        TableSelection(dataset="x", rerun_settings=[SettingsRerun(["k"], "d")])
+    # a date-order chain continuing its published version may acknowledge a re-run too
+    # (af.chain.carry): it stops before remaking published steps, like an appended one
+    TableSelection(dataset="x", rerun_from=[Rerun("t", "d", table_sha256="h")])
     with pytest.raises(OrderError, match="exactly one of"):
         Rerun("t", "d")
     with pytest.raises(OrderError, match="dropped must be one of"):

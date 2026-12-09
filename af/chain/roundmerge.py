@@ -42,8 +42,25 @@ repeats of a table and not others. Each step records, per rule, the points remov
 of them each source (each listed occurrence, and the previous map) holds. Cell drops and
 sequence rules remain a chain's.
 
-Orientation is not baked: the previous map is recorded as the orientation reference, for the
-figure to orient to downstream.
+Orientation IS baked into the coordinates, when the merge is seeded from a previous map:
+`[previous_chart] bake_transformation` defaults to True, so the seed step applies that map's
+stored transformation to its coordinates (af.chain.seed.bake_transformation, af.chain.engine).
+This is the general chain-seed rule of 510d59f (24 Oct 2026) -- every later step sits in the
+frame the seed was drawn in -- and it is not specific to a round merge, nor to validation.
+Measured on the installed merges (Q428, answered (a) by Sarah, 5 Dec 2026): step 0's layout is
+the previous map's DRAWN layout to 8.9e-16, and the two `previous-incremental` merges fit that
+drawn layout at -0.93 and -0.42 degrees, against ~180 to its raw one. A `previous-simple` merge
+inherits nothing, because it maps from random starts.
+
+The older pipeline reaches the same drawn map by the other route: its incremental merge copies
+the previous map's RAW coordinates and carries that map's transformation onto the result as a
+setting (`merge.cc merge_projections_type2`). So the two agree on what is DRAWN and differ in
+what is STORED -- af's stored layout is already in the drawn frame, the older pipeline's is not.
+
+What the figure draws is a separate choice: af.map orients a map to the PREVIOUS ROUND's map by
+a rigid fit (af.map.build.orientation_for), or replays the chart's own transformation under
+`defaults.orientation_reference = "recorded"`. Neither reads the `orientation_reference` this
+module records, so the baked frame does not reach a page through it.
 
 Example (`.../chains/<lab>/<group>/<variant>.toml`)::
 
@@ -88,6 +105,7 @@ import numpy as np
 from af.chain import bridge, select
 from af.chain.backend import Optimiser, default_optimiser
 from af.chain.config import (
+    DISTINCT,
     ChainConfig,
     ChainConfigError,
     MapOptions,
@@ -95,6 +113,7 @@ from af.chain.config import (
     TableRef,
     _require_explicit,
     _sera_policy,
+    check_repeat_rows,
     option_parameters,
 )
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
@@ -117,6 +136,7 @@ from af.chain.engine import (
     _threads,
     _write_step_record,
     distinct_basins,
+    scratch_arrays,
     seed_split,
     step_dir,
 )
@@ -139,6 +159,7 @@ from af.pipeline import Pipeline, Step
 from af.run.job import Runner
 from af.run.local import LocalRunner
 from af.util.artefacts import Artefact, sha256_path
+from af.util.atomic import write_json_atomic
 from af.util.config import load_config, parse_config
 
 log = logging.getLogger(__name__)
@@ -176,6 +197,10 @@ REFUSED_OPTIONS = ("scratch_starts", "incremental_starts", "merge_all", "step_ch
 class RoundTables:
     dataset: str
     sources: list[str]  # ORDERED table ids, repeats allowed
+    repeat_rows: str = DISTINCT  # as a chain's [tables] repeat_rows (af.chain.tables)
+
+    def __post_init__(self) -> None:
+        check_repeat_rows(self.repeat_rows)
 
 
 @dataclass(frozen=True)
@@ -221,6 +246,7 @@ class RoundMergeConfig:
     # the store tables a bridge may pair with the previous map's layers: the dataset's tables
     # dated from the previous map's first source on (none earlier can be in it)
     bridge_tables: list[TableRef] = field(default_factory=list)
+    repeat_rows: str = DISTINCT  # [tables] repeat_rows (af.chain.tables)
 
     @property
     def kind(self) -> Shape:
@@ -316,7 +342,9 @@ def load_round_config(
         raise ChainConfigError(f"{path}: [tables] sources lists no table")
     options, starts = _options(path, s.options, shape.relax)
 
-    ref, tables = tables_from_store(tables_store, s.tables.dataset, inputs_dir, set())
+    ref, tables = tables_from_store(
+        tables_store, s.tables.dataset, inputs_dir, set(), s.tables.repeat_rows
+    )
     by_id = {t.table_id: t for t in tables}
     missing = [tid for tid in dict.fromkeys(s.tables.sources) if tid not in by_id]
     if missing:
@@ -367,6 +395,7 @@ def load_round_config(
         previous_sources=previous_sources,
         remove=list(sel.remove),
         bridge_tables=bridge_tables,
+        repeat_rows=s.tables.repeat_rows,
     )
     _check_rules_match(path, cfg)
     return cfg
@@ -426,10 +455,17 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
         # publish records it as an input, as it does a chain's seed
         "first_map": None if cfg.previous is None else str(cfg.previous),
         **({"previous_chart": cfg.previous_chart.to_json()} if cfg.previous_chart else {}),
-        # Orientation is a figure-time choice: the previous map is named, never baked in
+        # The previous map, named for a reader of this record. The seed step DOES bake that
+        # map's transformation into the coordinates (module docstring, Q428 a); af.map does not
+        # read this key, and orients a figure to the previous round instead.
         "orientation_reference": None if cfg.previous is None else str(cfg.previous),
         "tables_source": cfg.tables_source,
-        "selection": {"dataset": cfg.dataset, "sources": [t.table_id for t in cfg.sources]},
+        "selection": {
+            "dataset": cfg.dataset,
+            "sources": [t.table_id for t in cfg.sources],
+            # written only when chosen: a record made before it existed is unchanged
+            **({"repeat_rows": cfg.repeat_rows} if cfg.repeat_rows != DISTINCT else {}),
+        },
         "options": option_parameters(cfg.options),
         "non_ferret_sera": cfg.sera_policy.to_json(),
         **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
@@ -443,6 +479,7 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
                 "warnings": list(t.warnings),
                 **({"repeat_drops": list(t.repeat_drops)} if t.repeat_drops else {}),
                 **({"distinct_marked": list(t.distinct_marked)} if t.distinct_marked else {}),
+                **({"repeats_merged": list(t.repeats_merged)} if t.repeats_merged else {}),
             }
             for k, t in enumerate(cfg.sources)
         ],
@@ -573,10 +610,7 @@ def _round_merge_step(
         )
         write_chart(merged, directory / "merge.ace")  # the chart the relax maps
 
-    arrays = merged.optimiser_arrays(
-        o.minimum_column_basis, disconnect_threshold=o.disconnect_threshold
-    )
-    arrays["scratch_precision"] = o.scratch_precision  # carried to split chunks in the problem file
+    arrays = scratch_arrays(merged, o)
     inputs = ([previous_path] if previous_path is not None else []) + [t.path for t in cfg.sources]
     seed = _step_seed(view, index, inputs)
     start = None
@@ -647,8 +681,9 @@ def _round_merge_step(
         "acceptance": accepted,
     }
     diagnostics = step_diagnostics(
-        chart, _previous_kept(cfg, previous), None, None, arrays, mapper.optimiser, view, report
-    )
+        chart, _previous_kept(cfg, previous), None, None, arrays, mapper.optimiser, view, report,
+        merged=whole,  # the report's indices are the merge's, before [[select.remove]] (Q436 a)
+    )  # fmt: skip
     # control_flags are the flags one step's own table newly completes; with every source merged
     # at once they would be the last table's read as the whole map's (as for merge_all)
     diagnostics.pop("control_flags", None)
@@ -840,6 +875,8 @@ def _write_record(
         "config": config_to_json(cfg),
         "optimiser": optimiser.name,
         **({"numerics": optimiser.numerics} if optimiser.numerics is not None else {}),
+        # how many rough incremental starts the optimiser refines fine; the scratch arm's count is
+        # options.scratch_refine, in the config
         **({"refine_best": optimiser.refine_best} if optimiser.refine_best is not None else {}),
         "complete": len(results) == n_steps,
         "acceptance": last.get("acceptance"),
@@ -861,9 +898,7 @@ def _write_record(
             if p.is_dir() and not p.name.startswith(".") and int(p.name) >= n_steps
         ),
     }
-    tmp = root / (CHAIN_RECORD + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=1))
-    tmp.replace(root / CHAIN_RECORD)
+    write_json_atomic(root / CHAIN_RECORD, doc, indent=1)
 
 
 # ----------------------------------------------------------------------

@@ -11,6 +11,14 @@ Sera are dropped or tagged by ``control_sera`` rules (human pools, mouse sera).
 Within a test, an antigen is name + passage + harvest date + CDC id, and a serum is name +
 lot + boosted, as in ae (whocc-cdc-tsv-ace:416-434). Repeated readings of one antigen/serum
 pair are all kept in the cell; merging them is the chart model's job.
+
+The TSV records each antigen row's place on the sheet (``ag_position``, one antigen each). A
+test that lists one antigen at several positions -- repeat tests of one preparation, usually a
+reference antigen in duplicate or triplicate -- keeps one antigen per position, as the workbook
+reader keeps its rows (Sarah, 8 Dec 2026: keep the repeat rows, for CDC as well; merge when the
+table is made into a map). ``source["row"]`` is the position; each later position names the
+group's first in ``source["repeats_row"]``, the first lists them in ``source["repeated_rows"]``,
+and the chart pools them back (af.chain.tables).
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ from af.util.subtypes import subtypes
 
 from . import aliases
 from .model import Antigen, Serum, Table
+from .names import Name
 from .passage import PassageParser
 from .rules import Rules
 
@@ -265,11 +274,12 @@ def _make_table(
             continue
         kept.append(row)
 
-    antigens: dict[tuple[str, ...], Antigen] = {}
+    # an antigen row is (antigen key, ag_position): one per place on the sheet
+    antigens: dict[tuple[tuple[str, ...], int], Antigen] = {}
     sera: dict[tuple[str, ...], Serum] = {}
     dropped_sera: set[tuple[str, ...]] = set()
-    cells: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = {}
-    ag_order: dict[tuple[str, ...], tuple[int, int]] = {}
+    cells: dict[tuple[tuple[tuple[str, ...], int], tuple[str, ...]], list[str]] = {}
+    ag_order: dict[tuple[tuple[str, ...], int], tuple[int, int]] = {}
     isolates: dict[tuple[str, ...], set[str]] = {}
     sr_order: dict[tuple[str, ...], tuple[int, str]] = {}
     passages = PassageParser(rules.passage_tokens, LAB)
@@ -280,16 +290,21 @@ def _make_table(
             dropped["rows: control serum"] += 1
             continue
         antigen, ag_key = _antigen(row, subtype, rules, passages, warnings)
-        antigens.setdefault(ag_key, antigen)
+        if not row["ag_position"].isdigit():  # the row's place: what keeps repeat rows apart
+            raise CDCFormatError(
+                f"line {row['_line']}: ag_position = {row['ag_position']!r}, expected a number"
+            )
+        position = int(row["ag_position"])
+        ag_row = (ag_key, position)
+        if antigens.setdefault(ag_row, antigen) is antigen:
+            antigen.source["row"] = position
         isolates.setdefault(ag_key, set()).add(row["ag_isolate_id"])
         if (old := sera.setdefault(sr_key, serum)) is not serum and old.passage != serum.passage:
             warnings.append(
                 f"serum {serum.name} {serum.serum_id}: "
                 f"passage {old.passage!r} and {serum.passage!r}"
             )
-        ag_order[ag_key] = min(
-            ag_order.get(ag_key, (10**9, 0)), (int(row["ag_position"]), int(row["_line"]))
-        )
+        ag_order[ag_row] = min(ag_order.get(ag_row, (10**9, 0)), (position, int(row["_line"])))
         sr_order[sr_key] = min(
             sr_order.get(sr_key, (10**9, "")), (len(row["sr_position"]), row["sr_position"])
         )
@@ -297,14 +312,16 @@ def _make_table(
         if titre is None:
             dropped["readings: discarded token"] += 1
             continue
-        cells.setdefault((ag_key, sr_key), []).append(titre)
+        cells.setdefault((ag_row, sr_key), []).append(titre)
     dropped["sera: control"] = len(dropped_sera)
+    live_keys = {a for (a, _), _ in cells}
     for key, ids in isolates.items():
-        if len(ids) > 1 and key in {a for a, _ in cells}:
+        if len(ids) > 1 and key in live_keys:
             # Sarah 25 Sep (Q13): keep merged, flag and count. Same name, passage, harvest
             # date and CDC id, but CDC records two isolates.
+            first = antigens[min((r for r in antigens if r[0] == key), key=ag_order.__getitem__)]
             warnings.append(
-                f"{MERGED_ISOLATES}: {antigens[key].name} {antigens[key].ae_passage()} "
+                f"{MERGED_ISOLATES}: {first.name} {first.ae_passage()} "
                 f"CDC isolate ids {sorted(ids)}"
             )
 
@@ -315,6 +332,7 @@ def _make_table(
     dropped["sera: no readings left"] = len(set(sera) - live_sr)
     ag_keys = sorted(live_ag, key=lambda k: ag_order[k])
     sr_keys = sorted(live_sr, key=lambda k: sr_order[k])
+    _mark_repeat_positions([antigens[k] for k in ag_keys], [k[0] for k in ag_keys], warnings)
     dropped = Counter({k: v for k, v in dropped.items() if v})
     result.dropped.update(dropped)
     if not ag_keys or not sr_keys:
@@ -347,19 +365,63 @@ def _make_table(
     )
 
 
+def _mark_repeat_positions(
+    antigens: list[Antigen], keys: list[tuple[str, ...]], warnings: list[str]
+) -> None:
+    """Mark each later position of one antigen key as a repeat of the first, in table order.
+    Only rows with readings are passed, so a mark never names a row that is not in the table."""
+    first: dict[tuple[str, ...], Antigen] = {}
+    for antigen, key in zip(antigens, keys, strict=True):
+        if (earlier := first.setdefault(key, antigen)) is antigen:
+            continue
+        antigen.source["repeats_row"] = earlier.source["row"]
+        earlier.source.setdefault("repeated_rows", []).append(antigen.source["row"])
+        warnings.append(
+            f"ag_position {antigen.source['row']}: {antigen.raw_name!r} repeats row "
+            f"{earlier.source['row']}; kept, merged into it when charted"
+        )
+
+
+def named(
+    rules: Rules,
+    raw_name: str,
+    raw_passage: str,
+    *,
+    subtype: str,
+    applies_to: str,
+    passages: PassageParser,
+    warnings: list[str],
+) -> tuple[Name, str | None, str]:
+    """A CDC row's strain name and passage, read the one way both CDC formats (this TSV and the
+    season files, ``af.tables.cdc_season``) share: (name, the rename that applied, passage)."""
+    name, renamed = aliases.parse_name(
+        rules, raw_name, lab=LAB, subtype=subtype, applies_to=applies_to, warnings=warnings
+    )
+    passage = passages.parse(raw_passage)
+    warnings.extend(passage.problems)
+    return name, renamed, passage.text
+
+
+def token_titre(raw: str, assay: str, rules: Rules) -> tuple[bool, str | None]:
+    """(True, titre or None when discarded) when a titre_tokens rule reads ``raw``, else
+    (False, None): what a plain number may be is the format's own rule."""
+    if (rule := rules.titre_tokens.find(raw, lab=LAB, assay=assay)) is None:
+        return False, None
+    return True, None if rule["titre"] == "*" else rule["titre"]
+
+
 def _antigen(
     row: dict[str, str], subtype: str, rules: Rules, passages: PassageParser, warnings: list[str]
 ) -> tuple[Antigen, tuple[str, ...]]:
-    name, renamed = aliases.parse_name(
+    name, renamed, passage = named(
         rules,
         row["ag_strain_name"],
-        lab=LAB,
+        row["ag_passage"],
         subtype=subtype,
         applies_to="antigen",
+        passages=passages,
         warnings=warnings,
     )
-    passage = passages.parse(row["ag_passage"])
-    warnings.extend(passage.problems)
     harvest = (
         _iso_date(row["ag_date_harvested"], "ag_date_harvested")
         if row["ag_date_harvested"]
@@ -368,8 +430,8 @@ def _antigen(
     antigen = Antigen(
         name=name.name,
         raw_name=row["ag_strain_name"],
-        passage=passage.text,
-        passage_class=passages.passage_class(passage.text),
+        passage=passage,
+        passage_class=passages.passage_class(passage),
         passage_date=harvest,
         date=_iso_date(row["ag_collection_date"], "ag_collection_date")
         if row["ag_collection_date"]
@@ -391,16 +453,15 @@ def _antigen(
 def _serum(
     row: dict[str, str], subtype: str, rules: Rules, passages: PassageParser, warnings: list[str]
 ) -> tuple[Serum, tuple[str, ...], str]:
-    name, renamed = aliases.parse_name(
+    name, renamed, passage = named(
         rules,
         row["sr_strain_name"],
-        lab=LAB,
+        row["sr_passage"],
         subtype=subtype,
         applies_to="serum",
+        passages=passages,
         warnings=warnings,
     )
-    passage = passages.parse(row["sr_passage"])
-    warnings.extend(passage.problems)
     raw_lot, lot_rule = aliases.serum_lot(rules, row["sr_lot"], lab=LAB, ferret=row["sr_ferret"])
     if lot_rule is not None:
         warnings.append(f"serum lot {row['sr_lot']!r} restored as {raw_lot!r} by {lot_rule.where}")
@@ -417,8 +478,8 @@ def _serum(
         name=name.name,
         raw_name=row["sr_strain_name"],
         serum_id=f"CDC {lot}",
-        passage=passage.text,
-        passage_class=passages.passage_class(passage.text),
+        passage=passage,
+        passage_class=passages.passage_class(passage),
         passage_date=harvest,
         reassortant=name.reassortant,
         annotations=name.annotations + (["BOOSTED"] if boosted == "TRUE" else []),
@@ -465,8 +526,9 @@ def _lineage(row: dict[str, str], column: str) -> str:
 def _titre(row: dict[str, str], assay: str, rules: Rules) -> str | None:
     """The reading as a titre string, or None when a rule discards it."""
     raw = row["titer_value"]
-    if (rule := rules.titre_tokens.find(raw, lab=LAB, assay=assay)) is not None:
-        return None if rule["titre"] == "*" else rule["titre"]
+    found, titre = token_titre(raw, assay, rules)
+    if found:
+        return titre
     if PLAIN_TITRE.fullmatch(raw) and (raw[0] in "<>" or int(raw) >= 10):
         return raw
     raise CDCFormatError(f"line {row['_line']}: titre {raw!r} matches no titre_tokens rule")
