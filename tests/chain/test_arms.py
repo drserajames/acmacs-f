@@ -176,3 +176,59 @@ def test_run_chain_refuses_a_mapper_with_a_split(tables, tmp_path):
             split=SplitStarts(chunks=2, work_dir=tmp_path / "x"),
             mapper=arms.RecordedArms(opt, tmp_path / "w"),
         )
+
+
+def test_the_command_line_makes_the_chain_in_parts(tmp_path):
+    """`python -m af.chain CHAIN RUN --step K --arm ...` per job, then the whole run, which
+    remakes nothing and publishes; without --step the command line is unchanged."""
+    from af.chain.__main__ import main
+    from af.store.ref import NoSuchDataset
+    from af.store.store import Store
+    from af.store.work import Work
+
+    from .test_engine import RUN_TOML, chain_toml
+
+    make_tables(tmp_path / "tables", GROUP, n_tables=4)
+    Work.create(tmp_path / "work")
+    Store.create(tmp_path / "store")
+    chain, run = str(chain_toml(tmp_path)), tmp_path / "run.toml"
+    run.write_text(RUN_TOML)
+    root = tmp_path / "work" / "chains" / "testlab" / "h9" / "main"
+    assert main([chain, str(run), "--step", "0", "--arm", "first"]) == 0
+    for k in range(1, 4):
+        for part in ("scratch", "incremental", "choose"):
+            assert main([chain, str(run), "--step", str(k), "--arm", part]) == 0
+    cfg_steps = sorted(p.name for p in (root / "steps").iterdir())
+    assert cfg_steps == ["0000", "0001", "0002", "0003"]
+    assert not (root / "review").exists()  # a part neither reviews nor publishes
+    with pytest.raises(NoSuchDataset):
+        Store.open(tmp_path / "store").current("chains", "testlab/h9/main")
+    assert main([chain, str(run)]) == 0
+    doc = json.loads((root / "chain.json").read_text())
+    assert doc["complete"] and all(s["reused"] for s in doc["steps"])
+    Store.open(tmp_path / "store").current("chains", "testlab/h9/main")  # published
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (["--step", "1"], "--step and --arm go together"),
+        (["--arm", "choose"], "--step and --arm go together"),
+        (["--step", "1", "--arm", "first"], "not a part of step 1"),
+        (["--step", "0", "--arm", "scratch"], "not a part of step 0"),
+    ],
+)
+def test_the_command_line_refuses_a_part_that_is_not_one(tmp_path, capsys, extra, message):
+    from af.chain.__main__ import main
+    from af.store.store import Store
+    from af.store.work import Work
+
+    from .test_engine import RUN_TOML, chain_toml
+
+    make_tables(tmp_path / "tables", GROUP, n_tables=4)
+    Work.create(tmp_path / "work")
+    Store.create(tmp_path / "store")
+    (tmp_path / "run.toml").write_text(RUN_TOML)
+    with pytest.raises(SystemExit) as error:
+        main([str(chain_toml(tmp_path)), str(tmp_path / "run.toml"), *extra])
+    assert message in str(error.value) + capsys.readouterr().err

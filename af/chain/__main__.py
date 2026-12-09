@@ -2,6 +2,8 @@
 
     python -m af.chain <chain.toml> <run.toml>            run or resume, review page, publish
     python -m af.chain <chain.toml> <run.toml> --review   only rebuild the review page
+    python -m af.chain <chain.toml> <run.toml> --step K --arm first|incremental|scratch|choose
+                                                          one job of a chain made step by step
 
 The chain config says what the chain is (tables, map options, seed; `af.chain.config`), and
 its path says which chain it is: `.../chains/<lab>/<group>/<variant>.toml` is the dataset
@@ -48,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from af.chain import carry
+from af.chain import arms, carry
 from af.chain.backend import optimiser_by_key
 from af.chain.config import ChainConfigError, ChainSettings, load_chain_config
 from af.chain.engine import SplitStarts, run_chain
@@ -205,12 +207,69 @@ def _optimiser(run: RunSettings) -> Any:
     return optimiser_by_key(run.optimiser, threads=run.threads)
 
 
+JOB_PARTS = ("first", "incremental", "scratch", "choose")
+
+
+def _one_part(
+    step: int, part: str, cfg: Any, run: RunSettings, work: Any, dataset: str, run_path: Path
+) -> int:
+    """One job of a chain made step by step (Q533, af.chain.arms): step 0, one arm of a merge
+    step, or its choice. The references, the review page and publishing stay with the whole
+    chain's run, which afterwards remakes nothing these jobs made."""
+    if (part == "first") != (step == 0):
+        raise SystemExit(f"--arm {part} is not a part of step {step} (step 0 is 'first' alone)")
+    optimiser = _optimiser(run)
+    split = None
+    if run.split is not None and part != "choose":
+        split = SplitStarts(run.split.chunks, work.tmp, run.split.threads)
+    runner = make_runner(run.runner, run_path, default_work_dir=work.root / "jobs")
+    if part == "first":
+        run_chain(
+            cfg,
+            work.root.parent,
+            optimiser=optimiser,
+            runner=runner,
+            split=split,
+            root=work.root,
+            site=run.site,
+            continues=carry.continuation(run.paths.store, dataset, cfg),
+            until_step=0,
+        )
+    elif part == "choose":
+        arms.choose_job(cfg, work.root.parent, work.root, step, optimiser=optimiser, site=run.site)
+    else:
+        arms.run_arm_job(
+            cfg,
+            work.root,
+            step,
+            part,
+            optimiser=optimiser,
+            runner=runner,
+            split=split,
+            site=run.site,
+        )
+    logging.info("%s: step %d, %s: done", dataset, step, part)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m af.chain", description=__doc__.split("\n")[0])
     parser.add_argument("chain", type=Path, help="chain config (TOML)")
     parser.add_argument("run", type=Path, help="run config (TOML)")
     parser.add_argument("--review", action="store_true", help="only rebuild the review page")
+    parser.add_argument(
+        "--step", type=int, help="make one job's part of step STEP (with --arm; af.chain.arms)"
+    )
+    parser.add_argument(
+        "--arm",
+        choices=JOB_PARTS,
+        help="first: step 0; incremental, scratch: that arm of STEP; choose: STEP from its arms",
+    )
     args = parser.parse_args(argv)
+    if (args.step is None) != (args.arm is None):
+        parser.error("--step and --arm go together")
+    if args.step is not None and args.review:
+        parser.error("--review is not a job's part")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
     dataset = dataset_from_path(args.chain)
@@ -226,6 +285,8 @@ def main(argv: list[str]) -> int:
     cfg = load_chain_config(
         args.chain, inputs_dir=work.root / "inputs", tables_store=run.paths.store
     )
+    if args.step is not None:
+        return _one_part(args.step, args.arm, cfg, run, work, dataset, args.run)
     if not args.review:
         split = None
         if run.split is not None:
