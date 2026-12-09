@@ -59,6 +59,9 @@ class DashBarRow:
     colours: dict[str, str] = field(default_factory=dict)
     legend: list[LegendEntry] = field(default_factory=list)
     rules: list[DashRuleRow] = field(default_factory=list)
+    # AD's fallback for residues ``colours`` does not name (render.DashBar.fallback): drawn in AD's
+    # palette, labelled beside the bar, as the AD-drawn pages are. Position bars only.
+    fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -312,6 +315,10 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
         raise RoundTreesError(f"{subtype}: hide_year_only set without a hide_year_only_reason")
     if c.keep_leaves is not None and not c.keep_leaves_reason.strip():
         raise RoundTreesError(f"{subtype}: keep_leaves set without a keep_leaves_reason")
+    if any(b.fallback and b.rules for b in c.dash_bars):
+        raise RoundTreesError(
+            f"{subtype}: fallback is for position bars, not selector (rules) bars"
+        )
     keep = read_keep_leaves(subtype, c.keep_leaves) if c.keep_leaves is not None else None
     if c.root_at is not None and not c.root_at.reason.strip():
         raise RoundTreesError(f"{subtype}: root_at set without a reason")
@@ -333,7 +340,9 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
                 [(e.text, e.colour) for e in b.legend],
             )
             if b.rules
-            else DashBar(b.pos, dict(b.colours), [(e.text, e.colour) for e in b.legend])
+            else DashBar(
+                b.pos, dict(b.colours), [(e.text, e.colour) for e in b.legend], fallback=b.fallback
+            )
             for b in c.dash_bars
         ],
         strains=strains,

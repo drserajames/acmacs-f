@@ -30,7 +30,15 @@ from .editor import EditorRequest
 from .i7 import tree_block, write_i7
 from .layout import HideRules, Layout, compute_layout, rows_matching
 from .model import DrawTree
-from .render import DashBar, DashBarRules, FigureSpec, Geometry, render, with_centre_column
+from .render import (
+    DashBar,
+    DashBarRules,
+    FigureSpec,
+    Geometry,
+    fallback_residues,
+    render,
+    with_centre_column,
+)
 from .sections import (
     BandParams,
     HzBand,
@@ -595,7 +603,10 @@ def dash_bar_counts(
     A colour key that matches no drawn row is an error: it means the bar was configured for
     other residues (or another numbering), and the figure would show an empty or wrong bar with
     a legend that looks right. A residue with no colour is counted, not an error: it is simply
-    not drawn. ``""`` counts rows whose sequence does not reach the position.
+    not drawn, unless the bar has AD's fallback (``DashBar.fallback``), when it is drawn and
+    counted under "fallback" with its colour. A fallback bar with no such residue is an error, as
+    a colour key that matches nothing is. ``""`` counts rows whose sequence does not reach the
+    position.
     """
     out, problems = [], []
     leaf_nodes = list(leaf_nodes)
@@ -608,9 +619,14 @@ def dash_bar_counts(
             continue
         rows: dict[str, int] = {}
         for i in leaf_nodes:
-            a = tree.aa[i]
-            residue = a[bar.pos - 1] if a and len(a) >= bar.pos else ""
+            residue = bar.residue(tree.aa[i])
             rows[residue] = rows.get(residue, 0) + 1
+        fallback = {f.residue: f for f in fallback_residues(bar, rows)}
+        if bar.fallback and not fallback:
+            seen = ", ".join(f"{k or '(none)'} {n}" for k, n in sorted(rows.items()))
+            problems.append(
+                f"position {bar.pos}: fallback set, but every drawn residue has a colour ({seen})"
+            )
         unmatched = sorted(k for k in bar.colours if rows.get(k, 0) == 0)
         if unmatched:
             seen = ", ".join(f"{k or '(none)'} {n}" for k, n in sorted(rows.items()))
@@ -618,7 +634,9 @@ def dash_bar_counts(
                 f"position {bar.pos}: colour key(s) {unmatched} match no drawn leaf ({seen})"
             )
         kind = {
-            k: "no_colour"
+            k: "fallback"
+            if k in fallback
+            else "no_colour"
             if k not in bar.colours
             else "transparent"
             if bar.colours[k] == "transparent"
@@ -626,8 +644,12 @@ def dash_bar_counts(
             for k in rows
         }
         entry: dict[str, Any] = {"pos": bar.pos, "coloured": {}, "transparent": {}, "no_colour": {}}
+        if bar.fallback:
+            entry["fallback"] = {}
         for k, n in sorted(rows.items()):
             entry[kind[k]][k] = n
+        for k, f in fallback.items():
+            entry["fallback"][k] = {"rows": rows[k], "colour": f.colour, "rank": f.rank}
         out.append(entry)
     if problems:
         raise DashBarError("dash bars: " + "; ".join(problems))

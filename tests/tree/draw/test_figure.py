@@ -1155,3 +1155,68 @@ def test_year_only_hide_reaches_the_layout_through_arrange(tmp_path):
     report = make_figure(tree, PARENTS, cfg, tmp_path / "y.pdf", {})
     assert report["hidden"]["year-only date"] == 1
     assert report["rows"] == 49
+
+
+# --- AD's dash-bar fallback (render.DashBar.fallback) ---
+
+
+def test_fallback_orders_by_count_with_ties_in_character_order_as_ad_does():
+    from af.tree.draw.render import AD_DISTINCT, Fallback, fallback_residues
+
+    # Ranks count X too (AD steps a label slot for every residue); colours skip X.
+    rows = {"K": 100, "R": 90, "X": 17, "N": 7, "S": 1, "Q": 1, "G": 1}
+    keyed = {k: "#000000" for k in "XKRNQS"}
+    bar = DashBar(9, keyed, [], fallback=True)
+    assert fallback_residues(bar, rows) == [Fallback("G", AD_DISTINCT[3], 5)]
+    rows = {"N": 500, "D": 400, "K": 40, "E": 30, "X": 20, "G": 16, "H": 9, "Y": 9, "R": 3, "": 2}
+    bar = DashBar(9, {k: "#000000" for k in "XNDKHEGY"}, [], fallback=True)
+    assert fallback_residues(bar, rows) == [Fallback("R", AD_DISTINCT[7], 9)]
+
+
+def test_fallback_is_off_by_default_and_past_the_palette_is_an_error():
+    from af.tree.draw.render import DashBarFallbackError, fallback_residues
+
+    rows = {chr(ord("A") + k): 100 - k for k in range(17)}
+    assert fallback_residues(DashBar(9, {}, []), rows) == []
+    with pytest.raises(DashBarFallbackError, match="17th by frequency"):
+        fallback_residues(DashBar(9, {}, [], fallback=True), rows)
+
+
+def test_a_fallback_residue_is_drawn_labelled_and_counted(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import to_rgba
+
+    from af.tree.draw.render import AD_DISTINCT, _draw_dash_bars, _Page
+
+    bar = DashBar(2, {"K": "transparent"}, [], fallback=True)
+    cfg = replace(config(), dash_bars=[bar])
+    report = make_figure(standard_tree(), PARENTS, cfg, tmp_path / "f.pdf", {})
+    (counted,) = report["dash_bars"]
+    assert counted["fallback"] == {"N": {"rows": 20, "colour": AD_DISTINCT[1], "rank": 2}}
+    assert counted["no_colour"] == {} and counted["transparent"] == {"K": 30}
+
+    spec = _captured_spec(tmp_path, monkeypatch, cfg)
+    fig, ax = plt.subplots()
+    _draw_dash_bars(ax, spec, _Page(spec), 500.0)
+    (lines,) = ax.collections
+    assert len(lines.get_segments()) == 20
+    assert np.allclose(np.asarray(lines.get_edgecolor()), [to_rgba(AD_DISTINCT[1])] * 20)
+    (label,) = ax.texts
+    g = spec.geometry
+    band = g.bottom - g.top
+    right = max(s[1][0] for s in lines.get_segments())
+    assert label.get_text() == "2N" and label.get_color() == AD_DISTINCT[1]
+    assert label.get_position() == pytest.approx(
+        (right + g.bar_fallback_gap * band, g.top + 2 * g.bar_fallback_size * band)
+    )
+    assert label.get_va() == "top" and label.get_fontsize() == pytest.approx(0.005 * band)
+    plt.close(fig)
+
+
+def test_a_fallback_bar_with_nothing_to_fall_back_on_is_an_error(tmp_path):
+    bar = DashBar(2, {"K": "transparent", "N": "#e72f27"}, [], fallback=True)
+    with pytest.raises(DashBarError, match=r"position 2: fallback set, but every drawn residue"):
+        make_figure(
+            standard_tree(), PARENTS, replace(config(), dash_bars=[bar]), tmp_path / "f.pdf", {}
+        )
+    assert not (tmp_path / "f.pdf").exists()
