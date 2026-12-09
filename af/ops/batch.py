@@ -189,7 +189,12 @@ def _command(
         f"{files} file(s) sent.",
         f"# Jobs: {', '.join(j.name for j in jobs)}.",
         "# Shapes (CPU, GB, min): "
-        + "; ".join(f"{c}/{m}/{t} x{n}" for (c, m, t), n in sorted(shapes.items()))
+        + "; ".join(
+            f"{c}/{m}/{'none' if t is None else t} x{n}"
+            for (c, m, t), n in sorted(
+                shapes.items(), key=lambda s: (s[0][0], s[0][1], s[0][2] or 0)
+            )
+        )
         + f"; {cpus} CPUs in all. Partition {site.partition}, excluding {','.join(site.exclude)}"
         " only: SLURM packs and queues them.",
         f"# Runs release {site.release}: python -m af.ops.job per spec. Every spec is checked "

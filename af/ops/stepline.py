@@ -29,7 +29,7 @@ from pathlib import Path
 
 from af.ops.batch import CHECKED
 from af.ops.job import spec_kind
-from af.ops.line import Site, _shape, load_site, plan, sending
+from af.ops.line import JobShape, Site, _shape, limit_words, load_site, plan, sending, time_limit
 from af.ops.steps import JOBS_FILE, ORDERS, SUBMITTED
 
 CHOOSE_SHAPE = "chain-choose"
@@ -54,14 +54,14 @@ def steps_line(
     choose = _shape(site, CHOOSE_SHAPE)
     python = f"{site.root}/releases/{site.release}/bin/python"
     exclude = ",".join(site.exclude)
-    arm_options = (
-        f"-p {site.partition} -c {shape.cpus} --mem={shape.memory_gb}G -t {shape.time_minutes}"
-        f" --exclude={exclude}"
-    )
-    choose_options = (
-        f"-p {site.partition} -c {choose.cpus} --mem={choose.memory_gb}G -t {choose.time_minutes}"
-        f" --exclude={exclude}"
-    )
+
+    def options(of: JobShape) -> str:
+        return shlex.join(
+            ["-p", site.partition, "-c", str(of.cpus), f"--mem={of.memory_gb}G", *time_limit(of)]
+            + [f"--exclude={exclude}"]
+        )
+
+    arm_options, choose_options = options(shape), options(choose)
     submit = [
         python, "-m", "af.ops.steps", "submit", spec_path.name, "--scheduler", site.scheduler,
         "--prefix", name, "--python", python, "--order", order,
@@ -107,8 +107,8 @@ def steps_line(
         f"# Sends {', '.join(f'{f} ({s[:16]})' for f, s in files.items())} to {remote}/,",
         f"# checks once with release {site.release}, then plans on the site and submits every job"
         f" named {name}-* at once, all or none, and RETURNS.",
-        f"# Arms {shape.cpus} CPU, {shape.memory_gb}G, {shape.time_minutes} min; choices"
-        f" {choose.cpus} CPU, {choose.memory_gb}G, {choose.time_minutes} min; partition"
+        f"# Arms {shape.cpus} CPU, {shape.memory_gb}G, {limit_words(shape)}; choices"
+        f" {choose.cpus} CPU, {choose.memory_gb}G, {limit_words(choose)}; partition"
         f" {site.partition}, excluding {exclude}.",
         "# Where it is: af.ops.stepline ... --status.",
     ]
