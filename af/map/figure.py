@@ -135,11 +135,18 @@ def reference_flags(chart: Chart) -> list[bool]:
     """Which antigens are reference antigens: the chart's own flags ("T" "R") where it carries
     any, else ae's rule (:func:`af.chart.merge.reference_antigens`).
 
-    A chart exported by ae records the flag on each antigen; af's chain charts record none, and
-    reading only the flag left every chain map with no reference antigen, so the draw order and
-    the unpainted warning's count treated them all as test antigens.
+    af's chain charts record no flag, and reading only the flag left every chain map with no
+    reference antigen, so the draw order and the unpainted warning's count treated them all as
+    test antigens. Hence the fallback.
+
+    The flag branch is taken only where an antigen actually carries ``T.R``, not merely a ``T``:
+    "T" is the semantic-attribute dict, and clades live in it too (``T = {"C": [...]}``). Asking
+    whether the dict is present read every clade-bearing chart as one that records the flags, so
+    all of them reported no reference antigen at all — measured on four charts, af's own Feb
+    one-step h1-cdc and AD's shipped Feb h1-cdc alike: 6,240 of 6,505 antigens with a ``T``
+    holding only ``C``, no ``R`` anywhere, against 276 reference antigens by ae's rule.
     """
-    if any("T" in a.extra for a in chart.antigens):
+    if any((a.extra.get("T") or {}).get("R") for a in chart.antigens):
         return [bool((a.extra.get("T") or {}).get("R")) for a in chart.antigens]
     flagged = set(reference_antigens(chart))
     return [i in flagged for i in range(chart.n_antigens)]

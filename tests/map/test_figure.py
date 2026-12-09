@@ -52,6 +52,13 @@ def test_reference_antigens_come_from_the_charts_flags_else_from_its_sera() -> N
     c.antigens[0] = Antigen(c.sera[0].name, passage="E2", date="2020-02-01")
     assert reference_flags(c) == [True, False, False]
     assert [p.reference for p in chart_points(c, XY)[:3]] == [True, False, False]
+    # A clade attribute is a "T" as well, and must not be read as "this chart records the flags":
+    # every AD/ae chart carries clades and no reference flag, and asking only whether "T" is
+    # present reported no reference antigen on any of them (Feb h1-cdc, af's one-step and AD's
+    # shipped alike: 6,240 of 6,505 antigens with a T holding only C, 276 by the rule).
+    for a in c.antigens:
+        a.extra["T"] = {"C": ["3C.2a1b.2a.2"]}
+    assert reference_flags(c) == [True, False, False]
     # A chart carrying the flags (ae's export) is read as it says, even where the rule differs.
     c.antigens[1].extra["T"] = {"R": True}
     assert reference_flags(c) == [False, True, False]
