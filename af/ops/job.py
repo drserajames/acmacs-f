@@ -358,7 +358,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("spec", type=Path)
     parser.add_argument("--check", action="store_true", help="the checks only; run nothing")
+    parser.add_argument("--step", type=int, help="a chain sent as per-step jobs: this step")
+    parser.add_argument(
+        "--arm", help="with --step: first|inc|scr|choose (af.ops.steps); publish takes no --step"
+    )
     args = parser.parse_args(argv)
+    one_job = args.step is not None or args.arm is not None
+    if one_job and (
+        args.check or args.arm is None or (args.arm == "publish") == (args.step is not None)
+    ):
+        parser.error(
+            "--step K --arm first|inc|scr|choose, or --arm publish alone; not with --check"
+        )
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         if spec_kind(args.spec) == "chain":
@@ -367,8 +378,12 @@ def main(argv: list[str] | None = None) -> int:
             chain = chainjob.load_chain_spec(args.spec)
             if args.check:
                 chainjob.check(chain)
+            elif args.step is not None:
+                chainjob.run_step(chain, args.step, args.arm)
             else:
-                chainjob.run(chain, args.spec)
+                chainjob.run(chain, args.spec)  # the whole chain, or --arm publish
+        elif one_job:
+            raise JobError("--step/--arm are for chain specs; this is a tree spec")
         else:
             spec = load_spec(args.spec)
             if args.check:

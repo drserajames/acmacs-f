@@ -121,6 +121,13 @@ def _made_by_choice(made: frozenset[str], last: int) -> set[str]:
     }
 
 
+def job_args(node: Node) -> list[str]:
+    """What ``python -m af.ops.job SPEC`` takes to run this job (af.ops.job.main)."""
+    if node.arm == PUBLISH:
+        return ["--arm", PUBLISH]
+    return ["--step", str(node.step), "--arm", node.arm]
+
+
 JOBS_FILE = "STEP-JOBS"
 """``<job name> <job id>`` per submitted job, in the chain's remote directory: what the check line
 reads."""
