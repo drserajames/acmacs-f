@@ -40,6 +40,27 @@ class Slurm:
             )
         return "squeue -h -u \"$USER\" -o '%i|%j|%T|%N' 2>/dev/null | tr '|' '\\t'"
 
+    def states_argv(self, ids: list[str]) -> list[list[str]]:
+        """Commands whose output :meth:`parse_states` reads: the queue first (what is pending or
+        running now), then accounting (what has ended), each printing ``id|STATE`` lines."""
+        joined = ",".join(ids)
+        return [
+            ["squeue", "-h", "-j", joined, "-o", "%i|%T"],
+            ["sacct", "-n", "-X", "-P", "-j", joined, "-o", "JobID,State"],
+        ]
+
+    @staticmethod
+    def parse_states(outputs: list[str]) -> dict[str, str]:
+        """``id -> STATE``; the queue's answer wins over accounting's (it is the newer).
+        ``CANCELLED by 123`` is read as ``CANCELLED``."""
+        states: dict[str, str] = {}
+        for text in reversed(outputs):
+            for row in text.splitlines():
+                job_id, _, state = row.strip().partition("|")
+                if job_id and state:
+                    states[job_id] = state.split()[0]
+        return states
+
 
 SCHEDULERS = {"slurm": Slurm}
 

@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import itertools
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from af.ops.steps import JOBS_FILE, ORDERS, SUBMITTED, Node, plan_steps, submit_script
+from af.ops.scheduler import Slurm
+from af.ops.steps import (
+    JOBS_FILE,
+    ORDERS,
+    SUBMITTED,
+    Node,
+    main,
+    plan_steps,
+    submit_script,
+    verdict,
+)
 
 
 def names(plan: list[Node]) -> list[str]:
@@ -208,3 +220,65 @@ def test_a_refused_submission_cancels_everything_already_queued(tmp_path) -> Non
     assert (tmp_path / "scancelled").read_text().split() == ["101", "102", "103", "104", "105"]
     assert "cancelled the 5 job(s) submitted" in done.stdout
     assert SUBMITTED not in done.stdout
+
+
+# ----------------------------------------------------------------------
+# the read-only status: one line per job, then the chain's state
+
+JOBS = [("first-0000", "101"), ("scr-0001", "102"), ("inc-0001", "103"), ("publish", "104")]
+
+
+def test_the_status_names_the_failure_before_anything_else() -> None:
+    lines, state = verdict(
+        JOBS, {"101": "COMPLETED", "102": "OUT_OF_MEMORY", "103": "COMPLETED", "104": "CANCELLED"}
+    )
+    assert state == "FAILED"
+    assert lines[1] == "scr-0001 job 102: OUT_OF_MEMORY"
+    assert lines[-1] == "FAILED: scr-0001; 1 job(s) cancelled after it"
+
+
+def test_waiting_done_stopped_and_unknown() -> None:
+    lines, state = verdict(JOBS, {"101": "COMPLETED", "102": "RUNNING", "103": "PENDING"})
+    assert state == "UNKNOWN" and lines[-1] == "UNKNOWN: no state understood for publish"
+    lines, state = verdict(
+        JOBS, {"101": "COMPLETED", "102": "RUNNING", "103": "PENDING", "104": "PENDING"}
+    )
+    assert (state, lines[-1]) == ("WAITING", "WAITING: 1 running, 2 pending, 1 completed of 4")
+    lines, state = verdict(JOBS, dict.fromkeys(("101", "102", "103", "104"), "COMPLETED"))
+    assert (state, lines[-1]) == ("CHAIN DONE", "CHAIN DONE: 4 of 4 job(s) completed")
+    _, state = verdict(JOBS, {"101": "COMPLETED", "102": "CANCELLED", "103": "PENDING"})
+    assert state == "STOPPED"
+    _, state = verdict(JOBS, dict.fromkeys(("101", "102", "103", "104"), "SUSPENDED"))
+    assert state == "UNKNOWN"  # an answer not understood is never read as progress
+
+
+def test_the_queue_wins_over_accounting_and_a_cancel_reason_is_read() -> None:
+    states = Slurm.parse_states(
+        ["103|RUNNING\n", "101|COMPLETED\n103|PENDING\n104|CANCELLED by 5\n"]
+    )
+    assert states == {"101": "COMPLETED", "103": "RUNNING", "104": "CANCELLED"}
+
+
+def test_the_status_module_runs_on_the_site_and_exits_by_state(tmp_path) -> None:
+    """``python -m af.ops.steps status`` with the site's scheduler commands, read-only."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho '104|PENDING'\n")
+    (bin_dir / "sacct").write_text(
+        "#!/bin/bash\nprintf '101|COMPLETED\\n102|COMPLETED\\n103|COMPLETED\\n'\n"
+    )
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    (tmp_path / JOBS_FILE).write_text("".join(f"{n} {i}\n" for n, i in JOBS))
+    done = subprocess.run(
+        [sys.executable, "-m", "af.ops.steps", "status", JOBS_FILE, "--scheduler", "slurm"],
+        cwd=tmp_path,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "PYTHONPATH": os.pathsep.join(sys.path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 4, done.stdout + done.stderr
+    assert done.stdout.splitlines()[-1] == "WAITING: 0 running, 1 pending, 3 completed of 4"
+    (tmp_path / JOBS_FILE).write_text("publish\n")
+    assert main(["status", str(tmp_path / JOBS_FILE), "--scheduler", "slurm"]) == 2

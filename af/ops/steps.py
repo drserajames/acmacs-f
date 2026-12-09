@@ -32,10 +32,16 @@ the order they run in, because jobs that become eligible together run in submiss
 
 from __future__ import annotations
 
+import argparse
 import heapq
 import shlex
+import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+
+from af.ops.scheduler import Slurm, scheduler_for
 
 FIRST, INC, SCR, CHOOSE, PUBLISH = "first", "inc", "scr", "choose", "publish"
 ARMS = (FIRST, INC, SCR, CHOOSE, PUBLISH)
@@ -173,6 +179,87 @@ def submit_script(
     return "\n".join(lines)
 
 
+FAILED_STATES = frozenset(
+    {"FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "BOOT_FAIL", "DEADLINE", "PREEMPTED"}
+)
+RUNNING_STATES = frozenset({"RUNNING", "COMPLETING", "CONFIGURING"})
+"""A job in any state outside these, ``PENDING``, ``COMPLETED`` and ``CANCELLED`` is reported as
+UNKNOWN: an answer that is not understood is not read as progress."""
+DONE, WAITING, FAILED, STOPPED, UNKNOWN = "CHAIN DONE", "WAITING", "FAILED", "STOPPED", "UNKNOWN"
+EXIT = {DONE: 0, FAILED: 1, STOPPED: 1, WAITING: 4, UNKNOWN: 5}
+
+
+def read_jobs(path: Path) -> list[tuple[str, str]]:
+    """``(job name, id)`` per line of :data:`JOBS_FILE`."""
+    rows = [line.split() for line in Path(path).read_text().splitlines() if line.strip()]
+    bad = [" ".join(r) for r in rows if len(r) != 2 or not r[1].isdigit()]
+    if bad or not rows:
+        raise ValueError(f"{path}: not a list of '<job> <id>' lines: {bad or 'empty'}")
+    return [(name, job_id) for name, job_id in rows]
+
+
+def verdict(jobs: list[tuple[str, str]], states: dict[str, str]) -> tuple[list[str], str]:
+    """One line per job, then the chain's state, worst first: a failure; a cancel with no failure
+    (someone stopped it); a job the scheduler has no record of; done; else waiting."""
+    seen = {name: states.get(job_id, UNKNOWN) for name, job_id in jobs}
+    rows = [f"{name} job {job_id}: {seen[name]}" for name, job_id in jobs]
+
+    def having(match: Callable[[str], bool]) -> list[str]:
+        return [name for name, state in seen.items() if match(state)]
+
+    failed = having(lambda s: s in FAILED_STATES)
+    cancelled = having(lambda s: s == "CANCELLED")
+    known = FAILED_STATES | RUNNING_STATES | {"PENDING", "COMPLETED", "CANCELLED"}
+    unknown = having(lambda s: s not in known)
+    done = having(lambda s: s == "COMPLETED")
+    if failed:
+        line = f"{FAILED}: {', '.join(failed)}; {len(cancelled)} job(s) cancelled after it"
+        return [*rows, line], FAILED
+    if cancelled:
+        return [*rows, f"{STOPPED}: cancelled with no failure: {', '.join(cancelled)}"], STOPPED
+    if unknown:
+        return [*rows, f"{UNKNOWN}: no state understood for {', '.join(unknown)}"], UNKNOWN
+    if len(done) == len(jobs):
+        return [*rows, f"{DONE}: {len(jobs)} of {len(jobs)} job(s) completed"], DONE
+    running = having(lambda s: s in RUNNING_STATES)
+    line = (
+        f"{WAITING}: {len(running)} running, {len(jobs) - len(running) - len(done)} pending,"
+        f" {len(done)} completed of {len(jobs)}"
+    )
+    return [*rows, line], WAITING
+
+
+def status(path: Path, scheduler: Slurm, run: Callable[[list[str]], str]) -> tuple[list[str], str]:
+    """Ask the scheduler about every job in ``path`` (read-only) and give :func:`verdict`."""
+    jobs = read_jobs(path)
+    outputs = [run(argv) for argv in scheduler.states_argv([j for _, j in jobs])]
+    return verdict(jobs, scheduler.parse_states(outputs))
+
+
+def _run(argv: list[str]) -> str:
+    """A query that fails prints nothing: its jobs then show as UNKNOWN, never as done."""
+    done = subprocess.run(argv, capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else ""
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m af.ops.steps status STEP-JOBS --scheduler slurm``: run on the site, read-only.
+    Exit 0 when the chain is done, 4 while it waits, 1 when it failed or was stopped, 5 when a
+    job's state is not known."""
+    parser = argparse.ArgumentParser(prog="python -m af.ops.steps")
+    parser.add_argument("command", choices=["status"])
+    parser.add_argument("jobs", type=Path)
+    parser.add_argument("--scheduler", required=True)
+    args = parser.parse_args(argv)
+    try:
+        lines, state = status(args.jobs, scheduler_for(args.scheduler), _run)
+    except (OSError, ValueError) as error:
+        print(f"STOP: {error}")
+        return 2
+    print("\n".join(lines))
+    return EXIT[state]
+
+
 def _var(name: str) -> str:
     return "j_" + name.replace("-", "_")
 
@@ -205,3 +292,7 @@ def _submission_order(nodes: list[Node], order: str) -> list[Node]:
     if len(out) != len(nodes):  # cannot happen for a plan made here; a guard, not a path
         raise ValueError("the jobs' dependencies form a cycle")
     return out
+
+
+if __name__ == "__main__":
+    sys.exit(main())
