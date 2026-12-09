@@ -37,7 +37,14 @@ import numpy as np
 
 from af.chain import adjust, bridge, carry, select, sequence_select
 from af.chain.backend import DEFAULT_MOVE_LOWER_RULE, Optimiser, default_optimiser, map_order
-from af.chain.config import ChainConfig, MapOptions, TableRef, config_to_json, option_parameters
+from af.chain.config import (
+    ChainConfig,
+    ChainConfigError,
+    MapOptions,
+    TableRef,
+    config_to_json,
+    option_parameters,
+)
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
 from af.chain.seed import (
     DRAWN,
@@ -466,6 +473,8 @@ def run_chain(
     steps whose keys are today's are carried in instead of remade.
     """
     optimiser = optimiser or default_optimiser()
+    if cfg.seeded:
+        check_seed_coverage(cfg)
     # The rules act on every table whose titres reach the map. Without a seed that is all of
     # them (the first table is step 0's own map); with one it is the tables after the seed, whose
     # points the chain merges, and never the seed's own tables, already in the shipped map.
@@ -781,6 +790,40 @@ def seed_dates(cfg: ChainConfig, seed: Chart) -> bridge.SeedDates:
     assert cfg.first_map is not None
     dates_from = cfg.seed_chart.source_dates_from if cfg.seed_chart is not None else None
     return bridge.seed_layer_dates(seed, cfg.first_map, dates_from)
+
+
+def check_seed_coverage(cfg: ChainConfig) -> None:
+    """Refuse a seeded chain with a seed layer no table covers, unless the chain file declares
+    it (`[seed_chart] uncovered_layer_dates`, one entry per layer; af.chain.bridge.seed_coverage).
+
+    Such a layer's titres are in the seed and in no table, so nothing checks them and no step can
+    name the table they came from. Three published chains stepped on in that state, a table short,
+    and said nothing: the store had the tables under a name the directory route did not read. The
+    declaration must match exactly, so a declared date that a table now covers is refused as
+    stale (design rule 1). Chains only: a round merge's previous map is expected to hold tables
+    the round does not list, and it does not come through here."""
+    assert cfg.first_map is not None and cfg.seed_chart is not None
+    dates = seed_dates(cfg, read_chart(cfg.first_map)).dates
+    found = Counter(bridge.seed_coverage(dates, cfg.tables))
+    declared = Counter(cfg.seed_chart.uncovered_layer_dates)
+    if found == declared:
+        return
+    problems = []
+    if undeclared := sorted((found - declared).elements()):
+        problems.append(
+            f"{len(undeclared)} seed layer(s) no table covers:"
+            f" {', '.join(d.isoformat() for d in undeclared)}"
+        )
+    if stale := sorted((declared - found).elements()):
+        problems.append(
+            f"{len(stale)} declared uncovered layer(s) a table does cover:"
+            f" {', '.join(d.isoformat() for d in stale)}"
+        )
+    raise ChainConfigError(
+        f"{cfg.name}: {'; '.join(problems)} (seed {cfg.first_map}). Nothing was run. Find the"
+        " missing table (a name the directory does not read?) or, once a layer is understood,"
+        " list it in [seed_chart] uncovered_layer_dates, one entry per layer."
+    )
 
 
 def stepped_tables(cfg: ChainConfig, split: bridge.SeedSplit | None = None) -> list[TableRef]:
