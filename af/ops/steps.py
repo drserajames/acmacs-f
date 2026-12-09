@@ -14,8 +14,9 @@ The jobs of a chain (``first`` is step 0, made in one job; steps 1..n have three
   (mode B) it has no dependency from that step on, so every one may be submitted first. That
   needs the chain's recorded seed list and a merge from the tables alone (af.chain, P2): today
   both the seed and the merged chart follow step k-1's chosen map;
-- ``choose(k)``: reads both arms and applies the chain's rule. It waits for ``scr(k)`` only when
-  the scratch arm can win (``scratch_decides``); otherwise the scratch arm is measured, not used;
+- ``choose(k)``: reads both arms and applies the chain's rule. It always waits for both, even
+  under ``step_choice = "incremental"``: the step record holds the scratch arm's stresses and
+  search either way, and a record that differs from run_chain's is out of scope (07, 9 Dec);
 - ``publish``: the gate and publish, after every other job of the chain.
 
 A step whose map is made is not planned again, and a made arm of an unfinished step is kept
@@ -70,7 +71,6 @@ def plan_steps(
     *,
     made: frozenset[str] = frozenset(),
     scratch_ahead_from: int | None = None,
-    scratch_decides: bool = True,
     order: str = "together",
 ) -> list[Node]:
     """The jobs still to run for steps 0..``last``, in an order a scheduler can take them in.
@@ -84,7 +84,7 @@ def plan_steps(
         raise ValueError(f"order {order!r}: known {', '.join(ORDERS)}")
     if scratch_ahead_from is not None and not 1 <= scratch_ahead_from <= last:
         raise ValueError(f"scratch_ahead_from {scratch_ahead_from}: not a step in 1..{last}")
-    every = _every_node(last, scratch_ahead_from, scratch_decides)
+    every = _every_node(last, scratch_ahead_from)
     unknown = sorted(made - {n.name for n in every})
     if unknown:
         raise ValueError(f"made names no job of this chain: {', '.join(unknown)}")
@@ -97,14 +97,13 @@ def plan_steps(
     return _submission_order(todo, order)
 
 
-def _every_node(last: int, ahead: int | None, scratch_decides: bool) -> list[Node]:
+def _every_node(last: int, ahead: int | None) -> list[Node]:
     nodes = [Node(FIRST, 0)]
     previous = node_name(FIRST, 0)
     for k in range(1, last + 1):
         scr_after = () if ahead is not None and k >= ahead else (previous,)
         inc, scr = Node(INC, k, (previous,)), Node(SCR, k, scr_after)
-        choose_after = (inc.name, scr.name) if scratch_decides else (inc.name,)
-        choose = Node(CHOOSE, k, choose_after)
+        choose = Node(CHOOSE, k, (inc.name, scr.name))
         nodes += [inc, scr, choose]
         previous = choose.name
     sinks = {n.name for n in nodes} - {a for n in nodes for a in n.after}

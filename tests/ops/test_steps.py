@@ -66,14 +66,6 @@ def test_scratch_ahead_submits_every_scratch_arm_first() -> None:
     assert deps["inc-0003"] == ("choose-0002",)
 
 
-def test_a_scratch_arm_that_cannot_win_is_measured_but_not_waited_for() -> None:
-    """step_choice = "incremental": the choice never reads the scratch arm, so the chain walks on
-    without it; publish still waits for every arm, so each is in the record."""
-    deps = after(plan_steps(2, scratch_decides=False))
-    assert deps["choose-0001"] == ("inc-0001",)
-    assert deps["publish"] == ("choose-0002", "scr-0001", "scr-0002")
-
-
 def test_made_steps_and_made_arms_are_not_planned_again() -> None:
     """Q532: a resubmission keeps every map already made, a lone made arm included."""
     plan = plan_steps(3, made=frozenset({"first-0000", "choose-0001", "scr-0002"}))
@@ -103,13 +95,11 @@ def test_names_that_are_not_this_chains_jobs_are_refused() -> None:
         plan_steps(2, scratch_ahead_from=3)
 
 
-@pytest.mark.parametrize(
-    ("order", "ahead", "decides"), list(itertools.product(ORDERS, (None, 1, 3), (True, False)))
-)
-def test_every_plan_submits_a_job_after_the_jobs_it_needs(order, ahead, decides) -> None:
+@pytest.mark.parametrize(("order", "ahead"), list(itertools.product(ORDERS, (None, 1, 3))))
+def test_every_plan_submits_a_job_after_the_jobs_it_needs(order, ahead) -> None:
     """afterok needs each dependency's id, so it must have been submitted first; and every job
     of the chain is planned exactly once."""
-    plan = plan_steps(4, scratch_ahead_from=ahead, scratch_decides=decides, order=order)
+    plan = plan_steps(4, scratch_ahead_from=ahead, order=order)
     seen: set[str] = set()
     for node in plan:
         assert set(node.after) <= seen, (node.name, node.after)
