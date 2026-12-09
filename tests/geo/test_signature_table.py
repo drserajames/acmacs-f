@@ -17,10 +17,12 @@ from af.geo.signature_table import (
     SignatureRow,
     SignatureTable,
     SignatureTableError,
+    legend_scheme,
     read_table,
     read_tables,
     signature_styles,
 )
+from af.map.style import ColourScheme
 from af.serology.joins import PreparationSequence, TiedSequence
 from af.serology.query import Preparation
 
@@ -281,3 +283,27 @@ def test_a_key_may_be_given_instead_of_a_preparation() -> None:
     links = {key(p): PreparationSequence("EPI_1", "ACC1", None, "exact", conflict=False)}
     style, _ = styles_for(links, {"EPI_1": AlignedSequence("KDEARNT")})
     assert style(key(p)).label == "two"
+
+
+def test_the_legend_is_the_scheme_the_geo_key_reads() -> None:
+    """clade_key walks scheme.rows: a scheme of another shape draws no key at all (it raised
+    AttributeError on the first real render), so the type is pinned here."""
+    read = read_table("x", ONE_ROW)
+    scheme = legend_scheme("shipped", read)
+    assert [(row.legend, row.colour, sorted(row.labels)) for row in scheme.rows] == [
+        ("one", "#111111", ["one"]),
+        ("two", "#222222", ["two"]),
+    ]
+    # the key is drawn from scheme.rows: this is the class af.geo.figures.clade_key walks
+    assert isinstance(scheme, ColourScheme)
+
+
+def test_a_row_that_only_outlines_a_dot_has_no_key_row() -> None:
+    read = read_table(
+        "x",
+        table(
+            {"aa": "", "sequenced": "true", "outline": "black", "label": "sequenced"},
+            {"aa": "1K", "fill": "#222222", "label": "specific"},
+        ),
+    )
+    assert [row.legend for row in legend_scheme("shipped", read).rows] == ["specific"]

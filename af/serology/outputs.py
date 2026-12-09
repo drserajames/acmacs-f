@@ -406,7 +406,7 @@ def _signature_styles(
     for row, table_key in signature_rows.items():
         table = signatures.table_for(row, table_key)
         styles[row], report.colours[row] = signature_styles(links, aligned.get_pair, table)
-        report.colour_schemes[row] = legend_scheme(subtypes().by_key(row).name, table_key, table)
+        report.colour_schemes[row] = legend_scheme(table_key, table)
         report.colour_provenance[row] = {
             "source": "signature_table",
             "scheme": table_key,

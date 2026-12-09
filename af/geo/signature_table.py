@@ -22,11 +22,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from af.clades.colours import ColourEntry, ColourScheme
 from af.clades.coordinates import Alphabet
 from af.clades.sequence import AlignedSequence, Evidence
 from af.clades.substitution import parse_token
 from af.geo.colours import BASIS_SIGNATURE, NOT_SEQUENCED, ColourCounts, DotStyle
+from af.map.style import ColourRow, ColourScheme
 from af.serology.joins import PreparationKey, PreparationSequence, TiedSequence
 from af.serology.query import Preparation
 from af.util.artefacts import sha256_path
@@ -273,15 +273,16 @@ def read_signature_file(path: Path) -> SignatureFile:
     )
 
 
-def legend_scheme(subtype: str, name: str, table: SignatureTable) -> ColourScheme:
-    """The table as a legend, in the report's own row order, with the report's own labels.
+def legend_scheme(name: str, table: SignatureTable) -> ColourScheme:
+    """The table as the key the geo pages draw (:func:`af.geo.figures.clade_key`): one row per
+    row of the table, in the report's own order, labelled as the report labels it.
 
     A row with no fill (the catch-all, which only outlines a dot) has no swatch to draw and so
-    no legend entry; its dots are still counted, under its label, by :func:`signature_styles`.
+    no key row; its dots are still counted, under its label, by :func:`signature_styles`.
     """
-    entries = tuple(
-        ColourEntry(order=index, key=row.label, legend=row.label, colour=row.fill, is_group=False)
-        for index, row in enumerate(table.rows, start=1)
+    rows = tuple(
+        ColourRow(legend=row.label, colour=row.fill, labels=frozenset({row.label}))
+        for row in table.rows
         if row.fill
     )
-    return ColourScheme(subtype=subtype, name=name, entries=entries)
+    return ColourScheme(name=name, rows=rows)
