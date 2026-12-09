@@ -105,6 +105,7 @@ import numpy as np
 from af.chain import bridge, select
 from af.chain.backend import Optimiser, default_optimiser
 from af.chain.config import (
+    DISTINCT,
     ChainConfig,
     ChainConfigError,
     MapOptions,
@@ -112,6 +113,7 @@ from af.chain.config import (
     TableRef,
     _require_explicit,
     _sera_policy,
+    check_repeat_rows,
     option_parameters,
 )
 from af.chain.diagnostics import group_moves, run_threads, step_diagnostics, two_position_points
@@ -195,6 +197,10 @@ REFUSED_OPTIONS = ("scratch_starts", "incremental_starts", "merge_all", "step_ch
 class RoundTables:
     dataset: str
     sources: list[str]  # ORDERED table ids, repeats allowed
+    repeat_rows: str = DISTINCT  # as a chain's [tables] repeat_rows (af.chain.tables)
+
+    def __post_init__(self) -> None:
+        check_repeat_rows(self.repeat_rows)
 
 
 @dataclass(frozen=True)
@@ -240,6 +246,7 @@ class RoundMergeConfig:
     # the store tables a bridge may pair with the previous map's layers: the dataset's tables
     # dated from the previous map's first source on (none earlier can be in it)
     bridge_tables: list[TableRef] = field(default_factory=list)
+    repeat_rows: str = DISTINCT  # [tables] repeat_rows (af.chain.tables)
 
     @property
     def kind(self) -> Shape:
@@ -335,7 +342,9 @@ def load_round_config(
         raise ChainConfigError(f"{path}: [tables] sources lists no table")
     options, starts = _options(path, s.options, shape.relax)
 
-    ref, tables = tables_from_store(tables_store, s.tables.dataset, inputs_dir, set())
+    ref, tables = tables_from_store(
+        tables_store, s.tables.dataset, inputs_dir, set(), s.tables.repeat_rows
+    )
     by_id = {t.table_id: t for t in tables}
     missing = [tid for tid in dict.fromkeys(s.tables.sources) if tid not in by_id]
     if missing:
@@ -386,6 +395,7 @@ def load_round_config(
         previous_sources=previous_sources,
         remove=list(sel.remove),
         bridge_tables=bridge_tables,
+        repeat_rows=s.tables.repeat_rows,
     )
     _check_rules_match(path, cfg)
     return cfg
@@ -450,7 +460,12 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
         # read this key, and orients a figure to the previous round instead.
         "orientation_reference": None if cfg.previous is None else str(cfg.previous),
         "tables_source": cfg.tables_source,
-        "selection": {"dataset": cfg.dataset, "sources": [t.table_id for t in cfg.sources]},
+        "selection": {
+            "dataset": cfg.dataset,
+            "sources": [t.table_id for t in cfg.sources],
+            # written only when chosen: a record made before it existed is unchanged
+            **({"repeat_rows": cfg.repeat_rows} if cfg.repeat_rows != DISTINCT else {}),
+        },
         "options": option_parameters(cfg.options),
         "non_ferret_sera": cfg.sera_policy.to_json(),
         **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
