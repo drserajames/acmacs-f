@@ -24,7 +24,13 @@ has that hash (ae's hash, :func:`af.seq.ae_hash.ae_hash`) take the group's leave
 rows keep AD's order (Q638, 00 10 Dec 2026: AD's rows were measured to move by up to 1,461 when a
 whole group was put in its first leaf's place):
 
-1. a record goes to the group leaf naming the same isolate (place/number/year, spelling-reduced);
+1. a record goes to the group leaf naming the same isolate (place/number/year): first a leaf spelled
+   exactly as the record is, then, for the records left, a leaf whose spelling-reduced isolate is
+   the record's (:func:`af.chart.identity.spelling_key`, a later stage than the exact key, as its
+   other callers use it), preferring one no record has taken yet. AD's tree can hold two spellings
+   of one isolate with one sequence (``P-1`` and ``P1``): reduced first, every record of both went
+   to the first and the other was not drawn. Measured on the 2026-1204 trees with the Dec TC1
+   records: rows out of AD's order 62 -> 13 over the three subtypes, 47 more AD leaves drawn;
 2. the records left go one each, by date then leaf id, to the group's leaves left, in tree order;
 3. records still left go after the group's last leaf.
 
@@ -63,12 +69,17 @@ ISOLATE = re.compile(r"^(?:[AB](?:\([^)]*\))?/)?(.*/\d{4})(?=_|$)")
 ``<place>/<number>/<year>_<passage>_<hash>`` (the year is the last four digits before ``_``)."""
 
 
+def spelled(name: str) -> str:
+    """The isolate as written (upper case): the exact key, matched before :func:`isolate`."""
+    m = ISOLATE.match(name.upper())
+    return m.group(1) if m else name.upper()
+
+
 def isolate(name: str) -> str:
     """An isolate key both sides' names reduce to; a name of neither shape keys as itself."""
     from af.chart.identity import spelling_key
 
-    m = ISOLATE.match(name.upper())
-    return spelling_key(m.group(1) if m else name)
+    return spelling_key(spelled(name))
 
 
 class AeWeeklyError(ValueError):
@@ -269,15 +280,23 @@ def place(
         leaves = group.get(h)
         if not leaves:
             continue
-        at = {isolate(str(nodes[i].name)): i for i in reversed(leaves)}  # first leaf per isolate
-        rest = []
-        for r in records:
-            i = at.get(isolate(name[r]))
-            if i is None:
-                rest.append(r)
-            else:
+        rest = list(records)
+        for key in (spelled, isolate):  # the exact spelling first, then the reduced one
+            # key -> its leaves, tree order
+            at: dict[str, list[int]] = collections.defaultdict(list)
+            for i in leaves:
+                at[key(str(nodes[i].name))].append(i)
+            left = []
+            for r in rest:
+                mine = at.get(key(name[r]))
+                if not mine:
+                    left.append(r)
+                    continue
+                # a leaf of the isolate no record has taken yet, else its first
+                i = next((i for i in mine if i not in slot), mine[0])
                 slot.setdefault(i, []).append(r)
                 counts["af_records_by_isolate"] += 1
+            rest = left
         empty = [i for i in leaves if i not in slot]
         for i, r in zip(empty, rest, strict=False):
             slot[i] = [r]

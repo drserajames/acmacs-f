@@ -208,6 +208,26 @@ def test_records_without_their_isolate_fill_the_rest_in_order_then_follow_the_gr
     assert c.counts["ae_leaves_without_af_record"] == 0
 
 
+def test_exact_spelling_matches_first_and_each_copy_takes_its_own_leaf(tmp_path):
+    """AD's tree can name one isolate in two spellings with one sequence. A record takes the leaf
+    spelled as it is; a record matching only once reduced still finds its isolate; and two
+    records of one isolate take one copy each, rather than both going to the first."""
+    hyphened, plain = "/".join(["PLACEA", "X-1", "2025"]), "/".join(["PLACEA", "X1", "2025"])
+    second = "/".join(["PLACEA", "X2", "2025"])
+    reduced_ae = "/".join(["PLACEB", "Y3", "2025"])
+    reduced_af = "/".join(["A", "PLACEB", "Y-3", "2025"])
+    ae = [(hyphened, "AAAAAAA1"), (plain, "AAAAAAA1"), (second + "_MDCK1", "AAAAAAA1"),
+          (second + "_E1", "AAAAAAA1"), (reduced_ae, "AAAAAAA1")]  # fmt: skip
+    af = [(1, "A/" + plain, "2025-01-01", "AAAAAAA1"),
+          (2, "A/" + second, "2025-02-01", "AAAAAAA1"),
+          (3, "A/" + second, "2025-03-01", "AAAAAAA1"),
+          (4, reduced_af, "2025-04-01", "AAAAAAA1")]  # fmt: skip
+    c, rows = placed(tmp_path, ae, af)
+    assert rows == ["A/" + plain, "A/" + second, "A/" + second, reduced_af]
+    assert c.counts["af_records_by_isolate"] == 4 and c.counts["af_records_by_order"] == 0
+    assert c.dropped == [hyphened + "_AAAAAAA1"]  # the spelling no record has
+
+
 def test_a_sequence_under_two_parents_is_refused(tmp_path):
     tree = ae_inner(
         ae_inner(ae_leaf("S1_X_AAAAAAA1", 0.001), edge=0.001),
