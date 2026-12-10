@@ -24,6 +24,7 @@ from af.store import Store, StoreRef
 from af.util.fonts import load_fonts
 
 from .aa_labels import LabelHide, LabelParams
+from .ae_weekly import AeWeeklyTree
 from .defaults import load_defaults
 from .figure import FigureConfig, LabelPin, RootAt, legacy_clade_display
 from .hand import load_hand_labels
@@ -31,7 +32,7 @@ from .layout import HideRules
 from .model import DrawTree
 from .overrides import load_overrides
 from .render import DashBar, DashBarRules, DashRule, Geometry
-from .stage import StoreVersion, TreeJob
+from .stage import StoreVersion, TreeJob, TreeSource
 from .store import StoreTree, load_version
 
 
@@ -96,6 +97,18 @@ class TreeVersion:
     dataset: str
     version: str
     manifest_sha256: str
+
+
+@dataclass(frozen=True)
+class AeWeeklyPin:
+    """AD/ae's own weekly tree file, drawn with the af records and clades of ``tree``
+    (af.tree.draw.ae_weekly; Sarah, Q635-Q638, 10 Dec 2026). ``run`` names the ae run it came
+    from (e.g. the o directory); ``reason`` says why this round draws on it."""
+
+    tjz: Path
+    sha256: str
+    run: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -167,6 +180,9 @@ class SubtypeTrees:
     # and a reason): for a tree whose shown leaves all hang off a long trunk to an old root, which
     # the page would otherwise spend most of its width on. Off unless set.
     root_at: RootAt | None = None
+    # Draw on AD/ae's weekly tree (topology, branch lengths, ancestral amino acids) instead of
+    # ``tree``'s own; ``tree`` then supplies only the records and af's clades. Off unless set.
+    ae_weekly: AeWeeklyPin | None = None
 
 
 @dataclass(frozen=True)
@@ -295,13 +311,27 @@ def clade_display(config: TreesConfig, subtype: str, s: StoreTree) -> dict[str, 
     return legacy_clade_display(clade_set, [c for c in clades if c in clade_set])
 
 
+def ae_weekly_source(config: TreesConfig, subtype: str, store: Path) -> AeWeeklyTree | None:
+    """The AD/ae weekly tree source for ``subtype``, or None when it draws its own tree."""
+    c = config.subtypes[subtype]
+    if c.ae_weekly is None:
+        return None
+    w = c.ae_weekly
+    if not w.reason.strip() or not w.run.strip():
+        raise RoundTreesError(f"{subtype}: ae_weekly needs a run and a reason")
+    ref = StoreRef("trees", c.tree.dataset, c.tree.version, c.tree.manifest_sha256)
+    return AeWeeklyTree(store, ref, w.tjz, w.sha256)
+
+
 def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: Path) -> TreeJob:
     """One subtype's figure (and leaf book) job: the pinned tree version resolved and verified in
     ``store``, the rows checked against that tree, and the outputs under ``out``."""
     pin = config.subtypes[subtype].tree
     ref = StoreRef("trees", pin.dataset, pin.version, pin.manifest_sha256)
     version = store.resolve(ref, verify=True)  # a wrong or altered version fails here
-    s = load_version(version)
+    weekly = ae_weekly_source(config, subtype, store.root)
+    source: TreeSource = StoreVersion(store.root, ref) if weekly is None else weekly
+    s = load_version(version) if weekly is None else weekly.load()
     tree = s.tree
     c = config.subtypes[subtype]
     strains = resolve_strains(subtype, c.strains, tree, version)
@@ -375,4 +405,4 @@ def job(config: TreesConfig, overrides: Path, subtype: str, store: Store, out: P
     book = out / "tree" / subtype / "book" / "af" / "book.pdf" if leaf_book else None
     # the text tree, always: AD and ae wrote one beside every report tree (af.tree.draw.text)
     text = out / "tree" / subtype / "text" / "af" / "tree.txt"
-    return TreeJob(subtype, StoreVersion(store.root, ref), fig, pdf, book, text)
+    return TreeJob(subtype, source, fig, pdf, book, text)
