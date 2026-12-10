@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import lzma
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -204,3 +205,17 @@ def test_the_build_stops_when_the_styled_chart_is_missing(tmp_path: Path) -> Non
     chart = Chart({}, chart_antigens(), [], Titres(empty_table(6, 0)))
     with pytest.raises(BuildError, match="no styled chart"):
         shipped_vaccine_report(chart, cfg, config.vaccine_marks_from, {}, {}, {})
+
+
+def test_annotations_are_compared_as_words_however_they_are_split() -> None:
+    """The shipped chart holds 'A B' as one annotation; af's chart splits it, and also holds the
+    preparations carrying only 'A' or only 'B'. Exactly one of them is the shipped vaccine."""
+    shipped = read_shipped_vaccines(doc(), STYLE, "t")
+    egg = next(s for s in shipped if s.antigen.passage == "E3")
+    one = replace(egg, antigen=replace(egg.antigen, annotations=("ISO 2 CLONEB",)))
+    chart = [
+        Antigen(CUR, "E3", annotations=("ISO 2",)),
+        Antigen(CUR, "E3", annotations=("ISO 2", "CLONEB")),
+        Antigen(CUR, "E3", annotations=("CLONEB",)),
+    ]
+    assert match_shipped(chart, [one]) == [1]
