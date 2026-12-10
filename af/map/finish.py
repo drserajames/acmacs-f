@@ -33,7 +33,7 @@ from af.map.render import (
     text_size,
     title_box,
 )
-from af.map.style import ColourScheme, PointIn, Scene, Window, style_points
+from af.map.style import ColourScheme, LegendCounts, PointIn, Scene, Window, style_points
 from af.map.viewport import (
     Box,
     Frame,
@@ -80,8 +80,11 @@ def _page(
     look: Look,
     styles: Mapping[str, PointStyle] | None,
     note: Sequence[str] = (),
+    legend_counts: LegendCounts = "painted",
 ) -> _Page:
-    scene = style_points(points, scheme, window, title=title, vaccines=vaccine_labels)
+    scene = style_points(
+        points, scheme, window, title=title, vaccines=vaccine_labels, legend_counts=legend_counts
+    )
     furniture: tuple[Box, ...] = (legend_box(scene, look), title_box(scene, look))
     if note:  # a map note is furniture too (Q323); without one the page is as it always was
         furniture = (*furniture, note_box(note, look))
@@ -167,6 +170,7 @@ def shared_frame(
     look: Look = DEFAULT_LOOK,
     styles: Mapping[str, PointStyle] | None = None,
     note: Sequence[str] = (),
+    legend_counts: LegendCounts = "painted",
 ) -> Frame:
     """One frame for all of a map's windows (each a window and its title), as the shipped maps
     use one viewport on the all, 12m and 6m pages: a reader turning the pages sees the same
@@ -183,7 +187,18 @@ def shared_frame(
     # the most recent window first (stable among equal dates); a window of every antigen last
     by_recency = sorted(windows, key=lambda wt: (wt[0].since is None, -_ordinal(wt[0].since)))
     pages = [
-        _page(points, scheme, w, t, must_show_since, vaccine_labels, look, styles, note)
+        _page(
+            points,
+            scheme,
+            w,
+            t,
+            must_show_since,
+            vaccine_labels,
+            look,
+            styles,
+            note,
+            legend_counts,
+        )  # fmt: skip
         for w, t in by_recency
     ]
     first, *rest = pages
@@ -224,6 +239,7 @@ def finish_map(
     editor: EditorRequest | None = None,
     note: Sequence[str] = (),
     may_hide: frozenset[str] = frozenset(),
+    legend_counts: LegendCounts = "painted",
 ) -> FinishedMap:
     """Produce ``out_pdf`` and its I7 for one chart and window.
 
@@ -262,7 +278,10 @@ def finish_map(
         raise ValueError("a map note and a caption print in the same place: give one")
     if note and frame is not None and frame.aspect != 1.0:
         raise ValueError(f"a map note needs a square frame, got aspect {frame.aspect}")
-    pg = _page(points, scheme, window, title, must_show_since, vaccine_labels, look, styles, note)
+    pg = _page(
+        points, scheme, window, title, must_show_since, vaccine_labels, look, styles, note,
+        legend_counts,
+    )  # fmt: skip
     scene, xy, furniture = pg.scene, pg.scene.xy(), pg.furniture
     may_hidden: tuple[str, ...] = ()
     shown = np.array([p.shown for p in scene.points])

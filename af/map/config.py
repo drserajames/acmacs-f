@@ -18,13 +18,14 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, TypeVar
+from typing import Protocol, TypeVar, cast
 
 from af.chart.sera import NON_FERRET_POLICIES, REPORT
 from af.clades.snapshot import CladeTablesSource
 from af.map.drawn import CARRIED, DRAWN_FRAMES
 from af.map.new_antigens import SUPPRESS_GREYS, NewAntigenTier, OutlineGreys
 from af.map.pins import PinnedChart
+from af.map.style import LEGEND_COUNTS, LegendCounts
 
 
 def _movers(name: str, inline: tuple[str, ...], path: Path | None) -> tuple[str, ...]:
@@ -756,6 +757,25 @@ class VaccineMarksFrom:
 
 
 @dataclass(frozen=True)
+class LegendCountsConfig:
+    """``[legend_counts]``: what every map legend's numbers count in this round, where it is not
+    af's default "painted" (af.map.style). A round-wide choice with its reason and who decided:
+    the V rounds print AD/ae's own counts ("matched-all"; Sarah, Q653)."""
+
+    rule: str
+    reason: str
+    decided: str
+
+    def __post_init__(self) -> None:
+        if self.rule not in LEGEND_COUNTS:
+            raise ValueError(
+                f"legend_counts.rule {self.rule!r}: expected one of {', '.join(LEGEND_COUNTS)}"
+            )
+        if not self.reason.strip() or not self.decided.strip():
+            raise ValueError("legend_counts needs a reason and who decided it")
+
+
+@dataclass(frozen=True)
 class MapsConfig:
     defaults: Defaults
     frames: tuple[FrameConfig, ...]
@@ -781,6 +801,8 @@ class MapsConfig:
     # for a config built in code.
     titles: TitlesConfig = TitlesConfig()
     legends: tuple[LegendConfig, ...] = ()
+    # What the legend numbers count (af.map.style); None: af's default, "painted".
+    legend_counts: LegendCountsConfig | None = None
     # The place abbreviations vaccine labels use (af.map.labels.LabelAbbreviations); None: no
     # table, every place is abbreviated by the fallback rule.
     label_abbreviations: Path | None = None
@@ -834,6 +856,12 @@ class MapsConfig:
             if f.subtype == subtype and f.assay is None:
                 return f.size
         raise ValueError(f"no frame size configured for subtype {subtype!r} assay {assay!r}")
+
+    def legend_count_rule(self) -> LegendCounts:
+        """What this round's legend numbers count: its [legend_counts] rule, else "painted"."""
+        if self.legend_counts is None:
+            return "painted"
+        return cast(LegendCounts, self.legend_counts.rule)
 
     def legend(self, subtype: str, assay: str) -> LegendConfig | None:
         """Most specific legend rule wins, as for frames; None keeps the default legend."""

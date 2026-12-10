@@ -10,8 +10,12 @@ Colours come from a user colour scheme (workstream 4). A scheme is an ordered li
 is painted by the *last* row whose labels it carries all of, as today's clade layers paint (later
 wins). The legend lists rows last-first, as on today's report maps, and by default counts each
 shown antigen once, under the colour it is drawn in (Sarah, 25 Sep 2026), so the counts add up to
-the antigens shown. ``legend_counts="matched"`` gives today's numbers instead: every antigen
-carrying a row's labels, so a parent clade's count includes its painted-over sub-clades.
+the antigens shown. ``legend_counts="matched"`` counts every shown antigen carrying a row's
+labels, so a parent clade's count includes its painted-over sub-clades. ``"matched-all"`` is AD/ae's
+own count (ae ``cc/map-draw/styled-draw.cc``: a legend row counts every antigen its selector
+matches): as "matched", but over all the chart's antigens, hidden and coordinate-less ones too, so
+a row's number can exceed the dots drawn for it. The V rounds use it, to print the shipped
+numbers (Sarah, Q653, 10 Dec 2026); V2 and N keep "painted".
 """
 
 from __future__ import annotations
@@ -32,6 +36,10 @@ Marker = Literal["circle", "egg", "box", "uglyegg"]
 MARKERS: tuple[Marker, ...] = ("circle", "egg", "box", "uglyegg")
 #: The shape a point gets when the scene names none.
 PLAIN_MARKER: dict[str, Marker] = {"antigen": "circle", "serum": "box"}
+#: What a legend row's number counts (module docstring): "painted" (the default, Sarah 25 Sep
+#: 2026), "matched", or AD/ae's own "matched-all" (Q653).
+LegendCounts = Literal["painted", "matched", "matched-all"]
+LEGEND_COUNTS: tuple[LegendCounts, ...] = ("painted", "matched", "matched-all")
 
 
 @dataclass(frozen=True)
@@ -239,7 +247,7 @@ def style_points(
     *,
     title: str,
     vaccines: dict[str, str] | None = None,
-    legend_counts: Literal["painted", "matched"] = "painted",
+    legend_counts: LegendCounts = "painted",
 ) -> Scene:
     """Build the :class:`Scene` for one map and window.
 
@@ -274,7 +282,8 @@ def style_points(
                 greyed = True
             else:
                 greyed = p.date < window.since
-        if shown and p.kind == "antigen":
+        counted = shown or legend_counts == "matched-all"
+        if counted and p.kind == "antigen":
             if legend_counts == "painted":
                 if row is not None:
                     counts[row.legend] += 1

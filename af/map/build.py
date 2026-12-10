@@ -1596,6 +1596,7 @@ def build_map(
             vaccine_labels=vlabels,
             look=look,
             note=note,
+            legend_counts=config.legend_count_rule(),
         )
     except FrameError as exc:  # name the map: the frame search knows only its points
         raise BuildError(f"{cfg.folder}: {exc}") from exc
@@ -1649,6 +1650,7 @@ def build_map(
             editor=editor,
             note=note,
             may_hide=may_hide,
+            legend_counts=config.legend_count_rule(),
         )
         editor = None  # one editor per map
         figures.append(result.i7)

@@ -29,6 +29,7 @@ from af.map.config import (
     FrameShiftConfig,
     HideConfig,
     LegendConfig,
+    LegendCountsConfig,
     MapConfig,
     MapsConfig,
     MoveConfig,
@@ -160,6 +161,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             "new_antigen_outline_greys",
             "non_ferret_sera",
             "pins",
+            "legend_counts",
         },
         str(path),
     )
@@ -262,6 +264,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             figures=_path(data["figures"], base),
             titles=_titles(data["titles"]),
             legends=tuple(legends),
+            legend_counts=_legend_counts(data.get("legend_counts"), f"{path} [legend_counts]"),
             label_abbreviations=_path(data["label_abbreviations"], base)
             if "label_abbreviations" in data
             else None,
@@ -282,6 +285,21 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
     return config, _path(data["vaccine_list"], base)
+
+
+def _legend_counts(v: Any, where: str) -> LegendCountsConfig | None:
+    """[legend_counts]: rule, reason, decided (af.map.config.LegendCountsConfig)."""
+    if v is None:
+        return None
+    if not isinstance(v, dict):
+        raise ConfigError(f"{where}: expected a table with rule, reason and decided")
+    _known(v, {"rule", "reason", "decided"}, where)
+    if missing := [k for k in ("rule", "reason", "decided") if k not in v]:
+        raise ConfigError(f"{where}: missing {', '.join(missing)}")
+    try:
+        return LegendCountsConfig(str(v["rule"]), str(v["reason"]), str(v["decided"]))
+    except ValueError as exc:
+        raise ConfigError(f"{where}: {exc}") from exc
 
 
 def _vaccine_marks_from(
