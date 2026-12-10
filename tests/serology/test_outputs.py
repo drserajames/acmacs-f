@@ -10,6 +10,7 @@ import duckdb
 import pytest
 
 from af.clades.colours import ColourEntry, ColourScheme
+from af.geo.dots import GeoDots
 from af.geo.places import NamedPlaces
 from af.geo.records import Month
 from af.seq.matching_rules import matching_rules
@@ -201,6 +202,51 @@ def test_a_rounds_places_file_places_geo_and_leaves_stat_alone(tmp_path: Path, s
         make_geo_and_stat(
             store, tables, Month(2021, 1), Month(2021, 1), tmp_path / "out2",
             identity_rules=syn.rules, places=NamedPlaces.read(nobody),
+        )  # fmt: skip
+
+
+def test_a_rounds_dots_file_is_every_geo_dot_and_leaves_stat_alone(
+    tmp_path: Path, syn: Any
+) -> None:
+    """With a dots file the geo pages draw its dots only, where it places them, in its colours;
+    the store's viruses decide no dot, and stat still counts the store."""
+    store, tables = _roots(tmp_path, syn)
+    points = [{"count": 3, "color": "#123456", "clade": "row-a"},
+              {"count": 2, "uncoloured": "not_sequenced"}]  # fmt: skip
+    period = {"period": "2021-01", "locations": [{"name": "OTHERPORT", "points": points}]}
+    doc = {"subtypes": {H3: {"periods": [period]}}, "coordinates": {"OTHERPORT": [30.25, -10.5]}}
+    path = tmp_path / "dots.json"
+    path.write_text(json.dumps(doc))
+    dots = GeoDots.read(path)
+    out = tmp_path / "out"
+    report = make_geo_and_stat(
+        store, tables, Month(2021, 1), Month(2021, 1), out, identity_rules=syn.rules, dots=dots,
+    )  # fmt: skip
+    january = report.geo_docs[H3]["periods"][0]
+    assert [loc["name"] for loc in january["locations"]] == ["OTHERPORT"]
+    drawn = {
+        (p.get("clade"), p.get("uncoloured"), p["count"]) for p in january["locations"][0]["points"]
+    }
+    assert drawn == {("row-a", None, 3), (None, "not_sequenced", 2)}
+    assert report.coordinates is not None and report.coordinates("OTHERPORT") == (30.25, -10.5)
+    assert report.coordinates("EXAMPLETOWN") is None  # af's tables are not consulted for geo
+    assert report.dots["sha256"] == dots.sha256 and report.dots["dots"] == {H3: 5}
+    cells = json.loads((out / "stat" / "stat.json").read_text())["cells"]
+    regions = {c["continent"]: c["count"] for c in cells
+               if c["measure"] == "antigens" and c["subtype"] == "all" and c["lab"] == "all"
+               and c["period"] == "all"}  # fmt: skip
+    assert regions == {"all": 2, "Example Continent": 1, "UNKNOWN": 1}
+    with pytest.raises(ValueError, match="months outside the window drawn"):
+        make_geo_and_stat(
+            store, tables, Month(2021, 2), Month(2021, 2), tmp_path / "out2",
+            identity_rules=syn.rules, dots=dots,
+        )  # fmt: skip
+    places = tmp_path / "places.tsv"
+    places.write_text("name\tlocation\tlatitude\tlongitude\nvirus-x\tX\t1\t2\n")
+    with pytest.raises(ValueError, match="not both"):
+        make_geo_and_stat(
+            store, tables, Month(2021, 1), Month(2021, 1), tmp_path / "out3",
+            identity_rules=syn.rules, dots=dots, places=NamedPlaces.read(places),
         )  # fmt: skip
 
 

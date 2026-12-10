@@ -768,6 +768,24 @@ def test_a_geo_note_placed_by_a_places_file_names_it(tmp_path: Path) -> None:
     assert "with no location the places file gives" in text
 
 
+def test_a_geo_note_drawn_from_a_dots_file_names_it(tmp_path: Path) -> None:
+    """A round's dots file is named with its hash and counts; af decided no dot, so there is no
+    line about dots af left out for want of a date or a location."""
+    store, refs = _geo_store(tmp_path)
+    figure = _geo_figure(refs, "2026-01", full=True)
+    figure["provenance"]["dots"] = {
+        "path": "/round/inputs/geo-dots.json", "sha256": "cd" * 32, "dots": {"A(H3N2)": 12},
+        "locations": 5,
+    }  # fmt: skip
+    drawn_by = {"commit": "fedcba9876543210", "dirty": False}
+    note = howmade.geo_note("x1", [figure], store, [_geo_row("2026-01")], drawn_by, CLADE_KEY)
+    text = "\n".join(note.lines)
+    assert note.missing == [], note.missing
+    assert "dots file gives it, month, place and colour: geo-dots.json (sha256 cdcdcdcdcdcd" in text
+    assert "A(H3N2) 12; 5 locations); af counted and coloured none of them" in text
+    assert "with no collection date" not in text
+
+
 def test_a_geo_note_names_each_unkeyed_class_its_reason_and_its_dots(tmp_path: Path) -> None:
     """A class left out of the key that was drawn reads differently from one that never occurred
     (Sarah, Q412)."""

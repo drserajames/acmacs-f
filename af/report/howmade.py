@@ -1041,7 +1041,15 @@ def _geo_dots(note: Note, figures: list[dict[str, Any]]) -> None:
             f"(sha256 {str(places['sha256'])[:12]}, {places['names']} names, "
             f"{places['locations']} locations)"
         )
-    if "undated" in prov and "no_location" in prov:
+    dots = prov.get("dots")
+    if dots:  # V: the round's whole dot set, made from the shipped system's own data
+        per = ", ".join(f"{st} {n}" for st, n in dict(dots["dots"]).items())
+        note.item(
+            f"Every dot as the round's dots file gives it, month, place and colour: "
+            f"{Path(dots['path']).name} (sha256 {str(dots['sha256'])[:12]}; {per}; "
+            f"{dots['locations']} locations); af counted and coloured none of them"
+        )
+    elif "undated" in prov and "no_location" in prov:
         note.item(
             f"Not drawn: {prov['undated']} {'preparations' if per_preparation else 'viruses'} "
             "with no collection date (so in no month); "

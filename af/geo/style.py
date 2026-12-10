@@ -43,6 +43,9 @@ One setting is the round's, not a slot's: what a dot is (Q647, 10 Dec 2026). It 
     places = "../inputs/geo-places.tsv"   # optional (Q655): each virus's location and point from
                                           # this file (af.geo.places), relative to this one,
                                           # instead of af's location tables; absent is af's own
+    dots = "../inputs/geo-dots-ad.json"   # optional: the round's whole dot set (af.geo.places'
+                                          # successor for V: which dots, where, what colour), from
+                                          # this file only; not with places
 
 Every other key is required and an unknown one is an error (design rule 4: no silent
 defaults), as is a slot drawn with no table or a table for a slot not drawn (rule 1), and a look
@@ -74,7 +77,7 @@ PLACEMENT_KEYS = ("placement", "lattice_pitch", "lattice_order", "lattice_reserv
                   "lattice_max_move")  # fmt: skip
 LATTICE_REQUIRED = ("lattice_pitch", "lattice_order", "lattice_reserve_point")
 # [geo]'s own settings, beside the [geo.<slot>] tables (Q647)
-SETTINGS = ("dot_rule", "places")
+SETTINGS = ("dot_rule", "places", "dots")
 DOT_RULES = {rule.value: rule for rule in DotRule}
 UNLIKE = (NOT_SEQUENCED, CLADE_NOT_DEFINED)  # keyed on different lines, so drawn apart
 WIDTHS = ("coloured_edge_width", "uncoloured_edge_width", "clade_not_defined_edge_width")
@@ -105,6 +108,23 @@ def read_geo_dot_rule(path: Path) -> DotRule:
     if not isinstance(value, str) or value not in DOT_RULES:
         raise GeoStyleError(f"{path} [geo]: dot_rule {value!r}: one of {sorted(DOT_RULES)}")
     return DOT_RULES[value]
+
+
+def read_geo_dots(path: Path) -> Path | None:
+    """The round's dots file (``[geo] dots``), relative to ``path``; None when the round names
+    none and af counts and colours its own dots."""
+    geo = _geo(path)
+    value = geo.get("dots")
+    if value is None:
+        return None
+    if "places" in geo:
+        raise GeoStyleError(f"{path} [geo]: dots and places: a dots file places its own dots")
+    if not isinstance(value, str) or not value:
+        raise GeoStyleError(f"{path} [geo]: dots {value!r}: a file name")
+    found = path.parent / value
+    if not found.is_file():
+        raise GeoStyleError(f"{path} [geo]: dots file not found: {found}")
+    return found
 
 
 def read_geo_places(path: Path) -> Path | None:

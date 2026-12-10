@@ -12,6 +12,7 @@ import pytest
 
 from af.clades.snapshot import CladeTablesSource
 from af.geo import build as geo_build
+from af.geo.dots import GeoDots
 from af.geo.places import NamedPlaces
 from af.geo.records import DotRule
 from af.map.colouring import StoreColours
@@ -176,6 +177,24 @@ def test_the_rounds_places_file_reaches_the_dot_count(
     _geo(own, monkeypatch, seen=seen, tables='[geo]\nplaces = "geo-places.tsv"\n' + H3_LOOK)
     assert isinstance(seen["places"], NamedPlaces)
     assert seen["places"].location == {"virus-x": "X"}
+
+
+def test_the_rounds_dots_file_reaches_the_dot_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A round's ``[geo] dots`` is read before the store and handed to the count; absent, none."""
+    seen: dict[str, Any] = {}
+    _geo(tmp_path / "default", monkeypatch, seen=seen)
+    assert seen["dots"] is None
+    own = tmp_path / "own"
+    own.mkdir()
+    point = {"count": 2, "uncoloured": "not_sequenced"}
+    doc = {"subtypes": {"A(H3N2)": {"periods": [{"period": "2021-01", "locations": [
+        {"name": "X", "points": [point]}]}]}}, "coordinates": {"X": [2, 1]}}  # fmt: skip
+    (own / "geo-dots.json").write_text(json.dumps(doc))
+    _geo(own, monkeypatch, seen=seen, tables='[geo]\ndots = "geo-dots.json"\n' + H3_LOOK)
+    assert isinstance(seen["dots"], GeoDots)
+    assert sum(seen["dots"].dots.values()) == 2
 
 
 def test_geo_figures_carry_created_and_the_store_versions_read(

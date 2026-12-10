@@ -11,6 +11,7 @@ from af.geo.style import (
     GeoStyleError,
     look_record,
     read_geo_dot_rule,
+    read_geo_dots,
     read_geo_looks,
     read_geo_placements,
     read_geo_places,
@@ -224,6 +225,25 @@ def test_the_places_file_is_the_rounds_and_af_own_unless_named(tmp_path: Path) -
             read_geo_places(_file(tmp_path, text))
 
 
+def test_the_dots_file_is_the_rounds_whole_dot_set_and_never_with_places(tmp_path: Path) -> None:
+    """``[geo] dots`` names a file relative to the figure-style file; absent is None (af counts
+    its own); naming places as well is an error, since the dots file places its own dots."""
+    assert read_geo_dots(_file(tmp_path, SHIPPED)) is None
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "geo-dots.json").write_text("{}")
+    named = SHIPPED.replace("[geo.h3]\n", '[geo]\ndots = "inputs/geo-dots.json"\n\n[geo.h3]\n')
+    assert read_geo_dots(_file(tmp_path, named)) == tmp_path / "inputs" / "geo-dots.json"
+    assert set(read_geo_looks(_file(tmp_path, named), {"h3", "bvic"})) == {"h3", "bvic"}
+    for wrong, message in (
+        ('dots = "inputs/absent.json"', "dots file not found"),
+        ("dots = 1", "dots 1: a file name"),
+        ('dots = "inputs/geo-dots.json"\nplaces = "x.tsv"', "dots and places"),
+    ):
+        text = SHIPPED.replace("[geo.h3]\n", f"[geo]\n{wrong}\n\n[geo.h3]\n")
+        with pytest.raises(GeoStyleError, match=message):
+            read_geo_dots(_file(tmp_path, text))
+
+
 def test_the_dot_rule_is_the_rounds_and_virus_unless_named(tmp_path: Path) -> None:
     """Q647: ``[geo] dot_rule`` says what a dot is for every slot; absent is af's one per virus,
     as before. The slot tables beside it read as they did."""
@@ -235,7 +255,7 @@ def test_the_dot_rule_is_the_rounds_and_virus_unless_named(tmp_path: Path) -> No
     for wrong, message in (
         ('dot_rule = "isolate"', "dot_rule 'isolate': one of"),
         ("dot_rule = 1", "dot_rule 1: one of"),
-        ('dots = "virus"', r"unknown setting\(s\) \['dots'\]"),
+        ('dot = "virus"', r"unknown setting\(s\) \['dot'\]"),
     ):
         text = SHIPPED.replace("[geo.h3]\n", f"[geo]\n{wrong}\n\n[geo.h3]\n")
         with pytest.raises(GeoStyleError, match=message):

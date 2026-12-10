@@ -46,8 +46,9 @@ from af.geo.colours import (
     DotStyle,
     dot_styles,
 )
+from af.geo.dots import GeoDots
 from af.geo.places import NamedPlaces
-from af.geo.records import DotRule, Month, geo_counts, to_i7
+from af.geo.records import DotRule, Month, geo_counts, months, to_i7
 from af.geo.signature_table import SignatureFile, legend_scheme, signature_styles
 from af.seq import locations
 from af.seq.matching_rules import MatchingRules
@@ -101,6 +102,7 @@ class OutputsReport:
     coordinates: Callable[[str], tuple[float, float] | None] | None = None
     geo_not_counted: dict[str, Any] = field(default_factory=dict)  # undated / no location
     places: dict[str, object] = field(default_factory=dict)  # NamedPlaces.record(), Q655
+    dots: dict[str, object] = field(default_factory=dict)  # GeoDots.record(): V's own dot set
     stat_unknown_region: dict[str, int] = field(default_factory=dict)
     lookup: dict[str, object] = field(default_factory=dict)
     location_tables: dict[str, str] = field(default_factory=dict)  # file -> sha256
@@ -116,6 +118,18 @@ class OutputsReport:
     # table subtype -> preparations left uncoloured because no row could be told: a B
     # preparation of unknown lineage with no matched sequence to say which
     unknown_lineage: dict[str, int] = field(default_factory=dict)
+
+
+def _table_subtypes(names: Collection[str]) -> list[str]:
+    """Those of ``names`` that are table subtypes af knows (the rest a caller refuses)."""
+    known = []
+    for name in names:
+        try:
+            subtypes().table_subtype(name)
+        except SubtypeError:
+            continue
+        known.append(name)
+    return known
 
 
 def make_geo_and_stat(
@@ -138,6 +152,7 @@ def make_geo_and_stat(
     catch_all_label: str | None = None,
     empty_subtypes: Collection[str] = (),
     places: NamedPlaces | None = None,
+    dots: GeoDots | None = None,
 ) -> OutputsReport:
     """Write ``geo/<st>-records.json`` and ``stat/`` for a window, and return each subtype's geo
     document for :mod:`af.geo.build` to draw. The pages are drawn there only, once, with the
@@ -151,6 +166,9 @@ def make_geo_and_stat(
 
     ``places``: the round's own place for each virus (Q655, :mod:`af.geo.places`) instead of the
     location word of its name through ``location_tables``. Geo only: stat's regions are af's.
+
+    ``dots``: the round's own geo dots (:mod:`af.geo.dots`): which dots, where, in what colour,
+    from the file alone; the serology store still gives stat and the key's rows, never a dot.
 
     ``empty_subtypes``: table subtypes drawn even when the window has no dots for them (blank
     maps, as ae drew an empty month), for a caller that expects a page whatever the data; any
@@ -196,11 +214,17 @@ def make_geo_and_stat(
         if matching is None:
             raise ValueError("colouring needs matching rules (af.seq.matching_rules)")
         style_of = _styles(store, con, preps, colouring, matching, report)
+    if dots is not None and places is not None:
+        raise ValueError("a dots file places its own dots: give it or a places file, not both")
     location_of = places.location_of if places is not None else locations.name_location
-    geo = geo_counts(
-        preps, first, last, location_of, dot_rule, style_of=style_of,
-        class_of=_passage_classes(con) if dot_rule is DotRule.VIRUS else None,
-    )  # fmt: skip
+    if dots is not None:
+        geo = dots.counts(months(first, last), _table_subtypes(dots.subtypes()))
+        report.dots = dots.record()
+    else:
+        geo = geo_counts(
+            preps, first, last, location_of, dot_rule, style_of=style_of,
+            class_of=_passage_classes(con) if dot_rule is DotRule.VIRUS else None,
+        )  # fmt: skip
     report.geo_rule = dot_rule.value
     if places is not None:
         report.places = places.record()
@@ -216,7 +240,13 @@ def make_geo_and_stat(
         report.geo_docs[subtype] = doc
         records = geo_dir / f"{prefix}-records.json"
         records.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        report.coordinates = places.coordinates if places is not None else lookup.coordinates
+        report.coordinates = (
+            dots.coordinates
+            if dots is not None
+            else places.coordinates
+            if places is not None
+            else lookup.coordinates
+        )
         report.files.append(records)
     report.geo_not_counted = {
         "undated": dict(geo.undated),
