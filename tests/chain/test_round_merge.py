@@ -611,11 +611,18 @@ def test_an_unbridged_round_takes_an_undated_previous_map_by_its_sources(area, s
     path = write_round(area, "older", shape, [tid(3), tid(4)], 4, bridge=False)
     cfg = load(area, path)
     assert cfg.previous_sources == 2
-    assert cfg.previous_undated is not None and "2 sources but 3 titre layers" in cfg.previous_undated
+    assert (
+        cfg.previous_undated is not None and "2 sources but 3 titre layers" in cfg.previous_undated
+    )
     step0, last = run(area, path)
     seeded = json.loads((step0.directory / "step.json").read_text())
     assert seeded["source_dates_from"]["undated_layers"] == cfg.previous_undated
-    assert seeded["layers"] == {"layers": 3, "source_tables": 2, "per_table": False, "single_table": False}
+    assert seeded["layers"] == {
+        "layers": 3,
+        "source_tables": 2,
+        "per_table": False,
+        "single_table": False,
+    }
     accepted = json.loads((last.directory / "step.json").read_text())["acceptance"]
     assert accepted["passed"] and accepted["sources"] == 4 and accepted["layers"] == 5
     doc = json.loads((area.root / "out" / "chain.json").read_text())
@@ -625,7 +632,9 @@ def test_an_unbridged_round_takes_an_undated_previous_map_by_its_sources(area, s
 def test_a_bridged_round_still_needs_a_date_per_layer(area):
     area.previous = _older_pipeline_previous(area)
     path = write_round(area, "older", "previous-incremental", [tid(3), tid(4)], 4, bridge=True)
-    with pytest.raises(ChainConfigError, match="previous map's sources: .*2 sources but 3 titre layers"):
+    with pytest.raises(
+        ChainConfigError, match="previous map's sources: .*2 sources but 3 titre layers"
+    ):
         load(area, path)
 
 
