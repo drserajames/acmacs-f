@@ -1,12 +1,13 @@
-"""``af``: one-word commands, run inside a report round (Q626; design AF-CLI-DESIGN-V2,
-approved 10 Dec 2026).
+"""``af``: one-word commands, run inside a report round or the standing workspace (Q626;
+design AF-CLI-DESIGN-V2, approved 10 Dec 2026).
 
 Why: a round used to be run through a hand-written ``./build`` (21 to 144 lines, its release
 and pins typed in) and some 45 ``python -m af.*`` entry points. Sarah: "Please make the one word
 commands now". ``af`` is a thin dispatcher over those same entry points:
 
-- It finds the round by walking up from the working directory to ``round.toml``
-  (:mod:`af.round`); no path is typed on the command line.
+- It finds its layer by walking up from the working directory to ``round.toml`` (a round,
+  :mod:`af.round`) or ``af.toml`` (the workspace, :mod:`af.workspace`, verbs in
+  :mod:`af.cli.workspace`); no path is typed on the command line.
 - It runs as the round's own release: an ``af`` of any other release re-executes
   ``<releases>/<release>/bin/af``, and that one stops unless it is the release named, so a
   re-execution cannot loop and a round is never drawn by whichever ``af`` came first on PATH.
@@ -159,10 +160,24 @@ def run(args: list[str], *, cwd: Path, running: str | None, execv: Execv, runner
             if args in ([], ["help"]):
                 print_help()
                 return 0
-            raise CliError("not inside a round: no round.toml here or in any folder above")
+            raise CliError(
+                "not inside a round or the workspace: no round.toml or af.toml here or above"
+            )
         layer, path = found
-        if layer != "round":
-            raise CliError(f"{path}: the workspace layer is not built yet")
+        if layer == "workspace":
+            from af.cli import workspace as ws
+            from af.workspace import load_workspace
+
+            space = load_workspace(path)
+            ensure_release(
+                space.config.release,
+                space.config.paths.releases,
+                args,
+                reexec_of,
+                running=running,
+                execv=execv,
+            )
+            return ws.dispatch(space, args, runner)
         round_ = load_round(path)
         ensure_release(
             round_.config.release,
