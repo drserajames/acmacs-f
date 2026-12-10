@@ -1152,6 +1152,7 @@ def build_map(
     fonts: FigureFonts | None = None,
     abbreviations: LabelAbbreviations | None = None,
     keep_page: bool = False,
+    launch: Mapping[str, Any] | None = None,
 ) -> MapResult:
     """Build every window of one map. Raises :class:`BuildError` with the folder named.
 
@@ -1541,6 +1542,8 @@ def build_map(
         provenance["store_refs"] = store_refs
     if guard is not None:  # the guarded read this figure came from (af.store.busy)
         provenance["store_read"] = guard.to_json()
+    if launch is not None:  # the config that launched the drawing (af's round.toml), and the af
+        provenance["launch"] = dict(launch)
     if stand_in:
         provenance["stand_in"] = stand_in
     figures = []
@@ -1966,6 +1969,7 @@ def build(
     log: Any = print,
     ignore_busy: bool = False,
     addenda: Path | None = None,
+    launch: Mapping[str, Any] | None = None,
 ) -> list[MapResult]:
     """Build every configured map (or just ``only``). Raises on the first failure.
 
@@ -1973,7 +1977,9 @@ def build(
     (:mod:`af.map.addenda`). Without it nothing about the maps changes.
 
     ``ignore_busy`` builds while a batch is writing the store, for diagnosis only (the command
-    line's explicit ``--ignore-busy``); every figure's provenance then says it did."""
+    line's explicit ``--ignore-busy``); every figure's provenance then says it did.
+
+    ``launch`` (:func:`launch_of`) goes into every figure's provenance as ``launch``."""
     created = created or dt.datetime.now(dt.UTC)
     store = Store(store_root) if store_root is not None else None
     wanted = [m for m in config.maps if not only or m.folder in only]
@@ -2076,6 +2082,7 @@ def build(
                 fonts=fonts,
                 abbreviations=abbreviations,
                 keep_page=addenda_config is not None,
+                launch=launch,
             )
             results.append(result)
             flags = f" flags={len(result.flags)}" if result.flags else ""
@@ -2142,6 +2149,16 @@ def _build_addenda(
         )
 
 
+def launch_of(config: Path) -> dict[str, Any]:
+    """What launched a drawing: the config (path and sha256; Q626, the af command's round.toml)
+    and the af that drew (``running_af``: commit and release). A figure then says which round
+    settings and which release made it, without a build log."""
+    from af.util.launch import file_record
+    from af.util.running import running_af
+
+    return {"config": file_record(config, text=False), "af": running_af()}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI. Every input is explicit; nothing is read from the environment (design rule 4)."""
     parser = argparse.ArgumentParser(
@@ -2159,6 +2176,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--addenda", type=Path, help="round config/addenda.toml: also draw the addenda's figures"
     )
+    parser.add_argument(
+        "--launch-config",
+        type=Path,
+        help="the config that launched this drawing (the af command's round.toml): its path and"
+        " sha256, with the drawing af, go into every figure's provenance",
+    )
     args = parser.parse_args(argv)
     try:
         from af.map.roundconfig import load_maps_config, load_vaccine_list
@@ -2173,6 +2196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             only=args.only,
             ignore_busy=args.ignore_busy,
             addenda=args.addenda,
+            launch=launch_of(args.launch_config) if args.launch_config else None,
         )
     except (BuildError, StoreError, ValueError, OSError) as exc:  # FontError is a ValueError
         print(f"af.map.build: {exc}", file=sys.stderr)

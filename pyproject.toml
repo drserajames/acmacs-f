@@ -28,6 +28,10 @@ dependencies = [
   "pdfminer.six>=20260107",  # the printed page's drawing, read for the report compare (Q471)
 ]
 
+[project.scripts]
+# One-word commands in a report round (Q626): af.cli; every release has <release>/bin/af.
+af = "af.cli:entry"
+
 [project.optional-dependencies]
 geo = [
   "cartopy>=0.23",  # geographic maps only; pulls in GEOS/PROJ wheels
