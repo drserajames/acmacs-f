@@ -44,6 +44,7 @@ from af.map.config import (
     VaccineMarksFrom,
     WindowConfig,
 )
+from af.map.drawn import CARRIED
 from af.map.new_antigens import NewAntigenTier, OutlineGreys
 from af.map.pins import PinError, PinnedChart, PinsConfig, pinned_chart, read_table
 
@@ -174,6 +175,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             "min_common_points",
             "previous_round",
             "orientation_reference",
+            "drawn_frame",
         },
         "defaults",
     )
@@ -192,6 +194,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             min_common_points=int(d.get("min_common_points", 50)),
             previous_round=_path(d["previous_round"], base) if "previous_round" in d else None,
             orientation_reference=d.get("orientation_reference", "previous-round"),
+            drawn_frame=d.get("drawn_frame", CARRIED),
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc

@@ -660,3 +660,18 @@ def test_an_unknown_non_ferret_policy_is_rejected_at_load(tmp_path: Path) -> Non
     text = GOOD.replace('folder = "', 'non_ferret_seraa = "report"\nfolder = "', 1)
     with pytest.raises(ConfigError, match="non_ferret_seraa"):
         load_maps_config(write(tmp_path, text))
+
+
+def test_the_drawn_chart_carries_its_frame_unless_the_round_says_baked(tmp_path: Path) -> None:
+    config, _ = load_maps_config(write(tmp_path, GOOD))
+    assert config.defaults.drawn_frame == "carried"  # as AD stores it (Q648)
+    baked = GOOD.replace(
+        'previous_round = "../previous"', 'previous_round = "../previous"\ndrawn_frame = "baked"'
+    )
+    config, _ = load_maps_config(write(tmp_path, baked))
+    assert config.defaults.drawn_frame == "baked"
+    wrong = GOOD.replace(
+        'previous_round = "../previous"', 'previous_round = "../previous"\ndrawn_frame = "tilted"'
+    )
+    with pytest.raises(ConfigError, match="drawn_frame 'tilted'"):
+        load_maps_config(write(tmp_path, wrong))

@@ -5,12 +5,14 @@ One command, every input explicit, nothing read from the environment (design rul
     python -m af.map.build --config <round>/config/maps.toml --store <root> --out <figures>
 
 Writes ``map/<folder>/<window>/<version>/figure.pdf`` and ``figure.i7.json`` under ``--out``,
-writes nothing outside it, and exits non-zero if any map fails. Each map prints one line.
+and once per map ``map/<folder>/drawn.ace``: the map as drawn, saved as a chart (af.map.drawn,
+Q648), whose sha256 every figure of the map records. Writes nothing outside ``--out``, and exits
+non-zero if any map fails. Each map prints one line.
 
 What happens to a map, in the order the steps require:
 layout (a chain's last step, or a bring-up stand-in) → named moves → named hides → orientation
-to the previous round's drawn points, plus any named rotation → vaccines from the curated list →
-style → frame (avoiding the legend it will draw) → labels → PDF → I7.
+to the previous round's drawn points, plus any named rotation → the drawn chart saved → vaccines
+from the curated list → style → frame (avoiding the legend it will draw) → labels → PDF → I7.
 """
 
 from __future__ import annotations
@@ -74,6 +76,7 @@ from af.map.curate import (
 )
 from af.map.curate import apply_moves as curate_moves
 from af.map.curate import apply_moves_to as curate_moves_to
+from af.map.drawn import DrawnChartError, drawn_chart, save_drawn_chart
 from af.map.editor import editor_path, save_name
 from af.map.figure import chart_points, unparsed_passages
 from af.map.finish import EditorRequest, finish_map, shared_frame
@@ -1394,6 +1397,15 @@ def build_map(
         decisions["moves_to"] = check_moves_to(
             moves_to, layout, ori, cfg.folder, config.defaults.min_common_points
         )
+    # The map as drawn, saved as a chart before any figure, so every figure names it (Q648, Sarah:
+    # "The map put in the report should be saved"): what the next round's chain starts from.
+    try:
+        drawn = drawn_chart(
+            chart, projection, layout, ori, drawn_stress, config.defaults.drawn_frame
+        )
+    except DrawnChartError as exc:
+        raise BuildError(f"{cfg.folder}: {exc}") from exc
+    drawn_record = save_drawn_chart(drawn, out_root, cfg.folder)
 
     counts, latest = table_counts(chart)
     ags = [
@@ -1545,6 +1557,7 @@ def build_map(
             "source": column_base_source,
             "minimum_column_basis": projection.minimum_column_basis,
         },
+        "drawn_chart": drawn_record,
     }
     if decisions:
         provenance["decisions"] = decisions
