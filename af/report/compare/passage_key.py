@@ -110,9 +110,9 @@ def _steps(s: str) -> list[dict] | None:
         if i >= n:
             break
         if s[i].isalpha():
-            name = _name(s, i)
-            i += len(name)
-            name = _canonical(name)
+            written = _name(s, i)
+            i += len(written)
+            name = _canonical(written)
             if name is None:
                 return None
             skip_space()
