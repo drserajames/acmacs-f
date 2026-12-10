@@ -136,15 +136,21 @@ def _sha256(path: Path) -> str:
 
 
 def _plan_or_go(workspace: Workspace, verb: str, text: str, go: str | None) -> bool:
-    """Print and keep the plan; True only when ``go`` is its id."""
-    kept = keep(workspace.config.paths.plans, verb, text)
-    print(text, end="")
+    """Print and keep the plan; True only when ``go`` is its id. Without ``go`` the caller ends
+    with :func:`_how_to_go`, after anything it shows for review (a dry run), so the line to type
+    is the last one printed."""
+    keep(workspace.config.paths.plans, verb, text)
+    print(text, end="", flush=True)
     if go is None:
-        print(f"plan {plan_id(text)} kept as {kept}\nto run it: af {verb} --go {plan_id(text)}")
         return False
     check_go(go, text)
     say(f"plan {go} confirmed")
     return True
+
+
+def _how_to_go(workspace: Workspace, verb: str, text: str) -> None:
+    kept = Path(workspace.config.paths.plans) / f"{verb}-{plan_id(text)}.txt"
+    print(f"plan {plan_id(text)} kept as {kept}\nto run it: af {verb} --go {plan_id(text)}")
 
 
 def place(workspace: Workspace, words: Sequence[str], go: str | None, runner: Runner) -> int:
@@ -173,6 +179,7 @@ def place(workspace: Workspace, words: Sequence[str], go: str | None, runner: Ru
         print(text, end="")
         return 0
     if not _plan_or_go(workspace, "place", text, go):
+        _how_to_go(workspace, "place", text)
         return 0
     for item in todo:
         code = runner(
@@ -206,7 +213,12 @@ def tables(workspace: Workspace, go: str | None, runner: Runner) -> int:
     )
     if not _plan_or_go(workspace, "tables", text, go):
         say("the dry run (reads every input, writes nothing):")
-        return runner([*command, "--dry-run"], workspace.root)
+        code = runner([*command, "--dry-run"], workspace.root)
+        if code:
+            say(f"the dry run failed (exit {code}): fix that before any --go")
+            return code
+        _how_to_go(workspace, "tables", text)
+        return 0
     return runner(command, workspace.root)
 
 

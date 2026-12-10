@@ -96,6 +96,7 @@ def say(message: str) -> None:
 def run_command(command: Sequence[str], cwd: Path) -> int:
     """Run one entry point; its exit status unchanged (a signal N gives 128+N)."""
     say(shlex.join(command))
+    sys.stdout.flush()  # what af printed comes before the module's output, even into a file
     code = subprocess.run(list(command), cwd=cwd).returncode
     return 128 - code if code < 0 else code
 

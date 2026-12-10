@@ -149,3 +149,31 @@ def test_pull_runs_the_extractor_named_or_says_what_to_run(tmp_path: Path, capsy
     gx = tmp_path / "x" / "gx"
     assert runner.commands == [[str(gx / ".venv" / "bin" / "python"), str(gx / "gisaid_extract.py"),
                                 "plan", "--from", "2026-12-01"]]  # fmt: skip
+
+
+def test_the_plan_comes_first_and_the_line_to_type_last_even_into_a_file(tmp_path: Path) -> None:
+    """Found on first real use (10 Dec): into a file, the plan landed after 1930 dry-run lines."""
+    import subprocess
+
+    w = make_workspace(tmp_path)
+    module = (
+        "import sys; from pathlib import Path; from af import cli; "
+        "sys.exit(cli.run(['tables'], cwd=Path(sys.argv[1]), running=sys.argv[2], execv=None, "
+        "runner=lambda c, d: cli.run_command([sys.executable, '-c', 'print(\\'DRY RUN\\')'], d)))"
+    )
+    out = tmp_path / "out.txt"
+    with out.open("w") as sink:
+        code = subprocess.run(
+            [sys.executable, "-c", module, str(w["ws"]), RELEASE], stdout=sink, check=False
+        ).returncode
+    lines = out.read_text().splitlines()
+    assert code == 0, lines
+    assert lines[0] == "af tables"
+    assert lines.index("DRY RUN") > lines.index(next(x for x in lines if x.startswith("runs ")))
+    assert lines[-1].startswith("to run it: af tables --go ")
+
+
+def test_a_failed_dry_run_gives_no_line_to_type(tmp_path: Path, capsys) -> None:
+    w = make_workspace(tmp_path)
+    assert af(w, "tables", runner=Recorder(code=1)) == 1
+    assert "--go" not in capsys.readouterr().out
