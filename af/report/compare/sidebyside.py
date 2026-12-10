@@ -29,7 +29,10 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import string
 import sys
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -95,16 +98,85 @@ def map_pairs(new: dict[str, Any], ref: dict[str, Any]) -> tuple[list[arrows.Map
     return pairs, one_sided
 
 
-def reference_pairs(record: dict[str, Any], reference: Path) -> list[arrows.MapPair]:
+@dataclass(frozen=True)
+class ReferenceFigures:
+    """Where a reference's own map figures are, so the arrows document can put the reference's
+    picture beside the new one (Q611, 10 Dec 2026: the map side-by-side against a shipped round).
+
+    A reference of I7s carries no pictures. A shipped round does keep one PDF per map and window,
+    but names it after what it drew, not after af's slot: AD writes ``out.1.<colour scheme>.pdf``,
+    and the scheme differs by subtype and between the report and the appendix. So the name is a
+    rule in the round's comparison config, never in code: ``name`` is a path under ``root`` with
+    the fields ``{folder}`` and ``{window}`` (from the slot ``map/<folder>/<window>``) and
+    ``{scheme}`` (the reference I7's own ``map.clade_scheme``, which AD's windows carry).
+    """
+
+    root: Path
+    name: str
+
+    FIELDS = frozenset({"folder", "window", "scheme"})
+
+    def path(self, slot: str, ref_i7: dict[str, Any]) -> Path | None:
+        """The reference figure the rule names for this slot; None when the rule needs the
+        scheme and the reference I7 has none."""
+        _, folder, window = slot.split("/", 2)
+        scheme = ref_i7.get("map", {}).get("clade_scheme")
+        if "{scheme}" in self.name and not (isinstance(scheme, str) and scheme):
+            return None
+        return self.root / self.name.format(folder=folder, window=window, scheme=scheme)
+
+
+def load_reference_figures(path: Path) -> ReferenceFigures:
+    """The ``[reference.figures]`` table of a comparison config: ``root`` (a directory, absolute
+    or relative to the config) and ``name``. Unknown fields in ``name`` are refused (rule 4)."""
+    table = tomllib.loads(path.read_text()).get("reference", {}).get("figures")
+    if not isinstance(table, dict) or set(table) != {"root", "name"}:
+        raise SideBySideError(f"{path}: needs [reference.figures] with exactly root and name")
+    root = Path(table["root"])
+    root = root if root.is_absolute() else (path.parent / root)
+    if not root.is_dir():
+        raise SideBySideError(f"{path}: reference figures root {root} is not a directory")
+    fields = {f for _, f, _, _ in string.Formatter().parse(table["name"]) if f is not None}
+    if not fields or fields - ReferenceFigures.FIELDS:
+        raise SideBySideError(
+            f"{path}: name {table['name']!r} may use only {sorted(ReferenceFigures.FIELDS)}, "
+            "and at least one of them"
+        )
+    return ReferenceFigures(root, table["name"])
+
+
+def reference_pairs(
+    record: dict[str, Any], reference: Path, figures: ReferenceFigures | None = None
+) -> tuple[list[arrows.MapPair], list[str]]:
     """The report's map slots that have a reference I7 (``<slot with dots>.i7.json``, as
-    af.report.compare.run finds them). A reference of I7s has no pictures: no page 1."""
-    pairs = []
+    af.report.compare.run finds them), and, with ``figures``, the slots whose reference figure
+    is not where the rule says, each with the path looked for.
+
+    Without ``figures`` a reference of I7s has no pictures and no slot is listed: there is no
+    figure page to miss. With ``figures``, a slot without its picture keeps its arrows and numbers
+    pages and is NAMED (on the document's first page and to the caller), never dropped silently:
+    a wrong name once gave 30 arrows-only pages that nothing reported (08, 10 Dec 2026). A rule
+    that finds no figure at all is an error (rule 1)."""
+    pairs, without = [], []
     for entry in record["figures"]:
         ref_i7 = reference / (entry["slot"].replace("/", ".") + ".i7.json")
         if entry["slot"].startswith("map/") and not entry.get("placeholder") and ref_i7.is_file():
             new_i7, new_pdf = _figure(entry)
-            pairs.append(arrows.MapPair(entry["slot"], new_i7, ref_i7, new_pdf, None))
-    return pairs
+            ref_pdf = None
+            if figures is not None:
+                found = figures.path(entry["slot"], json.loads(ref_i7.read_text()))
+                if found is not None and found.is_file() and found.stat().st_size > 0:
+                    ref_pdf = found
+                else:
+                    where = found if found is not None else "(its reference I7 names no scheme)"
+                    without.append(f"{entry['slot']}: looked for {where}")
+            pairs.append(arrows.MapPair(entry["slot"], new_i7, ref_i7, new_pdf, ref_pdf))
+    if figures is not None and pairs and len(without) == len(pairs):
+        raise SideBySideError(
+            f"no reference figure found for any of {len(pairs)} map slots under {figures.root} "
+            f"with name {figures.name!r}: e.g. {without[0]}"
+        )
+    return pairs, without
 
 
 def ref_name(new_record: Path, ref_record: Path, report_id: str) -> str:
@@ -186,7 +258,7 @@ def write_sbs(
 
 def write_procrustes(
     pairs: list[arrows.MapPair], sides: tuple[str, str], one_sided: list[str], out_pdf: Path,
-    how: str = "identity", banner: str = "",
+    how: str = "identity", banner: str = "", without_figure: list[str] | None = None,
 ) -> list[dict[str, Any]]:  # fmt: skip
     """Per map: the two figures of each window, then the new map with arrows, and the numbers.
 
@@ -194,6 +266,9 @@ def write_procrustes(
     arrows have identical inputs (every matched point's two positions and distance, and the
     viewport), the map gets one arrows page and one numbers page, naming the windows they stand
     for (00 and 11, 30 Oct 2026); a map whose windows differ in any of these keeps one per window.
+
+    ``without_figure`` names the slots that should have had a pair of figures and have none (the
+    reference's picture was not found): printed on the first page, so a half document says so.
     """
     import tempfile
 
@@ -254,6 +329,12 @@ def write_procrustes(
             if one_sided
             else []
         )
+        if without_figure:
+            extra.append(
+                rf"\textbf{{No reference figure, so no pair of figures (arrows and numbers "
+                rf"only), {len(without_figure)} of {len(pairs)} map slots}}: "
+                + tex_text("; ".join(without_figure))
+            )
         lines = [
             r"\medskip Points are matched by identity (isolate, year, passage class, date; sera by "
             r"serum id) and the reference is fitted onto the new map by rotation, reflection and "

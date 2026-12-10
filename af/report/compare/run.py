@@ -1492,6 +1492,12 @@ def main(argv: list[str] | None = None) -> int:
         help="the reference report's PDF (the shipped report): adds the printed-page text checks "
         "against af's report PDF, the one the build record names",
     )  # fmt: skip
+    parser.add_argument(
+        "--reference-figures", type=Path,
+        help="a TOML with [reference.figures] root and name: where the reference's own figure of "
+        "each map is, so the arrows document pairs it with af's (Q611); a slot whose figure is "
+        "not found is named on the document's first page",
+    )  # fmt: skip
     parser.add_argument("--stat", type=Path, help="af's stat.json (with --stat-reference)")
     parser.add_argument(
         "--stat-legacy-sera", type=Path,
@@ -1513,6 +1519,10 @@ def main(argv: list[str] | None = None) -> int:
     stat = (
         (json.loads(args.stat.read_text()), json.loads(args.stat_reference.read_text()), legacy)
         if args.stat is not None else None
+    )  # fmt: skip
+    figures = (
+        sidebyside.load_reference_figures(args.reference_figures)
+        if args.reference_figures else None
     )  # fmt: skip
     limits = load_limits(args.limits)
     clades = load_clades(args.clades) if args.clades else None
@@ -1543,11 +1553,27 @@ def main(argv: list[str] | None = None) -> int:
     (args.out / "COMPARISON.md").write_text(report_md)
     # The same comparison drawn: every map with a reference, with its Procrustes arrows (Sarah,
     # 30 Oct 2026), beside COMPARISON.md.
-    pairs = sidebyside.reference_pairs(manifest, args.reference)
+    # With --reference-figures, the reference's own figure of each map beside af's (Q611).
+    pairs, without_figure = sidebyside.reference_pairs(manifest, args.reference, figures)
     if pairs:
         name = f"{manifest.get('report')}-{sidebyside.PROCRUSTES}-vs-reference.pdf"
         sides_text = (sides.new, sides.ref)
-        sidebyside.write_procrustes(pairs, sides_text, [], args.out / name, how=args.match)
+        maps_rows = sidebyside.write_procrustes(
+            pairs, sides_text, [], args.out / name, how=args.match, without_figure=without_figure
+        )
+        (args.out / name).with_suffix(".json").write_text(json.dumps({
+            "pdf": name, "sides": {"new": sides.new, "reference": sides.ref},
+            "reference_figures": None if args.reference_figures is None else {
+                "config": str(args.reference_figures),
+                "sha256": sha256_path(args.reference_figures),
+                "root": str(figures.root) if figures else None,
+                "name": figures.name if figures else None,
+            },
+            "pairs_of_figures": sum(p.ref_pdf is not None for p in pairs),
+            "map_slots": len(pairs), "without_figure": without_figure, "maps": maps_rows,
+        }, indent=1, default=str))  # fmt: skip
+        for line in without_figure:
+            print(f"no reference figure: {line}", file=sys.stderr)
     missing = sum(r["status"] == "no reference" for r in rows)
     stops = sum(r["status"] == pagetext.STOP for r in rows)
     print(

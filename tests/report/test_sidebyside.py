@@ -419,3 +419,136 @@ def test_a_missing_stress_is_said_not_invented() -> None:
     text = arrows.stress_text(arrows.summary(arrows.measure(ref, new, "map/x/all")))
     assert text.startswith("stress: reference not recorded; new not recorded")
     assert "Not comparable" in text
+
+
+def _reference(root: Path, docs: dict[str, dict[str, Any]], schemes: dict[str, str]) -> Path:
+    """A reference of I7s (``<slot with dots>.i7.json``), each naming the colour scheme its
+    toolchain drew, as a shipped round's I7s do."""
+    i7 = root / "i7"
+    i7.mkdir(parents=True)
+    for slot, doc in docs.items():
+        doc = json.loads(json.dumps(doc))
+        doc["map"]["clade_scheme"] = schemes[slot]
+        (i7 / (slot.replace("/", ".") + ".i7.json")).write_text(json.dumps(doc))
+    return i7
+
+
+def _shipped_figure(path: Path) -> Path:
+    import matplotlib
+
+    matplotlib.use("pdf")
+    import matplotlib.pyplot as plt
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig = plt.figure(figsize=(4, 4), dpi=72)
+    fig.text(0.1, 0.5, "SHIPPEDPICTURE")
+    fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
+def _figures_config(root: Path, snapshot: Path, name: str) -> Path:
+    cfg = root / "comparison.toml"
+    cfg.write_text(f'[reference.figures]\nroot = "{snapshot}"\nname = "{name}"\n')
+    return cfg
+
+
+def test_reference_figures_named_by_their_scheme_pair_and_a_missing_one_is_named(
+    tmp_path: Path,
+) -> None:
+    """Q611 (08, 10 Dec 2026): a shipped round names its figure after the colour scheme it drew,
+    not after af's slot, and the scheme carries the window. Those figures must pair; a slot whose
+    figure is genuinely missing keeps its arrows and is NAMED, never dropped silently."""
+    pytest.importorskip("matplotlib")
+    ref, new = _pair()
+    slots = ["map/x/all", "map/x/12m", "map/y/all"]
+    record = _record(tmp_path, "r", dict.fromkeys(slots, new), "c0")
+    schemes = {"map/x/all": "clades-v10", "map/x/12m": "clades-v10-12m", "map/y/all": "clades"}
+    reference = _reference(tmp_path / "ref", dict.fromkeys(slots, ref), schemes)
+    snapshot = tmp_path / "snapshot"
+    _shipped_figure(snapshot / "x" / "out.1.clades-v10.pdf")
+    _shipped_figure(snapshot / "x" / "out.1.clades-v10-12m.pdf")  # y has no shipped picture
+    figures = sidebyside.load_reference_figures(
+        _figures_config(tmp_path, snapshot, "{folder}/out.1.{scheme}.pdf")
+    )
+    pairs, without = sidebyside.reference_pairs(json.loads(record.read_text()), reference, figures)
+    assert {p.slot: p.ref_pdf for p in pairs} == {
+        "map/x/all": snapshot / "x" / "out.1.clades-v10.pdf",
+        "map/x/12m": snapshot / "x" / "out.1.clades-v10-12m.pdf",
+        "map/y/all": None,
+    }
+    assert without == [f"map/y/all: looked for {snapshot / 'y' / 'out.1.clades.pdf'}"]
+    # without the rule, nothing is promised and nothing is listed
+    pairs, without = sidebyside.reference_pairs(json.loads(record.read_text()), reference)
+    assert [p.ref_pdf for p in pairs] == [None, None, None] and without == []
+
+
+def test_a_figure_rule_that_finds_nothing_is_refused(tmp_path: Path) -> None:
+    """The false pass 08 hit: a rule that names the file after the slot's window, where the
+    round names it after its scheme, finds no picture at all. That is an error, not a document of
+    arrows-only pages (rule 1)."""
+    pytest.importorskip("matplotlib")
+    ref, new = _pair()
+    record = _record(tmp_path, "r", {"map/x/all": new, "map/x/12m": new}, "c0")
+    reference = _reference(tmp_path / "ref", {"map/x/all": ref, "map/x/12m": ref},
+                           {"map/x/all": "clades-v10", "map/x/12m": "clades-v10-12m"})  # fmt: skip
+    snapshot = tmp_path / "snapshot"
+    _shipped_figure(snapshot / "x" / "out.1.clades-v10-12m.pdf")
+    _shipped_figure(snapshot / "x" / "out.1.clades-v10.pdf")
+    wrong = sidebyside.load_reference_figures(
+        _figures_config(tmp_path, snapshot, "{folder}/out.1.clades-{window}.pdf")
+    )
+    with pytest.raises(sidebyside.SideBySideError, match="no reference figure found for any of 2"):
+        sidebyside.reference_pairs(json.loads(record.read_text()), reference, wrong)
+
+
+@pytest.mark.parametrize(
+    ("name", "why"),
+    [("{folder}/{slot}.pdf", "may use only"), ("fixed.pdf", "at least one"), ("{0}.pdf", "only")],
+)
+def test_a_figure_rule_with_unknown_fields_is_refused(tmp_path: Path, name: str, why: str) -> None:
+    (tmp_path / "s").mkdir()
+    with pytest.raises(sidebyside.SideBySideError, match=why):
+        sidebyside.load_reference_figures(_figures_config(tmp_path, tmp_path / "s", name))
+
+
+def test_a_figure_rule_needs_an_existing_root(tmp_path: Path) -> None:
+    with pytest.raises(sidebyside.SideBySideError, match="is not a directory"):
+        sidebyside.load_reference_figures(
+            _figures_config(tmp_path, tmp_path / "absent", "{folder}.pdf")
+        )
+
+
+@pytest.mark.tool(build.LATEX)
+@pytest.mark.tool(pixels.PDFTOPPM)
+@pytest.mark.tool("pdftotext")
+def test_the_arrows_document_pairs_the_reference_figure_and_names_the_missing_one(
+    tmp_path: Path,
+) -> None:
+    """The document as compare.run writes it with a figure rule: the slot with a shipped picture
+    gets the pair page (reference left), the slot without one is named on page 1 with the path."""
+    import subprocess
+
+    random.seed(0)
+    ref, new = _pair()
+    slots = ["map/x/all", "map/y/all"]
+    record = _record(tmp_path, "r", dict.fromkeys(slots, new), "c0")
+    reference = _reference(tmp_path / "ref", dict.fromkeys(slots, ref),
+                           {"map/x/all": "clades-v2", "map/y/all": "clades-v2"})  # fmt: skip
+    snapshot = tmp_path / "snapshot"
+    _shipped_figure(snapshot / "x" / "out.1.clades-v2.pdf")
+    figures = sidebyside.load_reference_figures(
+        _figures_config(tmp_path, snapshot, "{folder}/out.1.{scheme}.pdf")
+    )
+    pairs, without = sidebyside.reference_pairs(json.loads(record.read_text()), reference, figures)
+    out = tmp_path / "maps.pdf"
+    sidebyside.write_procrustes(pairs, ("NEWSIDE", "SHIPPEDSIDE"), [], out, without_figure=without)
+    # cover; x: pair, arrows, numbers; y: arrows, numbers (no pair page)
+    assert len(sidebyside.page_sizes(out)) == 6
+    text = subprocess.run(["pdftotext", "-layout", "-f", "1", "-l", "1", str(out), "-"],
+                          capture_output=True, text=True, check=True).stdout  # fmt: skip
+    flat = " ".join(text.split())
+    assert "No reference figure, so no pair of figures (arrows and numbers only), 1 of 2" in flat
+    assert "map/y/all: looked for" in flat and "out.1.clades-v2.pdf" in flat
+    words = _words(out, 2)
+    assert "SHIPPEDPICTURE" in words and words["reference:"][0] < words["new:"][0]
