@@ -9,7 +9,8 @@ the titres that moved it, or cleared of them.
 reassortant, passage) and a serum on (name, annotations, reassortant, serum id), as the
 chart holds them: the within-chart identity of :func:`af.chart.merge.antigen_key`, except that the
 passage is compared in ae's spelling (:mod:`af.report.compare.passage_key`, Q661), because ae
-rewrites passage text on reading a chart and af keeps the lab's. This is a different job from the figure matcher (``maps.point_key``), which keys
+rewrites passage text on reading a chart and af keeps the lab's.
+This is a different job from the figure matcher (``maps.point_key``), which keys
 drawn points (I7s carry no titres) and forgives spelling on purpose.
 
 af writes some fields in its own convention where ae rewrote them (the lab's spelling of a place,

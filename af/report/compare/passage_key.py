@@ -1,4 +1,4 @@
-"""A passage reduced to the spelling ae writes it in, for comparing af's rows with a shipped chart's.
+"""A passage in the spelling ae writes it in, for comparing af's rows with a shipped chart's.
 
 ae parses every passage when it reads a chart and writes the parsed form back, so a shipped chart
 holds ``MDCK-SIAT1/MDCK-SIAT2/HCK1`` where the lab's table, and so af, holds ``MDCK-SIAT1 2 +HCK1``.
