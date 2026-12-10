@@ -6,9 +6,10 @@ titres. This compares the charts themselves, cell by cell, so a displacement can
 the titres that moved it, or cleared of them.
 
 **Rows are matched as shipped, bug for bug.** An antigen is keyed first on (name, annotations,
-reassortant, passage) and a serum on (name, annotations, reassortant, serum id), exactly as the
-chart holds them: the within-chart identity of :func:`af.chart.merge.antigen_key`, with nothing
-normalised. This is a different job from the figure matcher (``maps.point_key``), which keys
+reassortant, passage) and a serum on (name, annotations, reassortant, serum id), as the
+chart holds them: the within-chart identity of :func:`af.chart.merge.antigen_key`, except that the
+passage is compared in ae's spelling (:mod:`af.report.compare.passage_key`, Q661), because ae
+rewrites passage text on reading a chart and af keeps the lab's. This is a different job from the figure matcher (``maps.point_key``), which keys
 drawn points (I7s carry no titres) and forgives spelling on purpose.
 
 af writes some fields in its own convention where ae rewrote them (the lab's spelling of a place,
@@ -50,14 +51,25 @@ from pathlib import Path
 from typing import Any
 
 from af.chart.ace import read_chart
-from af.chart.merge import antigen_key, chart_layers, serum_key
+from af.chart.merge import chart_layers, serum_key
 from af.chart.model import Antigen, Chart, Layer, Serum
 from af.chart.titre import Titre, TitreType
 from af.map.build import chain_input_chart
 from af.report.compare.maps import spelling_key
+from af.report.compare.passage_key import passage_key
 from af.store import Store
 
 RowKey = tuple[Any, ...]
+
+
+def antigen_key(a: Antigen) -> tuple:
+    """(name, annotations, reassortant, passage) with the passage in ae's spelling (Q661).
+
+    :func:`af.chart.merge.antigen_key` is the within-chart identity and keeps the text as written;
+    this is the comparison's key only, on both sides, so ``MDCK1, SIAT1`` and ``MDCK1/SIAT1`` are
+    one passage. Occurrences are still counted per key, so duplicates stay duplicates."""
+    return (a.name, " ".join(a.annotations), a.reassortant, passage_key(a.passage))
+
 
 CELL_CLASSES = ("equal", "numeric", "threshold", "ref_only", "new_only")
 LISTED = 50  # rows and cells listed per class in the record; the counts are always complete
@@ -513,7 +525,7 @@ def _passage_differs_pairs(
     return {
         (i, j)
         for (i, j), t in m["tier"].items()
-        if t != "exact" and ref[i].passage != new[j].passage
+        if t != "exact" and passage_key(ref[i].passage) != passage_key(new[j].passage)
     }
 
 
