@@ -9,6 +9,9 @@ report slot, beside the fonts (08-maps' ``[fonts]``, read and checked by its own
     packing = "ae-rings"          # or "honeycomb" (Q208)
     group_order = "ad-colour"     # optional (Q620): AD's, unsequenced outermost; or
                                   # "largest-first", ae's and af's before 9 Dec 2026
+    catch_all_unkeyed = true      # optional (Q618): a signature table's unlabelled catch-all
+                                  # drawn with no key row, as a shipped key without one; its
+                                  # dots are counted per figure in clade-key.json
     coloured_edge = "none"        # or a colour, e.g. "#808080"
     coloured_edge_width = 0.0     # figure points
     uncoloured_edge_width = 0.5   # figure points: a dot not sequenced, a ring only
@@ -54,7 +57,8 @@ KEYS = (
     "packing", "coloured_edge", "coloured_edge_width", "uncoloured_edge_width",
     "clade_not_defined_fill", "clade_not_defined_edge", "clade_not_defined_edge_width",
 )  # fmt: skip
-OPTIONAL_KEYS = ("group_order",)  # Q620: absent is AD's ("ad-colour", the Look's default)
+# Q620: absent is AD's ("ad-colour", the Look's default); Q618: absent keys the catch-all
+OPTIONAL_KEYS = ("group_order", "catch_all_unkeyed")
 PLACEMENT_KEYS = ("placement", "lattice_pitch", "lattice_order", "lattice_reserve_point",
                   "lattice_max_move")  # fmt: skip
 LATTICE_REQUIRED = ("lattice_pitch", "lattice_order", "lattice_reserve_point")
@@ -169,8 +173,12 @@ def _look(path: Path, slot: str, table: Any) -> Look:
     order = table.get("group_order", Look().group_order)
     if order not in GROUP_ORDERS:
         raise GeoStyleError(f"{where}: group_order {order!r}: one of {list(GROUP_ORDERS)}")
+    unkeyed = table.get("catch_all_unkeyed", False)
+    if not isinstance(unkeyed, bool):
+        raise GeoStyleError(f"{where}: catch_all_unkeyed {unkeyed!r}: true or false")
     look = dataclasses.replace(
-        Look(), packing=packing, group_order=order, coloured_edge=edge,
+        Look(), packing=packing, group_order=order, catch_all_unkeyed=unkeyed,
+        coloured_edge=edge,
         coloured_edge_width=float(widths["coloured_edge_width"]),
         uncoloured_edge_width=float(widths["uncoloured_edge_width"]),
         clade_not_defined_fill=fill, clade_not_defined_edge=ring,

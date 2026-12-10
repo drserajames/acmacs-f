@@ -1,5 +1,6 @@
 """Report geo figures: one figure.{pdf,i7.json} per month, and the clade key as data."""
 
+import dataclasses
 import json
 import re
 import shutil
@@ -372,3 +373,20 @@ def test_a_colour_the_key_cannot_show_is_refused() -> None:
         clade_key(_drawn_doc([{"color": "#cc0000", "count": 1, "clade": "Clade R"}]), [TWO_FILLS])
     with pytest.raises(ValueError, match="catch-all row, which has no key row"):
         clade_key(_drawn_doc([{"color": "#ffff80", "count": 1, "catch_all": True}]), [TWO_FILLS])
+
+
+def test_an_unkeyed_catch_all_is_counted_per_month_and_nowhere_else() -> None:
+    """Q618: a look that leaves the catch-all unkeyed lists its dots by fill with a count for
+    every month's figure (0 included); they join no key row and no uncoloured count."""
+    look = dataclasses.replace(Look(), catch_all_unkeyed=True)
+    doc = _drawn_doc([{"color": "#ffff80", "count": 2, "catch_all": True},
+                      {"color": "#aa0000", "count": 1, "clade": "Clade R"}])  # fmt: skip
+    key = clade_key(doc, [TWO_FILLS], look)
+    assert key["catch_all_unkeyed"] == [
+        {"colour": "#ffff80", "per_month": {"2021-01": 2, "2021-02": 0}, "window": 2}
+    ]
+    assert [(e["colour"], e["window"]) for e in key["entries"]] == [("#aa0000", 1)]
+    assert key["uncoloured"]["window"] == 0
+    assert "catch_all_unkeyed" not in clade_key(_drawn_doc([]), [TWO_FILLS])
+    with pytest.raises(ValueError, match="catch_all_unkeyed is set and no dot is drawn"):
+        clade_key(_drawn_doc([]), [TWO_FILLS], look)

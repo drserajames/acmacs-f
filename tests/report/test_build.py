@@ -1160,6 +1160,39 @@ def test_uncoloured_dots_are_checked_against_their_class_in_the_key(tmp_path: Pa
         build.clade_keys(cfg, figs, root)
 
 
+def test_only_the_catch_all_dots_the_key_counts_are_drawn_unkeyed(tmp_path: Path) -> None:
+    """Q618: a catch-all dot has no key row only where the geo build left it unkeyed, and each
+    placed figure draws exactly the dots the key counts for its month in that fill."""
+    months = {"2025-11": 0, "2025-12": 0, "2026-01": 2, "2026-02": 0}  # every figure's count
+    counted = {"colour": "#ffff80", "per_month": months, "window": 2}
+    cfg_path, root = _geo_key_setup(tmp_path, {"x": {**KEY["x"], "catch_all_unkeyed": [counted]}})
+    cfg = load(cfg_path)
+    figs = build.resolve_all(cfg, root)
+    for slot, fig in figs.items():
+        if slot.startswith("geo/x/"):
+            fig.figure.doc["geo"] = {"month": slot.rsplit("/", 1)[1], "locations": []}
+    dot = {"color": "#ffff80", "count": 2, "catch_all": True}
+    figs["geo/x/2026-01"].figure.doc["geo"] = {"month": "2026-01", **_dots(dot)}
+    _, record = build.clade_keys(cfg, figs, root)
+    assert record is not None and record["catch_all_unkeyed"] == {"X geographic data": [
+        {"colour": "#ffff80", "dots": 2, "dots_in_figures": 2, "per_month": months}
+    ]}  # fmt: skip
+    figs["geo/x/2026-01"].figure.doc["geo"] = {"month": "2026-01", **_dots({**dot, "count": 1})}
+    with pytest.raises(build.BuildError, match="1 unkeyed catch-all dot.* the key counts 2"):
+        build.clade_keys(cfg, figs, root)
+    figs["geo/x/2026-01"].figure.doc["geo"] = {
+        "month": "2026-01",
+        **_dots({**dot, "color": "#ffff00"}),
+    }
+    with pytest.raises(build.BuildError, match="catch-all dot drawn #ffff00 has no key row"):
+        build.clade_keys(cfg, figs, root)
+    # a key that leaves nothing unkeyed refuses every catch-all dot
+    (root / build.GEO_CLADE_KEY).write_text(json.dumps(KEY))
+    figs["geo/x/2026-01"].figure.doc["geo"] = {"month": "2026-01", **_dots(dot)}
+    with pytest.raises(build.BuildError, match="does not leave it unkeyed"):
+        build.clade_keys(cfg, figs, root)
+
+
 def test_every_listed_class_needs_words_and_every_worded_class_a_listing(tmp_path: Path) -> None:
     extra = {"class": "clade_not_in_scheme", **UNDEFINED, "per_month": {}, "window": 1}
     key = {"x": {**KEY["x"], "uncoloured_classes": [*KEY["x"]["uncoloured_classes"], extra]}}

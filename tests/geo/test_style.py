@@ -180,3 +180,17 @@ def test_group_order_is_ads_unless_the_slot_names_another(tmp_path: Path) -> Non
     wrong = SHIPPED.replace("[geo.h3]\n", '[geo.h3]\ngroup_order = "by-count"\n')
     with pytest.raises(GeoStyleError, match="group_order 'by-count'"):
         read_geo_looks(_file(tmp_path, wrong), {"h3", "bvic"})
+
+
+def test_a_slot_may_leave_the_catch_all_unkeyed(tmp_path: Path) -> None:
+    """Q618: absent, the catch-all is keyed (or refused); a slot may set it unkeyed, true or
+    false only, and its figures record which."""
+    looks = read_geo_looks(_file(tmp_path, SHIPPED), {"h3", "bvic"})
+    assert not any(look.catch_all_unkeyed for look in looks.values())
+    named = SHIPPED.replace("[geo.bvic]\n", "[geo.bvic]\ncatch_all_unkeyed = true\n")
+    unkeyed = read_geo_looks(_file(tmp_path, named), {"h3", "bvic"})
+    assert unkeyed["bvic"].catch_all_unkeyed and not unkeyed["h3"].catch_all_unkeyed
+    assert look_record(unkeyed["bvic"])["catch_all_unkeyed"] is True
+    wrong = SHIPPED.replace("[geo.bvic]\n", '[geo.bvic]\ncatch_all_unkeyed = "yes"\n')
+    with pytest.raises(GeoStyleError, match="catch_all_unkeyed 'yes': true or false"):
+        read_geo_looks(_file(tmp_path, wrong), {"h3", "bvic"})

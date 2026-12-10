@@ -94,8 +94,10 @@ def build_geo(
     at all: ``schemes`` must be empty, and the file and its hash go into every figure's
     provenance. The dots drawn and their placement are unchanged by it; only their colours and
     the key's labels are. ``catch_all_label`` (with ``signatures`` only): the key's word for a
-    table's unlabelled catch-all row (Q618); without it a slot drawing such dots is refused, as
-    the key must show every colour drawn (Sarah, 9 Dec 2026).
+    table's unlabelled catch-all row; without it a slot drawing such dots is refused, as the key
+    must show every colour drawn (Sarah, 9 Dec 2026), unless the slot's look leaves the catch-all
+    unkeyed (``catch_all_unkeyed``, Q618: "as shipped", for a V round whose shipped key has no
+    row for it). That look needs ``signatures`` and no ``catch_all_label``.
 
     ``colour_config``: the round's ``maps.toml`` when the colour source above was taken from it
     (:func:`maps_colour_source`, ``--maps-config``); recorded with its content hash.
@@ -128,6 +130,13 @@ def build_geo(
     signature_file = read_signature_file(signatures) if signatures is not None else None
     empty_ok = sorted(s for s, slot in slots.items() if slot in allow_empty)
     looks = read_geo_looks(figure_config, set(slots.values()))
+    if unkeyed := sorted(s for s, look in looks.items() if look.catch_all_unkeyed):
+        if signatures is None:
+            raise ValueError(f"catch_all_unkeyed on {unkeyed} is a signature table's catch-all "
+                             "row: give --signature-table")  # fmt: skip
+        if catch_all_label is not None:
+            raise ValueError(f"catch_all_unkeyed on {unkeyed} and a catch-all label: the "
+                             "catch-all is either keyed under the label or unkeyed")  # fmt: skip
     placements = read_geo_placements(figure_config, set(slots.values()))
     fonts = load_fonts(figure_config)
     with store.reading("geo-build", kinds=KINDS_READ, override=ignore_busy) as guard:

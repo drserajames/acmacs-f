@@ -311,9 +311,11 @@ def legend_scheme(
     The key shows the colours drawn (Sarah, 9 Dec 2026). A row with no fill (an outline-only
     catch-all) has no swatch and so no key row; its dots are still counted, under its label, by
     :func:`signature_styles`. An unlabelled catch-all with a fill is keyed only under
-    ``catch_all_label`` (the word Sarah chooses, Q618); without one its dots have no key row and
-    :func:`af.geo.figures.clade_key` refuses them. A row a later row with the same label always
-    overrides (:func:`_shadowed`) never draws, so its fill is not in the key.
+    ``catch_all_label``; without one its dots have no key row, and
+    :func:`af.geo.figures.clade_key` refuses them unless the slot's look leaves them unkeyed
+    (``catch_all_unkeyed``, Q618: as a shipped V key with no row for it). A row a later row
+    with the same label always overrides (:func:`_shadowed`) never draws, so its fill is not in
+    the key.
     """
     rows = []
     for index, row in enumerate(table.rows):

@@ -74,7 +74,8 @@ BASIS_PLACEMENT_BY_CONFIG = "tree placement, clade evidence recorded only"
 BASIS_SIGNATURE = "signature table row"
 #: ... or that table's unlabelled catch-all row (any sequence): drawn in its fill, as shipped, but
 #: with no label, so no key row and no uncoloured class (Q609: the shipped legend has no row for
-#: it). The I7 point carries ``catch_all`` and the key counts it under ``as_shipped``.
+#: it). The I7 point carries ``catch_all``; the key counts it under ``catch_all_unkeyed`` when the
+#: slot's look leaves it unkeyed (Q618), and refuses it otherwise.
 BASIS_CATCH_ALL = "signature table catch-all row"
 
 #: What decides a tree-labelled record's colour (``[colouring] paint_clade``). ``evidence`` (the

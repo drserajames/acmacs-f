@@ -320,8 +320,9 @@ SIGNATURE_FILE = {
 
 
 def _signature_geo(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: dict[str, Any] | None = None
-) -> tuple[Path, Path, dict[str, Any]]:
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: dict[str, Any] | None = None,
+    doc: dict[str, Any] | None = None, look: str = H3_LOOK, catch_all_label: str | None = None,
+) -> tuple[Path, Path, dict[str, Any]]:  # fmt: skip
     """build_geo colouring from a round's own signature table: no clade store is read, so no
     StoreColours is built and no clades version is cited."""
     store = Store.create(tmp_path / "store")
@@ -331,8 +332,8 @@ def _signature_geo(
     table.write_text(json.dumps(SIGNATURE_FILE))
     scheme = ColourScheme("shipped", (ColourRow("Clade R", "#aa0000", frozenset({"Clade R"})),))
     report = OutputsReport(
-        serology=serology, geo_docs={"A(H3N2)": _doc()}, coordinates=lambda _: (10.0, 20.0),
-        colour_schemes={"h3": scheme},
+        serology=serology, geo_docs={"A(H3N2)": doc or _doc()},
+        coordinates=lambda _: (10.0, 20.0), colour_schemes={"h3": scheme},
         colour_provenance={"h3": {"datasets": ["h3"], "source": "signature_table",
                                   "scheme": "h3", "user_tables": None, "clade_tables": None,
                                   "coloured": {}}},
@@ -359,10 +360,57 @@ def _signature_geo(
     record = geo_build.build_geo(
         store, tmp_path, None, None, coastline_file(tmp_path),
         geo_build.Month(2021, 1), geo_build.Month(2021, 2), figures, tmp_path / "work",
-        {}, {"A(H3N2)": "h3"}, _style(tmp_path), created=T0,
-        signatures=table, signature_rows={"h3": "h3"},
+        {}, {"A(H3N2)": "h3"}, _style(tmp_path, look), created=T0,
+        signatures=table, signature_rows={"h3": "h3"}, catch_all_label=catch_all_label,
     )  # fmt: skip
     return table, figures, record
+
+
+UNKEYED_LOOK = H3_LOOK.replace("[geo.h3]\n", "[geo.h3]\ncatch_all_unkeyed = true\n")
+
+
+def _catch_all_doc() -> dict[str, Any]:
+    doc = _doc()
+    doc["periods"][1]["locations"] = [
+        {"name": "BETA", "points": [{"color": "#ffff80", "count": 3, "catch_all": True}]}
+    ]
+    return doc
+
+
+def test_a_catch_all_left_unkeyed_is_counted_per_figure_in_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q618 (Sarah, 10 Dec 2026): "use the label as shipped ... this is V so should match", and
+    the shipped V key has no row for the catch-all: its dots are drawn, given no row, and
+    counted on every month's figure so the report can let exactly those through."""
+    _, figures, _ = _signature_geo(tmp_path, monkeypatch, doc=_catch_all_doc(), look=UNKEYED_LOOK)
+    key = json.loads((figures / "geo" / "clade-key.json").read_text())["h3"]
+    assert key["catch_all_unkeyed"] == [
+        {"colour": "#ffff80", "per_month": {"2021-01": 0, "2021-02": 3}, "window": 3}
+    ]
+    assert [e["legend"] for e in key["entries"]] == ["Clade R"]  # no row for it
+    i7 = json.loads((figures / "geo" / "h3" / "2021-02" / "af" / "figure.i7.json").read_text())
+    assert i7["provenance"]["look"]["catch_all_unkeyed"] is True
+    assert [p for loc in i7["geo"]["locations"] for p in loc["points"] if p.get("catch_all")]
+
+
+def test_a_catch_all_unkeyed_needs_a_signature_table_and_no_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ValueError, match=r"catch_all_unkeyed on \['h3'\] .*--signature-table"):
+        geo_build.build_geo(
+            Store.create(tmp_path / "store"), tmp_path, TABLES, tmp_path, coastline_file(tmp_path),
+            geo_build.Month(2021, 1), geo_build.Month(2021, 2), tmp_path / "f", tmp_path / "w",
+            {"h3": "h3 test"}, {"A(H3N2)": "h3"}, _style(tmp_path, UNKEYED_LOOK), created=T0,
+        )  # fmt: skip
+    labelled, nothing = tmp_path / "labelled", tmp_path / "nothing"
+    labelled.mkdir()
+    nothing.mkdir()
+    with pytest.raises(ValueError, match="either keyed under the label or unkeyed"):
+        _signature_geo(labelled, monkeypatch, doc=_catch_all_doc(), look=UNKEYED_LOOK,
+                       catch_all_label="sequenced")  # fmt: skip
+    with pytest.raises(ValueError, match="catch_all_unkeyed is set and no dot is drawn"):
+        _signature_geo(nothing, monkeypatch, look=UNKEYED_LOOK)
 
 
 def test_a_signature_coloured_run_records_the_table_and_reads_no_clades(

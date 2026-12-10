@@ -29,7 +29,7 @@ import shutil
 import sys
 import zoneinfo
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -218,7 +218,10 @@ def clade_keys(
     lines"). A class the figures draw or the key lists needs words; a dot whose clade is not
     defined for a reason the intro does not explain (clade_not_defined_states) is refused.
     A class the section names in clade_key_unkeyed is drawn with no row and needs no words; the
-    record names it with its reason and its dots, whether or not the key lists it."""
+    record names it with its reason and its dots, whether or not the key lists it.
+    A signature table's catch-all dot has no row only where the geo build left it unkeyed (Q618,
+    the key's ``catch_all_unkeyed``): each placed figure must draw exactly the dots the key
+    counts for its month in that fill, and any other catch-all dot is refused."""
     shown = {i: section for i, section in enumerate(cfg.sections) if section.clade_key}
     if not shown:
         return {}, None
@@ -229,6 +232,7 @@ def clade_keys(
     keys: dict[int, Key] = {}
     counts: dict[str, dict[str, int]] = {}
     unkeyed: dict[str, dict[str, dict[str, Any]]] = {}
+    catch_all: dict[str, list[dict[str, Any]]] = {}
     errors: list[str] = []
     for i, section in shown.items():
         where = f"sections[{i}] ({section.title})"
@@ -241,14 +245,35 @@ def clade_keys(
                    for e in entries if not HEX.fullmatch(e["colour"])]  # fmt: skip
         classes = {c["class"]: c for c in doc[section.clade_key].get("uncoloured_classes", [])}
         errors += _class_problems(where, section, classes)
+        counted = {e["colour"]: e for e in doc[section.clade_key].get("catch_all_unkeyed", [])}
         placed: Counter[str] = Counter()  # dots the placed figures draw, by uncoloured class
+        placed_catch_all: Counter[str] = Counter()  # by fill, over the placed figures
         for _, cells in section.pages(cfg.months()):
             for slot in (c for c in cells if c is not None):
-                for loc in figs[slot].figure.doc.get("geo", {}).get("locations", []):
-                    errors += _dot_problems(slot, loc["points"], colours, classes, section)
+                geo = figs[slot].figure.doc.get("geo", {})
+                drawn_catch_all: Counter[str] = Counter()
+                for loc in geo.get("locations", []):
+                    errors += _dot_problems(slot, loc["points"], colours, classes, section,
+                                            set(counted))  # fmt: skip
                     for dot in loc["points"]:
                         if dot.get("uncoloured"):
                             placed[dot["uncoloured"]] += dot["count"]
+                        if _is_catch_all(dot):
+                            drawn_catch_all[dot["color"]] += dot["count"]
+                for fill, entry in counted.items():
+                    month = geo.get("month")
+                    want = entry["per_month"].get(month)
+                    if want != drawn_catch_all[fill]:
+                        errors.append(f"{slot}: {drawn_catch_all[fill]} unkeyed catch-all dot(s) "
+                                      f"drawn {fill}, the key counts {want} for month {month!r} "
+                                      "(a key from another geo build?)")  # fmt: skip
+                placed_catch_all.update(drawn_catch_all)
+        if counted:
+            catch_all[section.title] = [
+                {"colour": fill, "dots": e["window"], "dots_in_figures": placed_catch_all[fill],
+                 "per_month": e["per_month"]}
+                for fill, e in sorted(counted.items())
+            ]  # fmt: skip
         rows = [KeyRow(e["legend"], e["colour"][1:]) for e in reversed(entries)]
         # A class no dot in the window is drawn in has no row (00, 18 Oct 2026: a key row for
         # nothing, as "clade not defined (0 viruses)" on B/Vic, says nothing).
@@ -271,6 +296,8 @@ def clade_keys(
         "sections": {cfg.sections[i].title: cfg.sections[i].clade_key for i in shown},
         "uncoloured_classes": counts,  # dots per class over the window, per section
         "unkeyed": unkeyed,  # the classes drawn with no key row, per section (clade_key_unkeyed)
+        # a signature table's catch-all drawn with no key row, per section (Q618)
+        **({"catch_all_unkeyed": catch_all} if catch_all else {}),
     }  # fmt: skip
     return keys, record
 
@@ -311,15 +338,26 @@ def _class_problems(where: str, section: Section, classes: dict[str, Any]) -> li
     return errors
 
 
+def _is_catch_all(dot: dict[str, Any]) -> bool:
+    """A dot drawn by a signature table's unlabelled catch-all row: no clade, no class."""
+    return bool(dot.get("catch_all")) and dot.get("clade") is None and dot.get("uncoloured") is None
+
+
 def _dot_problems(
     slot: str, points: list[dict[str, Any]], colours: dict[str, str], classes: dict[str, Any],
-    section: Section,
+    section: Section, unkeyed_catch_all: Collection[str] = (),
 ) -> list[str]:  # fmt: skip
     """A figure's dots against the key: a clade in its colour, an uncoloured dot by its class
-    in that class's swatch."""
+    in that class's swatch, a catch-all dot only in a fill the key leaves unkeyed (Q618; its
+    count per figure is the caller's check)."""
     errors = []
     for dot in points:
         clade, colour = dot.get("clade"), dot["color"]
+        if _is_catch_all(dot):
+            if colour not in unkeyed_catch_all:
+                errors.append(f"{slot}: a catch-all dot drawn {colour} has no key row and the key "
+                              "does not leave it unkeyed (catch_all_unkeyed, Q618)")  # fmt: skip
+            continue
         if clade is not None:
             if colours.get(clade) != colour:
                 errors.append(f"{slot}: {clade!r} drawn {colour}, key has "

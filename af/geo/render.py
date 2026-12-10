@@ -70,6 +70,10 @@ class Look:
     # "ad-colour", AD's (by the drawn fill's colour value, a ring with no fill last, so
     # unsequenced dots go outside), or "largest-first", ae's and af's before 9 Dec 2026
     group_order: str = "ad-colour"
+    # a signature table's unlabelled catch-all row drawn with no key row (Q618, 10 Dec 2026):
+    # a V round's shipped key has none, so its dots are counted per figure in the key file
+    # (``catch_all_unkeyed``) and only those are let through by the report's key check
+    catch_all_unkeyed: bool = False
     outline_colour: str = "#a1a1a1"
     outline_width: float = 0.5  # ae: width / 1600
     uncoloured_edge: str = "#a0a0a0"

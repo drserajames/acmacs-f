@@ -229,7 +229,15 @@ def clade_key(
     drawn. ``uncoloured`` stays as their total. A round whose geo window first draws that third
     class needs words for it in its report section (``clade_key_classes``), or the report build
     refuses: it will not print a key line it has no words for.
+
+    A signature table's unlabelled catch-all dot has no key row unless the look leaves it unkeyed
+    (``catch_all_unkeyed``, Q618: a V round whose shipped key has no row for it). Then its dots
+    are listed by fill under ``catch_all_unkeyed`` with their count on every month's figure, 0
+    included, which is all the report's key check lets through; the setting on a slot that draws
+    none is an error (design rule 1).
     """
+    unkeyed_on = look is not None and look.catch_all_unkeyed
+    unkeyed: dict[str, Counter[str]] = {}  # catch-all fill -> dots per month
     per_label: dict[str, Counter[str]] = {}
     per_class: dict[str, Counter[str]] = {}
     drawn: dict[tuple[str, str], Counter[str]] = {}  # (label, drawn colour) -> dots per month
@@ -240,11 +248,16 @@ def clade_key(
         for location in period["locations"]:
             for point in location["points"]:
                 if point.get("catch_all"):
-                    raise ValueError(
-                        f"{doc.get('subtype')}: {point['count']} dot(s) drawn {point['color']} by "
-                        "the signature table's unlabelled catch-all row, which has no key row: "
-                        "give the catch-all its label (catch_all_label, Q618)"
-                    )
+                    if not unkeyed_on:
+                        raise ValueError(
+                            f"{doc.get('subtype')}: {point['count']} dot(s) drawn {point['color']} "
+                            "by the signature table's unlabelled catch-all row, which has no key "
+                            "row: give the catch-all its label (catch_all_label) or leave it "
+                            "unkeyed (the slot's catch_all_unkeyed, Q618)"
+                        )
+                    fill_months = unkeyed.setdefault(point["color"], Counter())
+                    fill_months[period["period"]] += point["count"]
+                    continue
                 if point.get("clade"):
                     pair = (point["clade"], point["color"])
                     drawn.setdefault(pair, Counter())[period["period"]] += point["count"]
@@ -265,6 +278,9 @@ def clade_key(
     unknown = sorted(set(per_label) - set(fills) - {UNCOLOURED_KEY})
     if unknown:
         raise ValueError(f"{doc.get('subtype')}: dots labelled {unknown} are not in the scheme")
+    if unkeyed_on and not unkeyed:
+        raise ValueError(f"{doc.get('subtype')}: catch_all_unkeyed is set and no dot is drawn by "
+                         "a catch-all row")  # fmt: skip
     if stray := sorted((c, f) for c, f in drawn if f not in fills[c]):
         raise ValueError(f"{doc.get('subtype')}: dots drawn in a fill no row of their label has: "
                          f"{stray}")  # fmt: skip
@@ -332,6 +348,21 @@ def clade_key(
             for cls in (NOT_SEQUENCED, CLADE_NOT_DEFINED, CLADE_NOT_IN_SCHEME)
             if cls != CLADE_NOT_IN_SCHEME or per_class.get(cls)
         ],
+        # the catch-all dots drawn with no key row (Q618), by fill, per month's figure
+        **(
+            {
+                "catch_all_unkeyed": [
+                    {
+                        "colour": fill,
+                        "per_month": {p["period"]: months[p["period"]] for p in doc["periods"]},
+                        "window": sum(months.values()),
+                    }
+                    for fill, months in sorted(unkeyed.items())
+                ]
+            }
+            if unkeyed_on
+            else {}
+        ),
         # dots left unpainted by clade evidence over the window, each with its warning
         "unpainted_clades": unpainted_records(unpainted, ", ".join(s.name for s in schemes)),
         # dots painted by tree placement alone over the window, flagged with its warning (Q183 b)
