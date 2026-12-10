@@ -41,6 +41,7 @@ from af.map.config import (
     TitlesConfig,
     VaccineChooseConfig,
     VaccineDisableConfig,
+    VaccineMarksFrom,
     WindowConfig,
 )
 from af.map.new_antigens import NewAntigenTier, OutlineGreys
@@ -147,6 +148,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             "maps",
             "vaccine_list",
             "vaccine_defaults",
+            "vaccine_marks_from",
             "colouring",
             "af_data",
             "figures",
@@ -237,6 +239,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
         raise ConfigError(f"{path}: vaccine_list (the curated list) is required")
     if "titles" not in data:
         raise ConfigError(f"{path}: [titles] (lab names and assay words in map titles) is required")
+    marks_from = _vaccine_marks_from(data, maps, base, str(path))
     if "figures" not in data:
         raise ConfigError(
             f"{path}: figures (the round's figures.toml, naming the font files) is required"
@@ -249,6 +252,7 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
             vaccine_defaults=_path(data["vaccine_defaults"], base)
             if "vaccine_defaults" in data
             else None,
+            vaccine_marks_from=marks_from,
             colouring=_colouring(data.get("colouring"), base),
             non_ferret_sera=data.get("non_ferret_sera", REPORT),
             af_data=_path(data["af_data"], base) if "af_data" in data else None,
@@ -275,6 +279,30 @@ def load_maps_config(path: Path) -> tuple[MapsConfig, Path]:
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
     return config, _path(data["vaccine_list"], base)
+
+
+def _vaccine_marks_from(
+    data: Mapping[str, Any], maps: list[MapConfig], base: Path, where: str
+) -> VaccineMarksFrom | None:
+    """``[vaccine_marks_from]``: round, reason, decided. The shipped marks replace af's own
+    selection, so a selection rule beside them would be ignored silently: refused instead."""
+    v = data.get("vaccine_marks_from")
+    if v is None:
+        return None
+    w = f"{where} [vaccine_marks_from]"
+    if not isinstance(v, Mapping):
+        raise ConfigError(f"{w}: expected a table with round, reason and decided")
+    _known(dict(v), {"round", "reason", "decided"}, w)
+    if missing := [k for k in ("round", "reason", "decided") if k not in v]:
+        raise ConfigError(f"{w}: missing {', '.join(missing)}")
+    if "vaccine_defaults" in data:
+        raise ConfigError(f"{w}: vaccine_defaults is af's own selection, unused with shipped marks")
+    if ruled := [m.folder for m in maps if m.vaccine_disable or m.vaccine_choose]:
+        raise ConfigError(
+            f"{w}: vaccine_disable/vaccine_choose on {', '.join(ruled)} would not be used with "
+            "shipped marks"
+        )
+    return VaccineMarksFrom(_path(v["round"], base), str(v["reason"]), _date(v["decided"], w))
 
 
 _COLOURING_PATHS = ("nomenclature", "sequence_pin", "chart_names")
