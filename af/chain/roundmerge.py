@@ -48,6 +48,13 @@ the relax, so the map is made with the bases they leave. merge.ace stays the cha
 step records what each rule changed, serum by serum, and the rules key the merge step (only when
 there are some, so a round without them keeps its steps).
 
+Titre overrides (`[titres] overrides = <file>`, af.chain.titre_overrides, Q605): the named hand
+edits a round made to a lab's own tables before merging them (one serum's titres below a value,
+or thresholded, made missing), read from a pinned file in the private data repo, applied to each
+listed table after the ferret-only policy and before the merge, counted per row. A row finding
+its serum in no listed table is refused when the file is read; the applicable rows key the merge
+step, and the file's hash is an input of the published version.
+
 The previous map alone: a `previous-simple` round may list no tables (`sources = []`), which maps
 the previous round's merged chart again from random starts, with any adjustments applied. That is
 what a round does when it keeps the previous round's tables and remakes the map (e.g. with
@@ -121,7 +128,7 @@ from typing import Any
 
 import numpy as np
 
-from af.chain import adjust, bridge, select
+from af.chain import adjust, bridge, select, titre_overrides
 from af.chain.adjust import ColumnBasisAdjustment
 from af.chain.backend import Optimiser, default_optimiser
 from af.chain.config import (
@@ -244,6 +251,8 @@ class RoundSettings:
     select: Selection = field(default_factory=Selection)
     # named column-basis adjustments (af.chain.adjust), applied after [[select.remove]]
     adjust_column_bases: list[ColumnBasisAdjustment] = field(default_factory=list)
+    # `[titres] overrides`: the data repo's file of named per-source titre edits (Q605)
+    titres: titre_overrides.TitreSettings = field(default_factory=titre_overrides.TitreSettings)
 
 
 @dataclass
@@ -269,6 +278,8 @@ class RoundMergeConfig:
     # dated from the previous map's first source on (none earlier can be in it)
     bridge_tables: list[TableRef] = field(default_factory=list)
     column_basis_adjustments: list[ColumnBasisAdjustment] = field(default_factory=list)
+    # the named titre edits applied to each listed table before the merge (None: the round has none)
+    titre_overrides: titre_overrides.OverrideSet | None = None
 
     @property
     def kind(self) -> Shape:
@@ -449,8 +460,30 @@ def load_round_config(
         tables_directory=s.tables.directory,
         column_basis_adjustments=list(s.adjust_column_bases),
     )
+    if s.titres.overrides is not None:
+        cfg.titre_overrides = _load_overrides(path, cfg, s.titres.overrides)
     _check_rules_match(path, cfg)
     return cfg
+
+
+def _load_overrides(
+    path: Path, cfg: RoundMergeConfig, overrides: Path
+) -> titre_overrides.OverrideSet:
+    """The rows for this round's table group, each checked against the listed tables as the merge
+    step will see them (after the ferret-only policy): a row that finds its serum in none of them
+    is refused here, before any relax is paid for. Read once per distinct table."""
+    try:
+        found = titre_overrides.load(overrides, cfg.dataset.rsplit("/", 1)[-1])
+        reports = [
+            titre_overrides.apply(found.rows, select.apply_sera_policy(cfg.sera_policy, c)[0])[1]
+            for c in (read_chart(p) for p in dict.fromkeys(t.path for t in cfg.sources))
+        ]
+        titre_overrides.check_matches(
+            found.rows, titre_overrides.total(reports, found.rows), str(path)
+        )
+    except titre_overrides.OverrideError as e:
+        raise ChainConfigError(f"{path}: {e}") from None
+    return found
 
 
 def _named_dates(chart: Chart) -> set[datetime.date]:
@@ -539,6 +572,7 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
             if cfg.column_basis_adjustments
             else {}
         ),
+        **({"titre_overrides": cfg.titre_overrides.to_json()} if cfg.titre_overrides else {}),
         "tables": [
             {
                 "position": k,
@@ -651,10 +685,14 @@ def _round_merge_step(
     """Merge the previous map (if any) and every listed table at once, check the sources, relax."""
     o, shape, view = cfg.options, cfg.kind, cfg.engine_view()
     previous = read_chart(previous_path) if previous_path is not None else None
-    tables, sera = [], {}
+    tables, sera, edits = [], {}, []
     for t in cfg.sources:  # each occurrence read and filtered alike: repeats merge as listed
         table, sera[t.table_id] = select.apply_sera_policy(cfg.sera_policy, read_chart(t.path))
+        if cfg.titre_overrides is not None:  # the hand edits, in the layer they belong to
+            table, edit = titre_overrides.apply(cfg.titre_overrides.rows, table)
+            edits.append(edit)
         tables.append(table)
+    override_record = _override_record(cfg, edits)
     charts = ([previous] if previous is not None else []) + tables
     labels = (["previous"] if previous is not None else []) + [t.table_id for t in cfg.sources]
     report: MergeReport | None = None
@@ -759,6 +797,7 @@ def _round_merge_step(
             else {}
         ),
         **({"column_basis_adjustments": adjustments} if adjustments else {}),
+        **({"titre_overrides": override_record} if override_record else {}),
         "non_ferret_sera": sera,
         "acceptance": accepted,
     }
@@ -775,6 +814,20 @@ def _round_merge_step(
         diagnostics["group_moves"] = group_moves(chart, _loop(maps).get("groups"))
     record["diagnostics"] = diagnostics
     _write_step_record(directory, record, mapper)
+
+
+def _override_record(cfg: RoundMergeConfig, edits: list[list[dict]]) -> list[dict] | None:
+    """What each override row did over the listed tables: the distinct sera it matched, the tables
+    holding that serum and the titres it changed by condition. A row matching nothing is an error
+    unless optional (load_round_config checked; this guards the merge itself)."""
+    if cfg.titre_overrides is None:
+        return None
+    totals = titre_overrides.total(edits, cfg.titre_overrides.rows)
+    try:
+        titre_overrides.check_matches(cfg.titre_overrides.rows, totals, cfg.name)
+    except titre_overrides.OverrideError as e:
+        raise RoundMergeError(str(e)) from None
+    return totals
 
 
 def _previous_kept(cfg: RoundMergeConfig, previous: Chart | None) -> Chart | None:
@@ -914,6 +967,12 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
                 # the merge step's alone (step 0 is the previous map, untouched by the rules),
                 # and only when there are rules, so a round without them keeps its steps
                 **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
+                # the rows, not the file's path: a moved file, same decisions, remakes nothing
+                **(
+                    {"titre_overrides": cfg.titre_overrides.step_parameters()}
+                    if cfg.titre_overrides
+                    else {}
+                ),
                 **(
                     {
                         "column_basis_adjustments": [
