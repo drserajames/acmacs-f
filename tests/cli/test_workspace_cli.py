@@ -129,7 +129,9 @@ def test_tables_dry_runs_with_the_plan_and_an_edited_config_stops_the_go(
     runner = Recorder()
     assert af(w, "tables", runner=runner) == 0
     assert runner.commands == [[*command, "--dry-run"]]
-    go = _go_id(capsys.readouterr().out)
+    out = capsys.readouterr().out
+    assert "writes the store its config names: /elsewhere/store" in out
+    go = _go_id(out)
     assert af(w, "tables", "--go", go, runner=runner) == 0
     assert runner.commands[-1] == command
     (w["ws"] / "tables.toml").write_text("# edited\n")

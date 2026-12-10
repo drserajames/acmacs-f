@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import sys
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -185,6 +186,14 @@ def place(workspace: Workspace, words: Sequence[str], go: str | None, runner: Ru
     return 0
 
 
+def _named_store(config: Path) -> str:
+    """The tables config's own [paths] store, as written: it need not be the workspace's."""
+    try:
+        return str(tomllib.loads(Path(config).read_text())["paths"]["store"])
+    except (KeyError, TypeError, tomllib.TOMLDecodeError):
+        return "(none named: af.tables.update will refuse it)"
+
+
 def tables(workspace: Workspace, go: str | None, runner: Runner) -> int:
     config = workspace.config.paths.tables_config
     command = _module("af.tables.update", str(config))
@@ -192,6 +201,7 @@ def tables(workspace: Workspace, go: str | None, runner: Runner) -> int:
         "af tables\n"
         f"release {workspace.config.release}\n"
         f"config {config} sha256 {_sha256(config)}\n"
+        f"writes the store its config names: {_named_store(config)}\n"
         f"runs {' '.join(command[2:])}\n"
     )
     if not _plan_or_go(workspace, "tables", text, go):

@@ -18,7 +18,7 @@ def make_workspace(
     (r["store"] / "TEST-STORE").write_text("")
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "tables.toml").write_text("# the tables config af.tables.update reads\n")
+    (root / "tables.toml").write_text('[paths]\nstore = "/elsewhere/store"\n')
     (tmp_path / "o.toml").write_text("# a site file\n")
     extra = f'gisaid_extractor = "{tmp_path / "gx"}"\n' if extractor else ""
     (root / "af.toml").write_text(
