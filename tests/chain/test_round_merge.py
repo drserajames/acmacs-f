@@ -476,3 +476,126 @@ def test_an_id_the_directory_lacks_is_fatal_and_named(area):
     )  # fmt: skip
     with pytest.raises(ChainConfigError, match=rf"1 of 3 listed table ids are not in {directory}"):
         load(area, path)
+
+
+# ----------------------------------------------------------------------
+# the previous map alone, and column-basis adjustments (07, 10 Dec 2026)
+
+
+def _older_pipeline_previous(a):
+    """A previous map as an older pipeline's incremental merge leaves one: three layers, but two
+    sources, the first undated and holding the first two tables' layers (the map it merged onto)."""
+    _, refs = tables_from_store(a.root / "store", DATASET, a.root / "pre-inputs", set())
+    run_chain(ChainConfig("pre3", refs[:3], OPTS, seed=1), a.root / "pre3", StubOptimiser())
+    chart = read_chart(a.root / "pre3" / "pre3" / "steps" / "0002" / CHOSEN)
+    sources = chart.info["S"]
+    assert len(sources) == 3 == len(chart.titres.layers)
+    chart.info["S"] = [{k: v for k, v in sources[0].items() if k != "D"}, sources[2]]
+    path = a.root / "previous-older.ace"
+    write_chart(chart, path)
+    return path
+
+
+def lower(serum: str, by: float = 1.0) -> str:
+    return (
+        f'[[adjust_column_bases]]\nrule = "lower"\nby = {by}\nsera = [{json.dumps(serum)}]\n'
+        'reason = "test"\ndecided = "test"\n'
+    )
+
+
+REMOVE_FORCED = (
+    '[[adjust_column_bases]]\nrule = "remove_forced"\nreason = "test"\ndecided = "test"\n'
+)
+
+
+def test_the_previous_map_alone_is_mapped_again_in_one_step(area):
+    path = write_round(area, "alone", "previous-simple", [], 2, bridge=False)
+    cfg = load(area, path)
+    assert cfg.previous_only and cfg.previous_sources == 2
+    [step] = run(area, path)
+    record = json.loads((step.directory / "step.json").read_text())
+    assert record["table_id"] == area.previous.name and record["chosen"] == "scratch"
+    assert record["acceptance"]["passed"] and record["acceptance"]["previous_sources"] == 2
+    previous, merged = read_chart(area.previous), read_chart(step.directory / "merge.ace")
+    assert merged.projections == [] and merged.titres.table == previous.titres.table
+    doc = json.loads((area.root / "out" / "chain.json").read_text())
+    assert doc["complete"] and len(doc["steps"]) == 1
+
+
+def test_the_previous_map_alone_may_hold_more_layers_than_sources(area):
+    older = _older_pipeline_previous(area)
+    area.previous = older
+    path = write_round(area, "older", "previous-simple", [], 2, bridge=False)
+    cfg = load(area, path)
+    assert cfg.previous_sources == 2 and [t.table_id for t in cfg.engine_view().tables] == [tid(2)]
+    [step] = run(area, path)
+    accepted = json.loads((step.directory / "step.json").read_text())["acceptance"]
+    assert accepted["passed"] and accepted["sources"] == 2 and accepted["layers"] == 3
+
+
+def test_a_layer_count_other_than_the_sources_own_is_refused():
+    tables = [_chart(d) for d in ("20210115", "20210215")]
+    merged, _ = merge_many(tables, MergeOptions(merge_type=MergeType.SIMPLE))
+    merged.titres.layers = merged.titres.layers[:1]
+    assert not acceptance(merged, None, tables, ["a", "b"], 2)["passed"]
+
+
+def test_the_previous_map_alone_is_never_bridged(area):
+    path = write_round(area, "alone", "previous-simple", [], 2, bridge=True)
+    with pytest.raises(ChainConfigError, match="nothing to bridge"):
+        load(area, path)
+
+
+@pytest.mark.parametrize(
+    "shape, previous", [("tables-scratch", False), ("previous-incremental", True)]
+)
+def test_only_previous_simple_may_list_no_table(area, shape, previous):
+    path = write_round(area, "none", shape, [], 2, previous=previous, bridge=False)
+    with pytest.raises(ChainConfigError, match="lists no table"):
+        load(area, path)
+
+
+def test_a_merge_that_lowers_a_base_maps_with_it(area):
+    serum = read_chart(area.previous).sera[0].designation()
+    path = write_round(area, "low", "previous-simple", [], 2, bridge=False, extra=lower(serum))
+    [step] = run(area, path)
+    merged, chosen = read_chart(step.directory / "merge.ace"), read_chart(step.directory / CHOSEN)
+    before = np.asarray(merged.column_bases("none"), float)
+    after = np.asarray(chosen.column_bases("none", chosen.projections[0]), float)
+    assert after[0] == before[0] - 1.0 and np.array_equal(after[1:], before[1:])
+    [report] = json.loads((step.directory / "step.json").read_text())["column_basis_adjustments"]
+    assert report["rule"] == "lower" and report["sera_changed"] == 1
+    assert report["changed"] == [{"serum": serum, "before": before[0], "after": before[0] - 1.0}]
+    doc = json.loads((area.root / "out" / "chain.json").read_text())
+    assert doc["config"]["column_basis_adjustments"][0]["sera"] == [serum]
+
+
+def test_a_merge_without_adjustments_maps_with_the_merged_bases(area):
+    path = write_round(area, "plain", "previous-simple", [tid(2), tid(3)], 4)
+    step = run(area, path)[-1]
+    merged, chosen = read_chart(step.directory / "merge.ace"), read_chart(step.directory / CHOSEN)
+    assert np.array_equal(
+        np.asarray(chosen.column_bases("none", chosen.projections[0]), float),
+        np.asarray(merged.column_bases("none"), float),
+    )
+    record = json.loads((step.directory / "step.json").read_text())
+    assert "column_basis_adjustments" not in record
+    assert (
+        "column_basis_adjustments"
+        not in json.loads((area.root / "out" / "chain.json").read_text())["config"]
+    )
+
+
+def test_a_serum_matching_nothing_is_an_error_not_a_silent_no_op(area):
+    path = write_round(
+        area, "low", "previous-simple", [], 2, bridge=False, extra=lower("NO SUCH SERUM")
+    )
+    with pytest.raises(Exception, match="matches 0 sera"):
+        run(area, path)
+
+
+def test_adding_an_adjustment_remakes_the_merge_step_only(area):
+    plain = write_round(area, "r", "previous-simple", [tid(2), tid(3)], 4)
+    assert [r.reused for r in run(area, plain)] == [False, False]
+    adjusted = write_round(area, "r", "previous-simple", [tid(2), tid(3)], 4, extra=REMOVE_FORCED)
+    assert [r.reused for r in run(area, adjusted)] == [True, False]

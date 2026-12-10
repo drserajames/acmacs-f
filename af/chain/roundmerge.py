@@ -42,6 +42,23 @@ repeats of a table and not others. Each step records, per rule, the points remov
 of them each source (each listed occurrence, and the previous map) holds. Cell drops and
 sequence rules remain a chain's.
 
+Column bases (`[[adjust_column_bases]]`, af.chain.adjust): the named adjustments a merge_all map
+takes (`remove_forced`, `lower`), applied to the merged chart after `[[select.remove]]` and before
+the relax, so the map is made with the bases they leave. merge.ace stays the chart as merged; the
+step records what each rule changed, serum by serum, and the rules key the merge step (only when
+there are some, so a round without them keeps its steps).
+
+The previous map alone: a `previous-simple` round may list no tables (`sources = []`), which maps
+the previous round's merged chart again from random starts, with any adjustments applied. That is
+what a round does when it keeps the previous round's tables and remakes the map (e.g. with
+different column bases). Such a round has no step 0: a seed step exists to carry the previous
+map's identities and layout into what follows, and a map from random starts inherits neither, so
+the one step reads the previous map itself. Nor does it bridge (refused): there is nothing to pair.
+So the previous map need not date every layer, which an older pipeline's incremental map cannot
+(its first source is the map it merged onto, one undated source holding all that map's layers).
+`expected_sources` is the previous map's own source count; the engine's view holds the dataset's
+tables whose dates the previous map's sources name.
+
 Orientation IS baked into the coordinates, when the merge is seeded from a previous map:
 `[previous_chart] bake_transformation` defaults to True, so the seed step applies that map's
 stored transformation to its coordinates (af.chain.seed.bake_transformation, af.chain.engine).
@@ -89,9 +106,11 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime
 import functools
 import json
 import logging
+import re
 import shutil
 import sys
 from collections import Counter
@@ -102,7 +121,8 @@ from typing import Any
 
 import numpy as np
 
-from af.chain import bridge, select
+from af.chain import adjust, bridge, select
+from af.chain.adjust import ColumnBasisAdjustment
 from af.chain.backend import Optimiser, default_optimiser
 from af.chain.config import (
     ChainConfig,
@@ -222,6 +242,8 @@ class RoundSettings:
     # the ferret-only policy and `[[select.remove]]` (applied to the merged chart); drop_cell
     # and by_sequence are a chain's
     select: Selection = field(default_factory=Selection)
+    # named column-basis adjustments (af.chain.adjust), applied after [[select.remove]]
+    adjust_column_bases: list[ColumnBasisAdjustment] = field(default_factory=list)
 
 
 @dataclass
@@ -246,6 +268,7 @@ class RoundMergeConfig:
     # the store tables a bridge may pair with the previous map's layers: the dataset's tables
     # dated from the previous map's first source on (none earlier can be in it)
     bridge_tables: list[TableRef] = field(default_factory=list)
+    column_basis_adjustments: list[ColumnBasisAdjustment] = field(default_factory=list)
 
     @property
     def kind(self) -> Shape:
@@ -255,6 +278,11 @@ class RoundMergeConfig:
     def bridged(self) -> bool:
         return self.previous_chart is not None and self.previous_chart.bridge
 
+    @property
+    def previous_only(self) -> bool:
+        """The previous map alone, mapped again: no step 0 (module docstring)."""
+        return self.kind.previous and not self.sources
+
     def engine_view(self) -> ChainConfig:
         """The chain engine's view of this round: the previous map as a seeded chain's seed, so
         the engine's own step 0 and helpers serve unchanged. Its tables are the ones a bridge
@@ -262,7 +290,7 @@ class RoundMergeConfig:
         distinct = {t.table_id: t for t in self.sources}
         tables = (
             self.bridge_tables
-            if self.bridged
+            if self.bridged or not distinct  # the previous map alone: the tables it may hold
             else sorted(distinct.values(), key=lambda t: (t.date, t.suffix))
         )
         return ChainConfig(
@@ -337,8 +365,11 @@ def load_round_config(
             f"{path}: [tables] dataset {s.tables.dataset!r} is not this variant's"
             f" {dataset.rsplit('/', 1)[0]!r} (from its path)"
         )
-    if not s.tables.sources:
-        raise ChainConfigError(f"{path}: [tables] sources lists no table")
+    if not s.tables.sources and s.shape != "previous-simple":
+        raise ChainConfigError(
+            f"{path}: [tables] sources lists no table (only a previous-simple round, which maps"
+            " the previous map again, may list none)"
+        )
     options, starts = _options(path, s.options, shape.relax)
 
     tables_source: dict[str, str] | None
@@ -363,6 +394,21 @@ def load_round_config(
         assert s.previous_chart is not None
         if not s.previous.is_file():
             raise ChainConfigError(f"{path}: previous map missing: {s.previous}")
+    if s.previous is not None and not sources:
+        if s.previous_chart is not None and s.previous_chart.bridge:
+            raise ChainConfigError(
+                f"{path}: a round that lists no table maps the previous map alone: nothing to"
+                " bridge (bridge = false)"
+            )
+        held = _named_dates(read_chart(s.previous))
+        previous_sources = len(chart_sources(read_chart(s.previous)))
+        bridge_tables = [t for t in tables if t.date in held]
+        if not bridge_tables:
+            raise ChainConfigError(
+                f"{path}: no table is listed and none of {where}'s tables is dated as a source of"
+                " the previous map: nothing ties the map to the dataset it is published under"
+            )
+    elif s.previous is not None:
         try:
             dates = bridge.seed_layer_dates(
                 read_chart(s.previous), s.previous, s.previous_chart.source_dates_from
@@ -400,9 +446,23 @@ def load_round_config(
         remove=list(sel.remove),
         bridge_tables=bridge_tables,
         tables_directory=s.tables.directory,
+        column_basis_adjustments=list(s.adjust_column_bases),
     )
     _check_rules_match(path, cfg)
     return cfg
+
+
+def _named_dates(chart: Chart) -> set[datetime.date]:
+    """The dates a chart's sources name, where they name one (an older pipeline's first source,
+    the map it merged onto, names none)."""
+    out = set()
+    for s in chart_sources(chart):
+        digits = re.sub(r"\D", "", str(s.get("D", "")))[:8]
+        try:
+            out.add(datetime.datetime.strptime(digits, "%Y%m%d").date())
+        except ValueError:
+            continue
+    return out
 
 
 def _check_rules_match(path: Path, cfg: RoundMergeConfig) -> None:
@@ -473,6 +533,11 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
         "options": option_parameters(cfg.options),
         "non_ferret_sera": cfg.sera_policy.to_json(),
         **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
+        **(
+            {"column_basis_adjustments": [a.to_json() for a in cfg.column_basis_adjustments]}
+            if cfg.column_basis_adjustments
+            else {}
+        ),
         "tables": [
             {
                 "position": k,
@@ -502,7 +567,10 @@ def acceptance(
     merged: Chart, previous: Chart | None, tables: list[Chart], ids: list[str], expected: int
 ) -> dict[str, Any]:
     """Whether the merged chart's sources are the previous map's followed by each listed table's,
-    in order, one layer each, `expected` in all. Every mismatch is listed, not just the first."""
+    in order, `expected` in all, and its layers the previous map's own followed by each table's.
+    A previous map's source count need not be its layer count: an older pipeline's incremental
+    merge keeps the map it merged onto as one source holding all of that map's layers. Every
+    mismatch is listed, not just the first."""
     want = (chart_sources(previous) if previous is not None else []) + [
         s for t in tables for s in chart_sources(t)
     ]
@@ -519,8 +587,13 @@ def acceptance(
     problems = [f"{len(wrong)} source(s) differ from the configured list"] if wrong else []
     if len(got) != expected:
         problems.append(f"{len(got)} sources, expected {expected}")
-    if layers != len(got):
-        problems.append(f"{layers} titre layers for {len(got)} sources")
+    want_layers = sum(
+        len(chart_layers(c)) for c in ([previous] if previous is not None else []) + tables
+    )
+    if layers != want_layers:
+        problems.append(
+            f"{layers} titre layers, expected {want_layers} (the previous map's and each table's)"
+        )
     return {
         "passed": not problems,
         "expected_sources": expected,
@@ -584,8 +657,8 @@ def _round_merge_step(
     charts = ([previous] if previous is not None else []) + tables
     labels = (["previous"] if previous is not None else []) + [t.table_id for t in cfg.sources]
     report: MergeReport | None = None
-    if len(charts) == 1:
-        merged = charts[0]
+    if len(charts) == 1:  # a copy: the previous map alone keeps its own projections
+        merged = dataclasses.replace(charts[0], projections=[])
     else:
         merged, report = merge_many(charts, _merge_options(cfg))
     merged.projections = []
@@ -612,6 +685,9 @@ def _round_merge_step(
             cfg.name, cfg.remove, whole, list(zip(labels, charts, strict=True))
         )
         write_chart(merged, directory / "merge.ace")  # the chart the relax maps
+    adjustments: list[dict] = []
+    if cfg.column_basis_adjustments:  # merge.ace stays as merged (and selected), as merge_all's
+        merged, adjustments = adjust.apply(cfg.column_basis_adjustments, merged)
 
     arrays = scratch_arrays(merged, o)
     inputs = ([previous_path] if previous_path is not None else []) + [t.path for t in cfg.sources]
@@ -641,7 +717,8 @@ def _round_merge_step(
     shutil.copyfile(directory / f"{shape.relax}.ace", directory / CHOSEN)
     record: dict[str, Any] = {
         "index": index,
-        "table_id": ids[-1],
+        # the last source merged: the previous map's file when it is the only one, as step 0
+        "table_id": ids[-1] if ids else Path(str(cfg.previous)).name,
         "round_merge": {
             "shape": cfg.shape,
             "merge": shape.merge.value,
@@ -680,6 +757,7 @@ def _round_merge_step(
             if cfg.remove
             else {}
         ),
+        **({"column_basis_adjustments": adjustments} if adjustments else {}),
         "non_ferret_sera": sera,
         "acceptance": accepted,
     }
@@ -784,7 +862,9 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
         common["previous_chart"] = cfg.previous_chart.to_json()
     steps: list[Step] = []
     previous_chosen: Path | None = None
-    if cfg.previous is not None:
+    if cfg.previous_only:  # no step 0 (module docstring): the one step reads the previous map
+        previous_chosen = cfg.previous
+    elif cfg.previous is not None:
         d0 = step_dir(root, 0)
         # which store tables the previous map holds: the engine's own split, as for a chain
         split = seed_split(view) if cfg.bridged else None
@@ -833,6 +913,15 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
                 # the merge step's alone (step 0 is the previous map, untouched by the rules),
                 # and only when there are rules, so a round without them keeps its steps
                 **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
+                **(
+                    {
+                        "column_basis_adjustments": [
+                            a.to_json() for a in cfg.column_basis_adjustments
+                        ]
+                    }
+                    if cfg.column_basis_adjustments
+                    else {}
+                ),
             },
         )
     )
