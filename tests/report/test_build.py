@@ -831,6 +831,58 @@ def test_a_seeded_record_that_names_no_seed_is_refused(tmp_path: Path) -> None:
                                tmp_path / "m.json", deep=False)  # fmt: skip
 
 
+# af.chain.carry's record: the published version whose steps an extension carried (SEED is
+# replaced by that version's id; the same dataset, labx/m)
+CONTINUED = {"continued_from": {"adopted": 6, "plan": {"dataset": "labx/m", "version": "SEED"}}}
+
+
+def test_a_recorded_continuation_is_lineage_not_a_second_version(tmp_path: Path) -> None:
+    """An extension of a chain (continued_from, steps adopted) cites the version it continued,
+    on older tables: listed apart as continued, and neither it nor its tables count against the
+    one-version rule (11's ticket, 10 Dec 2026)."""
+    cfg, root, store, old, parent, new, extended = _seeded_chain(tmp_path, CONTINUED)
+    use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
+                                 tmp_path / "m.json", deep=False)  # fmt: skip
+    assert use.continuations == {parent: (extended, ["map/m1/all", "map/m2/all"])}
+    assert use.seeds == {}
+    assert extended in use.refs and new in use.refs
+    assert parent not in use.all_refs() and old not in use.all_refs()
+    assert use.to_json()["continuations"] == {
+        str(parent): {"into": str(extended), "slots": ["map/m1/all", "map/m2/all"]}
+    }
+    document = json.loads(
+        provenance.write_report_manifest(tmp_path / "m.json", use, "test").read_text()
+    )
+    assert document["continued"] == [
+        {
+            "store": parent.to_json(),
+            "into": extended.to_json(),
+            "slots": ["map/m1/all", "map/m2/all"],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"continued_from": {"adopted": 0, "plan": {"dataset": "labx/m", "version": "SEED"}}},
+        {"continued_from": {"adopted": 6, "plan": {"dataset": "laby/m", "version": "SEED"}}},
+        {"continued_from": {"adopted": 6, "plan": {"dataset": "labx/m", "version": "0" * 16}}},
+        {"continued_from": {"adopted": 6}},  # no plan
+        {"continued_from": {"adopted": True, "plan": {"dataset": "labx/m", "version": "SEED"}}},
+    ],  # fmt: skip
+)
+def test_an_older_version_cited_without_its_continuation_record_is_still_refused(
+    tmp_path: Path, record: dict[str, Any]
+) -> None:
+    """Nothing adopted, another dataset or version named, or no plan: the older version is a
+    genuinely different version of the chain under the figures, refused as before."""
+    cfg, root, store, *_ = _seeded_chain(tmp_path, record)
+    with pytest.raises(ProvenanceError, match=r"rest on different versions(.|\n)*chains/labx/m"):
+        build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
+                               tmp_path / "m.json", deep=False)  # fmt: skip
+
+
 @needs_latex
 def test_the_build_record_and_manifest_list_the_seed(tmp_path: Path) -> None:
     cfg, root, store, old, seed, new, seeded = _seeded_chain(tmp_path, SEEDED)

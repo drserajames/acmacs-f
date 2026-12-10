@@ -31,6 +31,14 @@ builder:
   is "seeded"); it is recorded as ``seeds`` and listed apart in the manifest, and is not followed
   upstream (its tables are the seed's inputs, not the figure's). Any other older version a chain
   cites is an input as before, under the one-version rule;
+- treats the version a chain was **continued from** as the chain's lineage, the same way:
+  af.chain.carry extends a published chain onto new tables by carrying its published steps
+  (``continued_from`` in chain.json) and cites that version among its inputs, an older version of
+  the same dataset on older tables. Only the exact record counts: ``continued_from.adopted`` > 0
+  and ``plan`` naming a version of the chain's own dataset that the chain cites. It is recorded
+  as ``continuations``, listed apart in the manifest (``continued``), must resolve, need not be
+  CURRENT, and is not followed upstream: the carried steps' tables are in the new version's own
+  tables input. Any other older version a chain cites stays an input under the one-version rule;
 - treats the version a tree was **relabelled from** as the tree's lineage, not as a second
   version: af.tree.relabel renames a published tree's clades at another clade pin (Q498:
   "relabel, never rebuild") and publishes the result into the same dataset, citing the source
@@ -146,6 +154,9 @@ class StoreUse:
     # version that records it and the slots resting on that chain: lineage, so neither in refs
     # nor followed upstream, and need not be CURRENT; it must resolve.
     seeds: dict[StoreRef, tuple[StoreRef, list[str]]] = field(default_factory=dict)
+    # The version each continued chain carried its steps from (:func:`recorded_continuation`)
+    # -> the chain version that records it and the slots resting on it: lineage, as a seed is.
+    continuations: dict[StoreRef, tuple[StoreRef, list[str]]] = field(default_factory=dict)
     # The version each relabelled tree was relabelled from (:func:`recorded_relabel`) -> the
     # relabel that records it and the slots resting on it: lineage, so not in refs and need not
     # be CURRENT, but followed upstream (the source is the tree build); it must resolve.
@@ -184,6 +195,12 @@ class StoreUse:
                 str(ref): {"into": str(into), "slots": slots}
                 for ref, (into, slots) in sorted(self.relabels.items(), key=lambda kv: str(kv[0]))
             },
+            "continuations": {
+                str(ref): {"into": str(into), "slots": slots}
+                for ref, (into, slots) in sorted(
+                    self.continuations.items(), key=lambda kv: str(kv[0])
+                )
+            },
         }
 
 
@@ -196,7 +213,8 @@ def write_report_manifest(path: Path, use: StoreUse, description: str) -> Path:
     ``pinned``: each older version reached only through pinned slots, with those slots, and
     ``compared``: each version a figure only compares with, with the slots that cite it, and
     ``seeded``: each version a drawn chain was seeded from, with that chain and its slots, and
-    ``relabelled``: each tree version a relabel was made from, with that relabel and its slots.
+    ``relabelled``: each tree version a relabel was made from, with that relabel and its slots,
+    and ``continued``: each chain version a continued chain carried its steps from, likewise.
 
     A snapshot names one version per dataset (af.store refuses repeats), so the pinned older
     versions sit beside ``refs``, not in it; together they are every version the report rests
@@ -220,6 +238,11 @@ def write_report_manifest(path: Path, use: StoreUse, description: str) -> Path:
         document["seeded"] = [
             {"store": ref.to_json(), "into": into.to_json(), "slots": slots}
             for ref, (into, slots) in sorted(use.seeds.items(), key=lambda kv: str(kv[0]))
+        ]
+    if use.continuations:
+        document["continued"] = [
+            {"store": ref.to_json(), "into": into.to_json(), "slots": slots}
+            for ref, (into, slots) in sorted(use.continuations.items(), key=lambda kv: str(kv[0]))
         ]
     if use.relabels:
         document["relabelled"] = [
@@ -370,6 +393,36 @@ def recorded_seed(store: Store, ref: StoreRef) -> StoreRef | None:
         )
     for up in upstream_refs(store, ref):
         if (up.kind, up.dataset, up.version) == ("chains", dataset, version):
+            return up
+    return None
+
+
+def recorded_continuation(store: Store, ref: StoreRef) -> StoreRef | None:
+    """The version of its own dataset that chain ``ref`` continued, exactly as recorded, or None.
+
+    af.chain.carry extends a published chain onto new tables: it adopts the published steps
+    (``continued_from.adopted`` of them) and makes only the new ones, and the version it carried
+    from (``continued_from.plan``) becomes an input. A report following inputs upstream would
+    find two versions of one chain under the figure, and the older one's older tables (11's
+    ticket, 10 Dec 2026: the Q614 CNIC extensions). That version is the chain's lineage. Only the
+    record counts: adopted > 0, and ``plan`` naming a version of this chain's own dataset that
+    its inputs cite. Anything short of that is not a continuation.
+    """
+    if ref.kind != "chains":
+        return None
+    path = store.resolve(ref) / CHAIN_RECORD
+    if not path.is_file():
+        return None
+    carried = json.loads(path.read_text()).get("continued_from")
+    if not isinstance(carried, dict):
+        return None
+    adopted, plan = carried.get("adopted"), carried.get("plan")
+    if not isinstance(adopted, int) or isinstance(adopted, bool) or adopted <= 0:
+        return None
+    if not isinstance(plan, dict) or plan.get("dataset") != ref.dataset:
+        return None
+    for up in upstream_refs(store, ref):
+        if (up.kind, up.dataset, up.version) == ("chains", ref.dataset, plan.get("version")):
             return up
     return None
 
@@ -571,6 +624,8 @@ def expand_upstream(
     exports: dict[StoreRef, StoreRef | None] = {}
     seeds: dict[StoreRef, StoreRef | None] = {}
     seeded: dict[StoreRef, tuple[StoreRef, set[str]]] = {}
+    carries: dict[StoreRef, StoreRef | None] = {}
+    continued: dict[StoreRef, tuple[StoreRef, set[str]]] = {}
     relabels: dict[StoreRef, StoreRef | None] = {}
     relabelled: dict[StoreRef, tuple[StoreRef, set[str]]] = {}
     seen: set[tuple[StoreRef, str, bool]] = set()
@@ -593,15 +648,21 @@ def expand_upstream(
         seed = seeds.get(ref)
         if seed is not None:
             seeded.setdefault(seed, (ref, set()))[1].add(slot)
+        if ref.kind == "chains" and ref not in carries:
+            carries[ref] = recorded_continuation(store, ref)
+        carried = carries.get(ref)
+        if carried is not None:
+            continued.setdefault(carried, (ref, set()))[1].add(slot)
         if ref.kind == "trees" and ref not in relabels:
             relabels[ref] = recorded_relabel(store, ref)
         parent = relabels.get(ref)
         if parent is not None:
             relabelled.setdefault(parent, (ref, set()))[1].add(slot)
             queue.append((parent, slot, True))
-        skip = (label_only, seed, parent)
+        skip = (label_only, seed, parent, carried)
         queue.extend((up, slot, False) for up in upstream_refs(store, ref) if up not in skip)
     use.seeds = {seed: (into, sorted(slots)) for seed, (into, slots) in seeded.items()}
+    use.continuations = {c: (into, sorted(slots)) for c, (into, slots) in continued.items()}
     use.relabels = {p: (into, sorted(slots)) for p, (into, slots) in relabelled.items()}
     use.pinned_resolved_by_current = []
     chosen, use.pinned_versions = one_version_each(
@@ -628,7 +689,9 @@ def check_against_store(
         raise ProvenanceError(f"{len(problems)} store problem(s):\n  " + "\n  ".join(problems))
     pinned = {slot for slot, r in figs.items() if r.pinned}
     expand_upstream(use, store, pinned, export_records)
-    problems = check_refs(store, [*use.all_refs(), *use.seeds, *use.relabels], deep=deep)
+    problems = check_refs(
+        store, [*use.all_refs(), *use.seeds, *use.continuations, *use.relabels], deep=deep
+    )
     for ref in use.refs:
         try:
             current = store.current(ref.kind, ref.dataset)
