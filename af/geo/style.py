@@ -33,6 +33,14 @@ Reverting is one line: ``placement = "piles"`` (recorded as such in every figure
 ``placement`` key at all (drawn and recorded exactly as before). The ``lattice_*`` keys are
 required with ``"lattice"`` and an error without it (design rule 1).
 
+One setting is the round's, not a slot's: what a dot is (Q647, 10 Dec 2026). It sits in
+``[geo]`` itself, before the slot tables:
+
+    [geo]
+    dot_rule = "preparation"   # AD/ae's rule: one dot per preparation, as shipped (V rounds)
+                               # or "virus": af's, one per virus, egg and cell merged (Sarah,
+                               # 7 Oct 2026); absent is "virus", as before Q647
+
 Every other key is required and an unknown one is an error (design rule 4: no silent
 defaults), as is a slot drawn with no table or a table for a slot not drawn (rule 1), and a look
 whose two kinds of uncoloured dot would draw alike (Sarah, Q215: they are keyed on different
@@ -50,7 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from af.geo.placement import LATTICE, ORDERS, PILES, RULES, Placement
-from af.geo.records import CLADE_NOT_DEFINED, NOT_SEQUENCED
+from af.geo.records import CLADE_NOT_DEFINED, NOT_SEQUENCED, DotRule
 from af.geo.render import GROUP_ORDERS, PACKINGS, Look, uncoloured_style
 
 KEYS = (
@@ -62,6 +70,9 @@ OPTIONAL_KEYS = ("group_order", "catch_all_unkeyed")
 PLACEMENT_KEYS = ("placement", "lattice_pitch", "lattice_order", "lattice_reserve_point",
                   "lattice_max_move")  # fmt: skip
 LATTICE_REQUIRED = ("lattice_pitch", "lattice_order", "lattice_reserve_point")
+# [geo]'s own settings, beside the [geo.<slot>] tables (Q647)
+SETTINGS = ("dot_rule",)
+DOT_RULES = {rule.value: rule for rule in DotRule}
 UNLIKE = (NOT_SEQUENCED, CLADE_NOT_DEFINED)  # keyed on different lines, so drawn apart
 WIDTHS = ("coloured_edge_width", "uncoloured_edge_width", "clade_not_defined_edge_width")
 _COLOUR = re.compile(r"#[0-9a-fA-F]{6}")
@@ -84,14 +95,33 @@ def read_geo_placements(path: Path, slots: Collection[str]) -> dict[str, Placeme
     return {slot: _placement(path, slot, tables[slot]) for slot in sorted(slots)}
 
 
-def _tables(path: Path, slots: Collection[str]) -> dict[str, Any]:
+def read_geo_dot_rule(path: Path) -> DotRule:
+    """What one dot is, for every slot (``[geo] dot_rule``, Q647): one per preparation, AD/ae's
+    rule and the shipped reports', or one per virus, af's; absent is af's, as before Q647."""
+    value = _geo(path).get("dot_rule", DotRule.VIRUS.value)
+    if not isinstance(value, str) or value not in DOT_RULES:
+        raise GeoStyleError(f"{path} [geo]: dot_rule {value!r}: one of {sorted(DOT_RULES)}")
+    return DOT_RULES[value]
+
+
+def _geo(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise GeoStyleError(f"figure-style file not found: {path}")
     with path.open("rb") as f:
         doc = tomllib.load(f)
-    tables = doc.get("geo")
-    if not isinstance(tables, dict):
+    geo = doc.get("geo")
+    if not isinstance(geo, dict):
         raise GeoStyleError(f"{path}: no [geo.<slot>] tables")
+    if unknown := sorted(
+        k for k, v in geo.items() if not isinstance(v, dict) and k not in SETTINGS
+    ):
+        raise GeoStyleError(f"{path} [geo]: unknown setting(s) {unknown}; known: {list(SETTINGS)}")
+    return geo
+
+
+def _tables(path: Path, slots: Collection[str]) -> dict[str, Any]:
+    geo = _geo(path)
+    tables = {k: v for k, v in geo.items() if k not in SETTINGS}
     if missing := sorted(set(slots) - set(tables)):
         raise GeoStyleError(f"{path}: no [geo.<slot>] table for drawn slots {missing}")
     if unused := sorted(set(tables) - set(slots)):

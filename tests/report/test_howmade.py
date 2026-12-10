@@ -736,6 +736,21 @@ def test_a_geo_slot_note_reads_every_fact_from_its_month_figures(tmp_path: Path)
     assert "another subtype's" not in text  # the build's record for the other slots
 
 
+def test_a_geo_note_drawn_per_preparation_says_nothing_was_merged(tmp_path: Path) -> None:
+    """AD/ae's rule (Q647): no merges are recorded, and that is not a gap in the note."""
+    store, refs = _geo_store(tmp_path)
+    figure = _geo_figure(refs, "2026-01", full=True)
+    figure["provenance"] |= {"dot_rule": "preparation", "merges": {}, "merged_preparations": {}}
+    drawn_by = {"commit": "fedcba9876543210", "dirty": False}
+    note = howmade.geo_note("x1", [figure], store, [_geo_row("2026-01")], drawn_by, CLADE_KEY)
+    text = "\n".join(note.lines)
+    assert note.missing == [], note.missing
+    assert "One dot per preparation; dots drawn in 1 month(s): 2026-01 3" in text
+    assert "Preparations are not merged: each is its own dot" in text
+    assert "Not drawn: 7 preparations with no collection date" in text
+    assert "viruses in the window" not in text
+
+
 def test_a_geo_note_names_each_unkeyed_class_its_reason_and_its_dots(tmp_path: Path) -> None:
     """A class left out of the key that was drawn reads differently from one that never occurred
     (Sarah, Q412)."""
