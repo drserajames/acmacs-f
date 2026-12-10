@@ -8,7 +8,8 @@ importing :mod:`af` never needs ae.
 
 ae semantics reproduced here, cited so they can be checked:
 
-- a point is hidden when its baked plot-spec entry has ``"+": false`` (ae ``-reset`` ``"-": true``);
+- a point is hidden when its baked plot-spec entry has ``"+": false`` (ae ``-reset`` ``"-": true``),
+  or size ``"s"`` 0: the page draws such a point as a circle of radius 0, which paints nothing;
 - a point with no coordinates (disconnected) is not drawn;
 - drawn coordinates are the layout times the stored 2x2 ``t = [a, b, c, d]``:
   ``x' = a*x + c*y``, ``y' = b*x + d*y`` (ae cc/chart/v3/transformation.hh:189-193);
@@ -144,6 +145,19 @@ def absolute_viewport(xy: list[list[float] | None], v: list[float] | None) -> li
     return [cx - rx / 2, cy - ry / 2, rx, ry]
 
 
+def drawn(plot: dict[str, Any], xy: list[float] | None) -> bool:
+    """Whether the shipped page paints this point, antigen or serum alike.
+
+    ``"+": false`` hides it, and so does size ``"s"`` 0, which is how the shipped styles hide some
+    vaccine rows: the "+" flag alone counted those as drawn, so a comparison saw them as points
+    only the reference had. Measured on the 54 shipped Feb 2026 map pages: each size-0 row is
+    written as a path whose control points are all 0 (filled, or filled and stroked with the
+    default butt cap: nothing painted, ISO 32000-1 8.5.3.2), and no other point is. A point
+    with no size keeps ae's default, 1, and is drawn.
+    """
+    return plot.get("+", True) is not False and float(plot.get("s", 1.0)) > 0 and xy is not None
+
+
 def passage_class(entry: dict[str, Any]) -> str | None:
     """af's rule (:func:`af.map.vaccines.passage_class`), applied to the shipped chart's passage.
 
@@ -235,7 +249,7 @@ def map_i7(
             # and same isolation date, separated by this field and by nothing else in the I7.
             "passage": entry.get("P"),
             "date": entry.get("D"), "xy": None if p is None else [p[0], -p[1]],  # y up (Q105)
-            "shown": plot.get("+", True) is not False and p is not None,
+            "shown": drawn(plot, p),
             "in_viewport": inside, "colour": colour, "clade": labels.get(colour),
             "greyed": any(attrs.get(key) and colour == fill for key, fill in grey_rules.items()),
             "vaccine": bool(attrs.get("V")),

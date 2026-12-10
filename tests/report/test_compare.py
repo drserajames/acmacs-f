@@ -492,6 +492,22 @@ def test_loose_matching_ignores_spelling_but_keeps_distinct_points_apart() -> No
     )
 
 
+def test_reference_point_drawn_needs_the_flag_a_size_and_coordinates() -> None:
+    from af.report.compare.reference_ae import drawn
+
+    xy = [1.0, 2.0]
+    # Size 0 is not drawn, whatever the flag: the shipped page paints a radius-0 circle.
+    assert drawn({"s": 0}, xy) is False
+    assert drawn({"s": 0.0, "+": True}, xy) is False
+    # A sized point is still drawn: tiny dots, ordinary points, vaccine marks, a serum's 6.
+    for size in (0.2, 1, 4.0, 60):
+        assert drawn({"s": size}, xy) is True
+    assert drawn({}, xy) is True  # no size: ae's default 1
+    # The flag and the coordinates still decide on their own.
+    assert drawn({"s": 5, "+": False}, xy) is False
+    assert drawn({"s": 5}, None) is False
+
+
 def test_reference_passage_class_uses_the_af_rule() -> None:
     from af.report.compare.reference_ae import passage_class
 
