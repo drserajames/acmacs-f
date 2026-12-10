@@ -409,6 +409,7 @@ def load_round_config(
                 " the previous map: nothing ties the map to the dataset it is published under"
             )
     elif s.previous is not None:
+        assert s.previous_chart is not None  # refused above when the shape takes a previous map
         try:
             dates = bridge.seed_layer_dates(
                 read_chart(s.previous), s.previous, s.previous_chart.source_dates_from
