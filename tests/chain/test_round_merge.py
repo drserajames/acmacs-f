@@ -599,3 +599,51 @@ def test_adding_an_adjustment_remakes_the_merge_step_only(area):
     assert [r.reused for r in run(area, plain)] == [False, False]
     adjusted = write_round(area, "r", "previous-simple", [tid(2), tid(3)], 4, extra=REMOVE_FORCED)
     assert [r.reused for r in run(area, adjusted)] == [True, False]
+
+
+# ----------------------------------------------------------------------
+# Q645: an undated previous map (more layers than sources) with listed tables
+
+
+@pytest.mark.parametrize("shape", ["previous-incremental", "previous-simple"])
+def test_an_unbridged_round_takes_an_undated_previous_map_by_its_sources(area, shape):
+    area.previous = _older_pipeline_previous(area)  # 2 sources, 3 layers
+    path = write_round(area, "older", shape, [tid(3), tid(4)], 4, bridge=False)
+    cfg = load(area, path)
+    assert cfg.previous_sources == 2
+    assert (
+        cfg.previous_undated is not None and "2 sources but 3 titre layers" in cfg.previous_undated
+    )
+    step0, last = run(area, path)
+    seeded = json.loads((step0.directory / "step.json").read_text())
+    assert seeded["source_dates_from"]["undated_layers"] == cfg.previous_undated
+    assert seeded["layers"] == {
+        "layers": 3,
+        "source_tables": 2,
+        "per_table": False,
+        "single_table": False,
+    }
+    accepted = json.loads((last.directory / "step.json").read_text())["acceptance"]
+    assert accepted["passed"] and accepted["sources"] == 4 and accepted["layers"] == 5
+    doc = json.loads((area.root / "out" / "chain.json").read_text())
+    assert doc["complete"] and doc["config"]["previous_undated"] == cfg.previous_undated
+
+
+def test_a_bridged_round_still_needs_a_date_per_layer(area):
+    area.previous = _older_pipeline_previous(area)
+    path = write_round(area, "older", "previous-incremental", [tid(3), tid(4)], 4, bridge=True)
+    with pytest.raises(
+        ChainConfigError, match="previous map's sources: .*2 sources but 3 titre layers"
+    ):
+        load(area, path)
+
+
+def test_a_dated_previous_map_keeps_its_step_record(area):
+    path = write_round(area, "dated", "previous-incremental", REPEATING, 6, bridge=False)
+    cfg = load(area, path)
+    assert cfg.previous_undated is None
+    step0, _ = run(area, path)
+    seeded = json.loads((step0.directory / "step.json").read_text())
+    assert seeded["source_dates_from"] == {"file": area.previous.name, "the_seed_itself": True}
+    doc = json.loads((area.root / "out" / "chain.json").read_text())
+    assert "previous_undated" not in doc["config"]

@@ -66,6 +66,14 @@ So the previous map need not date every layer, which an older pipeline's increme
 `expected_sources` is the previous map's own source count; the engine's view holds the dataset's
 tables whose dates the previous map's sources name.
 
+An undated previous map with listed tables (Q645, 10 Dec 2026): a `previous-incremental` or
+`previous-simple` round that lists tables normally reads one date per layer of the previous map.
+When those cannot be read -- an older pipeline's incremental map, or af's remake of one, whose
+first source holds many layers -- an UNBRIDGED round (`bridge = false`) takes the map by its
+source list instead, as the acceptance does: nothing pairs a table with a layer without a bridge.
+The reason is recorded (`previous_undated` in chain.json's config and in step 0). A bridged round,
+or one that names `source_dates_from`, still needs a date per layer and is refused.
+
 Orientation IS baked into the coordinates, when the merge is seeded from a previous map:
 `[previous_chart] bake_transformation` defaults to True, so the seed step applies that map's
 stored transformation to its coordinates (af.chain.seed.bake_transformation, af.chain.engine).
@@ -272,6 +280,10 @@ class RoundMergeConfig:
     previous: Path | None = None
     previous_chart: SeedChart | None = None
     previous_sources: int = 0
+    # Q645: why the previous map's layers cannot be dated one by one (an older pipeline's
+    # incremental map: its first source holds many layers), when an unbridged round takes it by
+    # its source list instead; None when every layer has a date
+    previous_undated: str | None = None
     remove: list[select.RemoveRule] = field(default_factory=list)  # on the merged chart
     tables_directory: Path | None = None  # [tables] directory, when the tables are read there
     # the store tables a bridge may pair with the previous map's layers: the dataset's tables
@@ -401,6 +413,7 @@ def load_round_config(
     sources = [by_id[tid] for tid in s.tables.sources]
 
     previous_sources, bridge_tables = 0, []
+    previous_undated: str | None = None
     if s.previous is not None:
         assert s.previous_chart is not None
         if not s.previous.is_file():
@@ -421,19 +434,29 @@ def load_round_config(
             )
     elif s.previous is not None:
         assert s.previous_chart is not None  # refused above when the shape takes a previous map
+        previous_chart = read_chart(s.previous)
         try:
             dates = bridge.seed_layer_dates(
-                read_chart(s.previous), s.previous, s.previous_chart.source_dates_from
+                previous_chart, s.previous, s.previous_chart.source_dates_from
             ).dates
         except bridge.BridgeError as e:
-            raise ChainConfigError(f"{path}: the previous map's sources: {e}") from None
-        previous_sources = len(dates)
-        bridge_tables = [t for t in tables if t.date >= min(dates)]
-        if s.previous_chart.bridge and not bridge.seed_split(dates, bridge_tables).in_seed:
-            raise ChainConfigError(
-                f"{path}: the previous map shares no table with {s.tables.dataset}: nothing to"
-                " bridge its identities through"
-            )
+            # Q645: without a bridge nothing pairs a table with a layer, so the previous map is
+            # taken by its source list, as a previous-simple round and the acceptance take it.
+            # A bridged round, or one that names `source_dates_from`, still needs a date per layer.
+            if s.previous_chart.bridge or s.previous_chart.source_dates_from is not None:
+                raise ChainConfigError(f"{path}: the previous map's sources: {e}") from None
+            previous_undated = str(e)
+            previous_sources = len(chart_sources(previous_chart))
+            held = _named_dates(previous_chart)
+            bridge_tables = [t for t in tables if t.date in held]
+        else:
+            previous_sources = len(dates)
+            bridge_tables = [t for t in tables if t.date >= min(dates)]
+            if s.previous_chart.bridge and not bridge.seed_split(dates, bridge_tables).in_seed:
+                raise ChainConfigError(
+                    f"{path}: the previous map shares no table with {s.tables.dataset}: nothing"
+                    " to bridge its identities through"
+                )
     total = previous_sources + len(sources)
     if total != s.acceptance.expected_sources:
         raise ChainConfigError(
@@ -455,6 +478,7 @@ def load_round_config(
         previous=s.previous,
         previous_chart=s.previous_chart,
         previous_sources=previous_sources,
+        previous_undated=previous_undated,
         remove=list(sel.remove),
         bridge_tables=bridge_tables,
         tables_directory=s.tables.directory,
@@ -553,6 +577,8 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
         # publish records it as an input, as it does a chain's seed
         "first_map": None if cfg.previous is None else str(cfg.previous),
         **({"previous_chart": cfg.previous_chart.to_json()} if cfg.previous_chart else {}),
+        # only a round whose previous map cannot be dated layer by layer has the key (Q645)
+        **({"previous_undated": cfg.previous_undated} if cfg.previous_undated else {}),
         # The previous map, named for a reader of this record. The seed step DOES bake that
         # map's transformation into the coordinates (module docstring, Q428 a); af.map does not
         # read this key, and orients a figure to the previous round instead.
@@ -930,11 +956,20 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
             Step(
                 name="step-0000",
                 action=_action(
-                    functools.partial(_first_step, view, mapper=mapper, split=split), d0
+                    functools.partial(
+                        _first_step, view, mapper=mapper, split=split, undated=cfg.previous_undated
+                    ),
+                    d0,
                 ),
                 inputs=inputs,
                 outputs=[Artefact(p, parse=_ace if p.suffix == ".ace" else _json) for p in outputs],
-                parameters={**common, "index": 0, "source": cfg.previous.name},
+                parameters={
+                    **common,
+                    "index": 0,
+                    "source": cfg.previous.name,
+                    # keys step 0 only when set, so a round whose layers are dated keeps its steps
+                    **({"previous_undated": cfg.previous_undated} if cfg.previous_undated else {}),
+                },
             )
         )
         previous_chosen = d0 / CHOSEN
