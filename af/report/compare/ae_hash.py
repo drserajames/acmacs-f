@@ -58,6 +58,29 @@ def sequences_under(store: Store, ref: StoreRef) -> list[StoreRef]:
     return sorted(set(found), key=str)
 
 
+def nearest_sequences(store: Store, ref: StoreRef) -> StoreRef:
+    """The sequences version nearest ``ref`` upstream (breadth first).
+
+    A relabelled tree names a newer sequences version than its source build rests on, so a tree
+    can rest on two (the Dec 2026 H3 report tree: the nearer one holds every leaf, the older one
+    lacked 1,003, and no shared leaf's hash differed). The nearer is the one its leaves were last
+    checked against. None, or two at the same distance, is an error. Kept apart from
+    af.tree.draw.ae_weekly's copy on purpose: this harness must not share code with what it checks.
+    """
+    from af.report.provenance import upstream_refs
+
+    level, seen = [ref], {ref}
+    while level:
+        found = sorted({r for r in level if r.kind == "sequences"}, key=str)
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise ValueError(f"{ref}: {len(found)} sequences versions at the same distance")
+        level = [u for r in level for u in upstream_refs(store, r) if u not in seen]
+        seen.update(level)
+    raise ValueError(f"{ref} rests on no sequences version")
+
+
 def leaf_hashes(
     store: Store, sequences: StoreRef, leaf_ids: Iterable[str]
 ) -> tuple[dict[str, str], int]:
@@ -83,7 +106,8 @@ def figure_hashes(
 
     A tree whose leaf ids are ``EPI_ISL_<n>|<accession>`` is matched by sequence, so the store is
     then required (missing inputs are fatal): the sequences are the single sequences version the
-    figure's tree version was built from. Returns the hashes and what they came from.
+    figure's tree version was built from (the nearest one: :func:`nearest_sequences`). Returns
+    the hashes and what they came from.
     """
     ids = [str(leaf["id"]) for leaf in doc["tree"]["leaves"] if leaf["shown"]]
     if not any(leaf_key(i) for i in ids):
@@ -95,9 +119,6 @@ def figure_hashes(
              if r.get("kind") == "trees"]  # fmt: skip
     if len(trees) != 1:
         raise ValueError(f"{doc.get('title')!r}: {len(trees)} tree store refs; exactly one needed")
-    sequences = sequences_under(store, trees[0])
-    if len(sequences) != 1:
-        raise ValueError(f"{trees[0]} rests on {len(sequences)} sequences versions; exactly one "
-                         "is needed to hash its leaves")  # fmt: skip
-    hashes, without = leaf_hashes(store, sequences[0], ids)
-    return hashes, {"sequences_version": str(sequences[0]), "leaves_without_sequence": without}
+    sequences = nearest_sequences(store, trees[0])
+    hashes, without = leaf_hashes(store, sequences, ids)
+    return hashes, {"sequences_version": str(sequences), "leaves_without_sequence": without}
