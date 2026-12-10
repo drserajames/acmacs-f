@@ -399,7 +399,7 @@ def test_a_catch_all_unkeyed_needs_a_signature_table_and_no_label(
 ) -> None:
     with pytest.raises(ValueError, match=r"catch_all_unkeyed on \['h3'\] .*--signature-table"):
         geo_build.build_geo(
-            Store.create(tmp_path / "store"), tmp_path, TABLES, tmp_path, coastline_file(tmp_path),
+            Store.create(tmp_path / "store"), tmp_path, tmp_path, TABLES, coastline_file(tmp_path),
             geo_build.Month(2021, 1), geo_build.Month(2021, 2), tmp_path / "f", tmp_path / "w",
             {"h3": "h3 test"}, {"A(H3N2)": "h3"}, _style(tmp_path, UNKEYED_LOOK), created=T0,
         )  # fmt: skip
