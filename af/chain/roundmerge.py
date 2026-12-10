@@ -48,6 +48,13 @@ the relax, so the map is made with the bases they leave. merge.ace stays the cha
 step records what each rule changed, serum by serum, and the rules key the merge step (only when
 there are some, so a round without them keeps its steps).
 
+Titre overrides (`[titres] overrides = <file>`, af.chain.titre_overrides, Q605): the named hand
+edits a round made to a lab's own tables before merging them (one serum's titres below a value,
+or thresholded, made missing), read from a pinned file in the private data repo, applied to each
+listed table after the ferret-only policy and before the merge, counted per row. A row finding
+its serum in no listed table is refused when the file is read; the applicable rows key the merge
+step, and the file's hash is an input of the published version.
+
 The previous map alone: a `previous-simple` round may list no tables (`sources = []`), which maps
 the previous round's merged chart again from random starts, with any adjustments applied. That is
 what a round does when it keeps the previous round's tables and remakes the map (e.g. with
@@ -58,6 +65,14 @@ So the previous map need not date every layer, which an older pipeline's increme
 (its first source is the map it merged onto, one undated source holding all that map's layers).
 `expected_sources` is the previous map's own source count; the engine's view holds the dataset's
 tables whose dates the previous map's sources name.
+
+An undated previous map with listed tables (Q645, 10 Dec 2026): a `previous-incremental` or
+`previous-simple` round that lists tables normally reads one date per layer of the previous map.
+When those cannot be read -- an older pipeline's incremental map, or af's remake of one, whose
+first source holds many layers -- an UNBRIDGED round (`bridge = false`) takes the map by its
+source list instead, as the acceptance does: nothing pairs a table with a layer without a bridge.
+The reason is recorded (`previous_undated` in chain.json's config and in step 0). A bridged round,
+or one that names `source_dates_from`, still needs a date per layer and is refused.
 
 Orientation IS baked into the coordinates, when the merge is seeded from a previous map:
 `[previous_chart] bake_transformation` defaults to True, so the seed step applies that map's
@@ -121,7 +136,7 @@ from typing import Any
 
 import numpy as np
 
-from af.chain import adjust, bridge, select
+from af.chain import adjust, bridge, select, titre_overrides
 from af.chain.adjust import ColumnBasisAdjustment
 from af.chain.backend import Optimiser, default_optimiser
 from af.chain.config import (
@@ -244,6 +259,8 @@ class RoundSettings:
     select: Selection = field(default_factory=Selection)
     # named column-basis adjustments (af.chain.adjust), applied after [[select.remove]]
     adjust_column_bases: list[ColumnBasisAdjustment] = field(default_factory=list)
+    # `[titres] overrides`: the data repo's file of named per-source titre edits (Q605)
+    titres: titre_overrides.TitreSettings = field(default_factory=titre_overrides.TitreSettings)
 
 
 @dataclass
@@ -263,12 +280,18 @@ class RoundMergeConfig:
     previous: Path | None = None
     previous_chart: SeedChart | None = None
     previous_sources: int = 0
+    # Q645: why the previous map's layers cannot be dated one by one (an older pipeline's
+    # incremental map: its first source holds many layers), when an unbridged round takes it by
+    # its source list instead; None when every layer has a date
+    previous_undated: str | None = None
     remove: list[select.RemoveRule] = field(default_factory=list)  # on the merged chart
     tables_directory: Path | None = None  # [tables] directory, when the tables are read there
     # the store tables a bridge may pair with the previous map's layers: the dataset's tables
     # dated from the previous map's first source on (none earlier can be in it)
     bridge_tables: list[TableRef] = field(default_factory=list)
     column_basis_adjustments: list[ColumnBasisAdjustment] = field(default_factory=list)
+    # the named titre edits applied to each listed table before the merge (None: the round has none)
+    titre_overrides: titre_overrides.OverrideSet | None = None
 
     @property
     def kind(self) -> Shape:
@@ -390,6 +413,7 @@ def load_round_config(
     sources = [by_id[tid] for tid in s.tables.sources]
 
     previous_sources, bridge_tables = 0, []
+    previous_undated: str | None = None
     if s.previous is not None:
         assert s.previous_chart is not None
         if not s.previous.is_file():
@@ -410,19 +434,29 @@ def load_round_config(
             )
     elif s.previous is not None:
         assert s.previous_chart is not None  # refused above when the shape takes a previous map
+        previous_chart = read_chart(s.previous)
         try:
             dates = bridge.seed_layer_dates(
-                read_chart(s.previous), s.previous, s.previous_chart.source_dates_from
+                previous_chart, s.previous, s.previous_chart.source_dates_from
             ).dates
         except bridge.BridgeError as e:
-            raise ChainConfigError(f"{path}: the previous map's sources: {e}") from None
-        previous_sources = len(dates)
-        bridge_tables = [t for t in tables if t.date >= min(dates)]
-        if s.previous_chart.bridge and not bridge.seed_split(dates, bridge_tables).in_seed:
-            raise ChainConfigError(
-                f"{path}: the previous map shares no table with {s.tables.dataset}: nothing to"
-                " bridge its identities through"
-            )
+            # Q645: without a bridge nothing pairs a table with a layer, so the previous map is
+            # taken by its source list, as a previous-simple round and the acceptance take it.
+            # A bridged round, or one that names `source_dates_from`, still needs a date per layer.
+            if s.previous_chart.bridge or s.previous_chart.source_dates_from is not None:
+                raise ChainConfigError(f"{path}: the previous map's sources: {e}") from None
+            previous_undated = str(e)
+            previous_sources = len(chart_sources(previous_chart))
+            held = _named_dates(previous_chart)
+            bridge_tables = [t for t in tables if t.date in held]
+        else:
+            previous_sources = len(dates)
+            bridge_tables = [t for t in tables if t.date >= min(dates)]
+            if s.previous_chart.bridge and not bridge.seed_split(dates, bridge_tables).in_seed:
+                raise ChainConfigError(
+                    f"{path}: the previous map shares no table with {s.tables.dataset}: nothing"
+                    " to bridge its identities through"
+                )
     total = previous_sources + len(sources)
     if total != s.acceptance.expected_sources:
         raise ChainConfigError(
@@ -444,13 +478,36 @@ def load_round_config(
         previous=s.previous,
         previous_chart=s.previous_chart,
         previous_sources=previous_sources,
+        previous_undated=previous_undated,
         remove=list(sel.remove),
         bridge_tables=bridge_tables,
         tables_directory=s.tables.directory,
         column_basis_adjustments=list(s.adjust_column_bases),
     )
+    if s.titres.overrides is not None:
+        cfg.titre_overrides = _load_overrides(path, cfg, s.titres.overrides)
     _check_rules_match(path, cfg)
     return cfg
+
+
+def _load_overrides(
+    path: Path, cfg: RoundMergeConfig, overrides: Path
+) -> titre_overrides.OverrideSet:
+    """The rows for this round's table group, each checked against the listed tables as the merge
+    step will see them (after the ferret-only policy): a row that finds its serum in none of them
+    is refused here, before any relax is paid for. Read once per distinct table."""
+    try:
+        found = titre_overrides.load(overrides, cfg.dataset.rsplit("/", 1)[-1])
+        reports = [
+            titre_overrides.apply(found.rows, select.apply_sera_policy(cfg.sera_policy, c)[0])[1]
+            for c in (read_chart(p) for p in dict.fromkeys(t.path for t in cfg.sources))
+        ]
+        titre_overrides.check_matches(
+            found.rows, titre_overrides.total(reports, found.rows), str(path)
+        )
+    except titre_overrides.OverrideError as e:
+        raise ChainConfigError(f"{path}: {e}") from None
+    return found
 
 
 def _named_dates(chart: Chart) -> set[datetime.date]:
@@ -520,6 +577,8 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
         # publish records it as an input, as it does a chain's seed
         "first_map": None if cfg.previous is None else str(cfg.previous),
         **({"previous_chart": cfg.previous_chart.to_json()} if cfg.previous_chart else {}),
+        # only a round whose previous map cannot be dated layer by layer has the key (Q645)
+        **({"previous_undated": cfg.previous_undated} if cfg.previous_undated else {}),
         # The previous map, named for a reader of this record. The seed step DOES bake that
         # map's transformation into the coordinates (module docstring, Q428 a); af.map does not
         # read this key, and orients a figure to the previous round instead.
@@ -539,6 +598,7 @@ def config_to_json(cfg: RoundMergeConfig) -> dict[str, Any]:
             if cfg.column_basis_adjustments
             else {}
         ),
+        **({"titre_overrides": cfg.titre_overrides.to_json()} if cfg.titre_overrides else {}),
         "tables": [
             {
                 "position": k,
@@ -651,10 +711,14 @@ def _round_merge_step(
     """Merge the previous map (if any) and every listed table at once, check the sources, relax."""
     o, shape, view = cfg.options, cfg.kind, cfg.engine_view()
     previous = read_chart(previous_path) if previous_path is not None else None
-    tables, sera = [], {}
+    tables, sera, edits = [], {}, []
     for t in cfg.sources:  # each occurrence read and filtered alike: repeats merge as listed
         table, sera[t.table_id] = select.apply_sera_policy(cfg.sera_policy, read_chart(t.path))
+        if cfg.titre_overrides is not None:  # the hand edits, in the layer they belong to
+            table, edit = titre_overrides.apply(cfg.titre_overrides.rows, table)
+            edits.append(edit)
         tables.append(table)
+    override_record = _override_record(cfg, edits)
     charts = ([previous] if previous is not None else []) + tables
     labels = (["previous"] if previous is not None else []) + [t.table_id for t in cfg.sources]
     report: MergeReport | None = None
@@ -759,6 +823,7 @@ def _round_merge_step(
             else {}
         ),
         **({"column_basis_adjustments": adjustments} if adjustments else {}),
+        **({"titre_overrides": override_record} if override_record else {}),
         "non_ferret_sera": sera,
         "acceptance": accepted,
     }
@@ -775,6 +840,20 @@ def _round_merge_step(
         diagnostics["group_moves"] = group_moves(chart, _loop(maps).get("groups"))
     record["diagnostics"] = diagnostics
     _write_step_record(directory, record, mapper)
+
+
+def _override_record(cfg: RoundMergeConfig, edits: list[list[dict]]) -> list[dict] | None:
+    """What each override row did over the listed tables: the distinct sera it matched, the tables
+    holding that serum and the titres it changed by condition. A row matching nothing is an error
+    unless optional (load_round_config checked; this guards the merge itself)."""
+    if cfg.titre_overrides is None:
+        return None
+    totals = titre_overrides.total(edits, cfg.titre_overrides.rows)
+    try:
+        titre_overrides.check_matches(cfg.titre_overrides.rows, totals, cfg.name)
+    except titre_overrides.OverrideError as e:
+        raise RoundMergeError(str(e)) from None
+    return totals
 
 
 def _previous_kept(cfg: RoundMergeConfig, previous: Chart | None) -> Chart | None:
@@ -877,11 +956,20 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
             Step(
                 name="step-0000",
                 action=_action(
-                    functools.partial(_first_step, view, mapper=mapper, split=split), d0
+                    functools.partial(
+                        _first_step, view, mapper=mapper, split=split, undated=cfg.previous_undated
+                    ),
+                    d0,
                 ),
                 inputs=inputs,
                 outputs=[Artefact(p, parse=_ace if p.suffix == ".ace" else _json) for p in outputs],
-                parameters={**common, "index": 0, "source": cfg.previous.name},
+                parameters={
+                    **common,
+                    "index": 0,
+                    "source": cfg.previous.name,
+                    # keys step 0 only when set, so a round whose layers are dated keeps its steps
+                    **({"previous_undated": cfg.previous_undated} if cfg.previous_undated else {}),
+                },
             )
         )
         previous_chosen = d0 / CHOSEN
@@ -914,6 +1002,12 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
                 # the merge step's alone (step 0 is the previous map, untouched by the rules),
                 # and only when there are rules, so a round without them keeps its steps
                 **({"select_remove": [r.to_json() for r in cfg.remove]} if cfg.remove else {}),
+                # the rows, not the file's path: a moved file, same decisions, remakes nothing
+                **(
+                    {"titre_overrides": cfg.titre_overrides.step_parameters()}
+                    if cfg.titre_overrides
+                    else {}
+                ),
                 **(
                     {
                         "column_basis_adjustments": [

@@ -126,6 +126,10 @@ def _inputs(config: dict[str, Any]) -> tuple[Input, ...]:
         inputs.extend(ExternalInput.of(Path(t["path"])) for t in config["tables"])
     if config.get("first_map"):
         inputs.append(ExternalInput.of(Path(config["first_map"])))
+    # the named titre edits (Q605): the data repo's file, pinned by its hash like the sera markers
+    overrides = config.get("titre_overrides")
+    if overrides:
+        inputs.append(ExternalInput.of(Path(overrides["path"])))
     # points left out by their sequence (af.chain.sequence_select): the pinned sequence versions
     by_sequence = config.get("select_by_sequence")
     if by_sequence:
