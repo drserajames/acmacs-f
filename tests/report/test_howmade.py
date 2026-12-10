@@ -751,6 +751,23 @@ def test_a_geo_note_drawn_per_preparation_says_nothing_was_merged(tmp_path: Path
     assert "viruses in the window" not in text
 
 
+def test_a_geo_note_placed_by_a_places_file_names_it(tmp_path: Path) -> None:
+    """Q655: a round's places file is named with its hash, and the viruses it does not name are
+    said to be missing from it, not from af's lookup."""
+    store, refs = _geo_store(tmp_path)
+    figure = _geo_figure(refs, "2026-01", full=True)
+    figure["provenance"]["places"] = {
+        "path": "/round/inputs/geo-places.tsv", "sha256": "ab" * 32, "names": 10, "locations": 4,
+        "names_asked": 9, "names_asked_not_in_file": 2,
+    }  # fmt: skip
+    drawn_by = {"commit": "fedcba9876543210", "dirty": False}
+    note = howmade.geo_note("x1", [figure], store, [_geo_row("2026-01")], drawn_by, CLADE_KEY)
+    text = "\n".join(note.lines)
+    assert note.missing == [], note.missing
+    assert "the round's places file gives it: geo-places.tsv (sha256 abababababab, 10 names" in text
+    assert "with no location the places file gives" in text
+
+
 def test_a_geo_note_names_each_unkeyed_class_its_reason_and_its_dots(tmp_path: Path) -> None:
     """A class left out of the key that was drawn reads differently from one that never occurred
     (Sarah, Q412)."""

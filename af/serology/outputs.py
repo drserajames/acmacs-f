@@ -46,6 +46,7 @@ from af.geo.colours import (
     DotStyle,
     dot_styles,
 )
+from af.geo.places import NamedPlaces
 from af.geo.records import DotRule, Month, geo_counts, to_i7
 from af.geo.signature_table import SignatureFile, legend_scheme, signature_styles
 from af.seq import locations
@@ -99,6 +100,7 @@ class OutputsReport:
     # where each location was drawn (the sequence workstream's lookup), for the same caller
     coordinates: Callable[[str], tuple[float, float] | None] | None = None
     geo_not_counted: dict[str, Any] = field(default_factory=dict)  # undated / no location
+    places: dict[str, object] = field(default_factory=dict)  # NamedPlaces.record(), Q655
     stat_unknown_region: dict[str, int] = field(default_factory=dict)
     lookup: dict[str, object] = field(default_factory=dict)
     location_tables: dict[str, str] = field(default_factory=dict)  # file -> sha256
@@ -135,6 +137,7 @@ def make_geo_and_stat(
     signature_rows: Mapping[str, str] | None = None,
     catch_all_label: str | None = None,
     empty_subtypes: Collection[str] = (),
+    places: NamedPlaces | None = None,
 ) -> OutputsReport:
     """Write ``geo/<st>-records.json`` and ``stat/`` for a window, and return each subtype's geo
     document for :mod:`af.geo.build` to draw. The pages are drawn there only, once, with the
@@ -145,6 +148,9 @@ def make_geo_and_stat(
     that reads no clade store at all. It needs ``matching``, and excludes the other two.
     ``catch_all_label``: the key's word for a table's unlabelled catch-all row (Q618), whose
     dots are otherwise drawn with no key row and refused by the key.
+
+    ``places``: the round's own place for each virus (Q655, :mod:`af.geo.places`) instead of the
+    location word of its name through ``location_tables``. Geo only: stat's regions are af's.
 
     ``empty_subtypes``: table subtypes drawn even when the window has no dots for them (blank
     maps, as ae drew an empty month), for a caller that expects a page whatever the data; any
@@ -190,11 +196,16 @@ def make_geo_and_stat(
         if matching is None:
             raise ValueError("colouring needs matching rules (af.seq.matching_rules)")
         style_of = _styles(store, con, preps, colouring, matching, report)
+    location_of = places.location_of if places is not None else locations.name_location
     geo = geo_counts(
-        preps, first, last, locations.name_location, dot_rule, style_of=style_of,
+        preps, first, last, location_of, dot_rule, style_of=style_of,
         class_of=_passage_classes(con) if dot_rule is DotRule.VIRUS else None,
     )  # fmt: skip
     report.geo_rule = dot_rule.value
+    if places is not None:
+        report.places = places.record()
+        if places.asked and not places.asked & places.location.keys():  # design rule 1
+            raise ValueError(f"{places.path} names none of the {len(places.asked)} viruses asked")
     report.geo_merges = {s: dict(c) for s, c in sorted(geo.merges.items())}
     report.geo_merged_preparations = dict(geo.merged_preparations)
     geo_dir = out_dir / "geo"
@@ -205,7 +216,7 @@ def make_geo_and_stat(
         report.geo_docs[subtype] = doc
         records = geo_dir / f"{prefix}-records.json"
         records.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        report.coordinates = lookup.coordinates
+        report.coordinates = places.coordinates if places is not None else lookup.coordinates
         report.files.append(records)
     report.geo_not_counted = {
         "undated": dict(geo.undated),

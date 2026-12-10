@@ -12,6 +12,7 @@ import pytest
 
 from af.clades.snapshot import CladeTablesSource
 from af.geo import build as geo_build
+from af.geo.places import NamedPlaces
 from af.geo.records import DotRule
 from af.map.colouring import StoreColours
 from af.map.style import ColourRow, ColourScheme
@@ -159,6 +160,22 @@ def test_the_rounds_dot_rule_reaches_the_dot_count(
     per_preparation = '[geo]\ndot_rule = "preparation"\n' + H3_LOOK
     _geo(tmp_path / "shipped", monkeypatch, seen=seen, tables=per_preparation)
     assert seen["dot_rule"] is DotRule.PREPARATION
+
+
+def test_the_rounds_places_file_reaches_the_dot_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q655: a round's ``[geo] places`` is read before the store and handed to the count; absent,
+    none (af's own location tables)."""
+    seen: dict[str, Any] = {}
+    _geo(tmp_path / "default", monkeypatch, seen=seen)
+    assert seen["places"] is None
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "geo-places.tsv").write_text("name\tlocation\tlatitude\tlongitude\nvirus-x\tX\t1\t2\n")
+    _geo(own, monkeypatch, seen=seen, tables='[geo]\nplaces = "geo-places.tsv"\n' + H3_LOOK)
+    assert isinstance(seen["places"], NamedPlaces)
+    assert seen["places"].location == {"virus-x": "X"}
 
 
 def test_geo_figures_carry_created_and_the_store_versions_read(

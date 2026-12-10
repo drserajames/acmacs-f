@@ -1034,12 +1034,19 @@ def _geo_dots(note: Note, figures: list[dict[str, Any]]) -> None:
             f"{sum(merges.values())} {subtype} viruses in the window, from {preps} "
             f"preparations; each virus's colour: {cases}"
         )
+    places = prov.get("places")
+    if places:  # Q655: the round's own place for each virus, not af's location tables
+        note.item(
+            f"Each virus placed as the round's places file gives it: {Path(places['path']).name} "
+            f"(sha256 {str(places['sha256'])[:12]}, {places['names']} names, "
+            f"{places['locations']} locations)"
+        )
     if "undated" in prov and "no_location" in prov:
         note.item(
             f"Not drawn: {prov['undated']} {'preparations' if per_preparation else 'viruses'} "
             "with no collection date (so in no month); "
-            f"{prov['no_location']} names in the window with no location the lookup "
-            "resolves"
+            f"{prov['no_location']} names in the window with no location "
+            + ("the places file gives" if places else "the lookup resolves")
         )
     else:
         note.item(

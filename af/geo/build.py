@@ -21,9 +21,10 @@ from typing import Any
 
 from af.clades.snapshot import CladeTablesError, CladeTablesSource
 from af.geo.figures import clade_key, write_geo_figures
+from af.geo.places import NamedPlaces
 from af.geo.records import Month, partial_title
 from af.geo.signature_table import read_signature_file
-from af.geo.style import read_geo_dot_rule, read_geo_looks, read_geo_placements
+from af.geo.style import read_geo_dot_rule, read_geo_looks, read_geo_placements, read_geo_places
 from af.map.colouring import StoreColours
 from af.map.config import ColouringConfig
 from af.seq.matching_rules import matching_rules
@@ -86,7 +87,9 @@ def build_geo(
     figure in the round's ``[fonts]`` (:func:`af.util.fonts.load_fonts`), as the maps are; the
     font files go into each figure's provenance. What one dot is comes from its ``[geo]
     dot_rule`` (:func:`af.geo.style.read_geo_dot_rule`, Q647): one per virus, af's rule, unless the
-    round asks for AD/ae's one per preparation; recorded as each figure's ``dot_rule``.
+    round asks for AD/ae's one per preparation; recorded as each figure's ``dot_rule``. Where a
+    dot goes is af's location tables unless ``[geo] places`` names the round's own file
+    (:mod:`af.geo.places`, Q655), recorded with its hash as the figure's ``places``.
     ``sequence_pin``: a past round's pin manifest (:mod:`af.seq.round_pin`), so its geo and stat
     count and colour only the sequence records that round held; its files join the matcher's
     provenance inputs, as the maps' do.
@@ -141,6 +144,8 @@ def build_geo(
                              "catch-all is either keyed under the label or unkeyed")  # fmt: skip
     placements = read_geo_placements(figure_config, set(slots.values()))
     dot_rule = read_geo_dot_rule(figure_config)  # Q647: V rounds per preparation, as shipped
+    places_file = read_geo_places(figure_config)  # Q655: V rounds where AD/ae placed them
+    places = NamedPlaces.read(places_file) if places_file is not None else None
     fonts = load_fonts(figure_config)
     with store.reading("geo-build", kinds=KINDS_READ, override=ignore_busy) as guard:
         colours = None
@@ -149,7 +154,7 @@ def build_geo(
                 store, af_data / "rules" / "locations", first, last, work,
                 dot_rule=dot_rule, matching=matching_rules(af_data, sequence_pin),
                 signatures=signature_file, signature_rows=signature_rows,
-                catch_all_label=catch_all_label, empty_subtypes=empty_ok,
+                catch_all_label=catch_all_label, empty_subtypes=empty_ok, places=places,
             )  # fmt: skip
         else:
             # the maps' one read of the join and the user's tables (design rule 6): a virus is
@@ -166,7 +171,7 @@ def build_geo(
             report = make_geo_and_stat(
                 store, af_data / "rules" / "locations", first, last, work,
                 dot_rule=dot_rule, store_colours=colours, schemes=schemes,
-                empty_subtypes=empty_ok,
+                empty_subtypes=empty_ok, places=places,
             )  # fmt: skip
     created = created or dt.datetime.now(dt.UTC)
     if created.tzinfo is None:
@@ -191,6 +196,7 @@ def build_geo(
         "colour_inputs": report.colour_inputs,
         "matching_inputs": report.matching_inputs,
         "location_tables": report.location_tables,
+        **({"places": report.places} if report.places else {}),
         "coastline": {"path": str(coastline), "sha256": sha256_path(coastline)},
         "figure_config": {"path": str(figure_config), "sha256": sha256_path(figure_config)},
         "fonts": fonts.inputs(),

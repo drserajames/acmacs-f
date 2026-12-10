@@ -13,6 +13,7 @@ from af.geo.style import (
     read_geo_dot_rule,
     read_geo_looks,
     read_geo_placements,
+    read_geo_places,
 )
 
 SHIPPED = """
@@ -201,6 +202,26 @@ def test_a_slot_may_leave_the_catch_all_unkeyed(tmp_path: Path) -> None:
     wrong = SHIPPED.replace("[geo.bvic]\n", '[geo.bvic]\ncatch_all_unkeyed = "yes"\n')
     with pytest.raises(GeoStyleError, match="catch_all_unkeyed 'yes': true or false"):
         read_geo_looks(_file(tmp_path, wrong), {"h3", "bvic"})
+
+
+def test_the_places_file_is_the_rounds_and_af_own_unless_named(tmp_path: Path) -> None:
+    """Q655: ``[geo] places`` names a file relative to the figure-style file; absent is None
+    (af's own location tables); a file that is not there, or a value that is not a name, is
+    an error, and the slot tables beside it read as they did."""
+    assert read_geo_places(_file(tmp_path, SHIPPED)) is None
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "geo-places.tsv").write_text("x")
+    named = SHIPPED.replace("[geo.h3]\n", '[geo]\nplaces = "inputs/geo-places.tsv"\n\n[geo.h3]\n')
+    assert read_geo_places(_file(tmp_path, named)) == tmp_path / "inputs" / "geo-places.tsv"
+    assert set(read_geo_looks(_file(tmp_path, named), {"h3", "bvic"})) == {"h3", "bvic"}
+    for wrong, message in (
+        ('places = "inputs/absent.tsv"', "places file not found"),
+        ("places = 1", "places 1: a file name"),
+        ('places = ""', "places '': a file name"),
+    ):
+        text = SHIPPED.replace("[geo.h3]\n", f"[geo]\n{wrong}\n\n[geo.h3]\n")
+        with pytest.raises(GeoStyleError, match=message):
+            read_geo_places(_file(tmp_path, text))
 
 
 def test_the_dot_rule_is_the_rounds_and_virus_unless_named(tmp_path: Path) -> None:

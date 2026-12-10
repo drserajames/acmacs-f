@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import pytest
 
 from af.clades.colours import ColourEntry, ColourScheme
+from af.geo.places import NamedPlaces
 from af.geo.records import Month
 from af.seq.matching_rules import matching_rules
 from af.serology.outputs import SubtypeColouring, make_geo_and_stat
@@ -165,6 +167,41 @@ def test_a_subtype_asked_for_is_drawn_blank_when_the_window_has_none(
     doc = report.geo_docs["B"]
     assert [p["period"] for p in doc["periods"]] == ["2021-01"]
     assert doc["periods"][0]["locations"] == [] and doc["undated"] == 0
+
+
+def test_a_rounds_places_file_places_geo_and_leaves_stat_alone(tmp_path: Path, syn: Any) -> None:
+    """Q655: with a places file, each virus is where the file puts it, a virus it does not name
+    has no location (never af's own guess), and stat still groups by af's location tables."""
+    store, tables = _roots(tmp_path, syn)
+    places_tsv = tmp_path / "places-own.tsv"
+    header = "name\tlocation\tlatitude\tlongitude\n"
+    places_tsv.write_text(f"{header}{syn.virus('EXAMPLETOWN', 1)}\tOTHERPORT\t-10.5\t30.25\n")
+    places = NamedPlaces.read(places_tsv)
+    out = tmp_path / "out"
+    report = make_geo_and_stat(
+        store, tables, Month(2021, 1), Month(2021, 1), out, identity_rules=syn.rules,
+        places=places,
+    )  # fmt: skip
+    january = report.geo_docs[H3]["periods"][0]
+    dots = {loc["name"]: sum(p["count"] for p in loc["points"]) for loc in january["locations"]}
+    assert dots == {"OTHERPORT": 1}
+    assert report.geo_not_counted["no_location"] == 1
+    assert report.coordinates is not None and report.coordinates("OTHERPORT") == (30.25, -10.5)
+    assert report.coordinates("EXAMPLETOWN") is None  # af's tables are not consulted for geo
+    assert report.places["names"] == 1 and report.places["names_asked_not_in_file"] == 1
+    assert report.places["sha256"] == places.sha256
+    cells = json.loads((out / "stat" / "stat.json").read_text())["cells"]
+    regions = {c["continent"]: c["count"] for c in cells
+               if c["measure"] == "antigens" and c["subtype"] == "all" and c["lab"] == "all"
+               and c["period"] == "all"}  # fmt: skip
+    assert regions == {"all": 2, "Example Continent": 1, "UNKNOWN": 1}
+    nobody = tmp_path / "places-nobody.tsv"
+    nobody.write_text("name\tlocation\tlatitude\tlongitude\nvirus-nobody\tX\t1\t2\n")
+    with pytest.raises(ValueError, match="names none of the 2 viruses asked"):
+        make_geo_and_stat(
+            store, tables, Month(2021, 1), Month(2021, 1), tmp_path / "out2",
+            identity_rules=syn.rules, places=NamedPlaces.read(nobody),
+        )  # fmt: skip
 
 
 def test_geo_colours_from_clade_store_and_scheme(tmp_path: Path, syn: Any) -> None:
