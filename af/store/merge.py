@@ -32,7 +32,7 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -328,6 +328,11 @@ def _same_entry(a: Path, b: Path) -> None:
             raise StoreError(f"cache entries differ: {pa} vs {pb}")
 
 
+def history_order(line: Mapping[str, Any]) -> tuple[str, str]:
+    """The order a merge writes HISTORY lines in: by ``created``, then by the line itself."""
+    return (str(line.get("created", "")), json.dumps(line, sort_keys=True))
+
+
 def _merge_history(
     stores: Sequence[Store], kind: str, dataset: str, report: DatasetReport
 ) -> list[dict[str, Any]]:
@@ -343,7 +348,7 @@ def _merge_history(
             else:
                 origin = str(store.root)
             lines.setdefault(json.dumps(line, sort_keys=True), (line, origin))
-    ordered = sorted(lines.items(), key=lambda item: (str(item[1][0].get("created", "")), item[0]))
+    ordered = sorted(lines.items(), key=lambda item: history_order(item[1][0]))
     merged: list[dict[str, Any]] = []
     published: set[str] = set()
     for _, (line, origin) in ordered:
