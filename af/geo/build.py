@@ -21,9 +21,9 @@ from typing import Any
 
 from af.clades.snapshot import CladeTablesError, CladeTablesSource
 from af.geo.figures import clade_key, write_geo_figures
-from af.geo.records import DotRule, Month, partial_title
+from af.geo.records import Month, partial_title
 from af.geo.signature_table import read_signature_file
-from af.geo.style import read_geo_looks, read_geo_placements
+from af.geo.style import read_geo_dot_rule, read_geo_looks, read_geo_placements
 from af.map.colouring import StoreColours
 from af.map.config import ColouringConfig
 from af.seq.matching_rules import matching_rules
@@ -84,7 +84,9 @@ def build_geo(
     ``figure_config``: the round's figure-style file, read before the store is. Each slot is
     drawn with its ``[geo.<slot>]`` look (:func:`af.geo.style.read_geo_looks`), and every
     figure in the round's ``[fonts]`` (:func:`af.util.fonts.load_fonts`), as the maps are; the
-    font files go into each figure's provenance.
+    font files go into each figure's provenance. What one dot is comes from its ``[geo]
+    dot_rule`` (:func:`af.geo.style.read_geo_dot_rule`, Q647): one per virus, af's rule, unless the
+    round asks for AD/ae's one per preparation; recorded as each figure's ``dot_rule``.
     ``sequence_pin``: a past round's pin manifest (:mod:`af.seq.round_pin`), so its geo and stat
     count and colour only the sequence records that round held; its files join the matcher's
     provenance inputs, as the maps' do.
@@ -138,13 +140,14 @@ def build_geo(
             raise ValueError(f"catch_all_unkeyed on {unkeyed} and a catch-all label: the "
                              "catch-all is either keyed under the label or unkeyed")  # fmt: skip
     placements = read_geo_placements(figure_config, set(slots.values()))
+    dot_rule = read_geo_dot_rule(figure_config)  # Q647: V rounds per preparation, as shipped
     fonts = load_fonts(figure_config)
     with store.reading("geo-build", kinds=KINDS_READ, override=ignore_busy) as guard:
         colours = None
         if signature_file is not None:
             report = make_geo_and_stat(
                 store, af_data / "rules" / "locations", first, last, work,
-                dot_rule=DotRule.VIRUS, matching=matching_rules(af_data, sequence_pin),
+                dot_rule=dot_rule, matching=matching_rules(af_data, sequence_pin),
                 signatures=signature_file, signature_rows=signature_rows,
                 catch_all_label=catch_all_label, empty_subtypes=empty_ok,
             )  # fmt: skip
@@ -162,7 +165,7 @@ def build_geo(
             )  # fmt: skip
             report = make_geo_and_stat(
                 store, af_data / "rules" / "locations", first, last, work,
-                dot_rule=DotRule.VIRUS, store_colours=colours, schemes=schemes,
+                dot_rule=dot_rule, store_colours=colours, schemes=schemes,
                 empty_subtypes=empty_ok,
             )  # fmt: skip
     created = created or dt.datetime.now(dt.UTC)

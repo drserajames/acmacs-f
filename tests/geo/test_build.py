@@ -12,6 +12,7 @@ import pytest
 
 from af.clades.snapshot import CladeTablesSource
 from af.geo import build as geo_build
+from af.geo.records import DotRule
 from af.map.colouring import StoreColours
 from af.map.style import ColourRow, ColourScheme
 from af.report import build as report_build
@@ -102,6 +103,7 @@ def _geo(
     sequence_pin: Path | None = None,
     rules_read: list[tuple[Any, ...]] | None = None,
     signatures: Path | None = None,
+    tables: str = H3_LOOK,
 ) -> tuple[Store, list[StoreRef], Path]:
     """Run build_geo over a test store, its reads stood in for: serology, h3 sequences and the
     h3 clades labelled from them, as StoreColours' join would have read them."""
@@ -141,10 +143,22 @@ def _geo(
     geo_build.build_geo(
         store, tmp_path, tmp_path, TABLES, coastline_file(tmp_path),
         geo_build.Month(2021, 1), geo_build.Month(2021, 2), figures, tmp_path / "work",
-        {"h3": "h3 test"}, {"A(H3N2)": "h3"}, _style(tmp_path), created=T0, cutoff=cutoff,
+        {"h3": "h3 test"}, {"A(H3N2)": "h3"}, _style(tmp_path, tables), created=T0, cutoff=cutoff,
         allow_empty=allow_empty, sequence_pin=sequence_pin, signatures=signatures,
     )  # fmt: skip
     return store, [serology, sequences, clades], figures
+
+
+def test_the_rounds_dot_rule_reaches_the_dot_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q647: a round's ``[geo] dot_rule`` decides what a dot is; absent, one per virus."""
+    seen: dict[str, Any] = {}
+    _geo(tmp_path / "default", monkeypatch, seen=seen)
+    assert seen["dot_rule"] is DotRule.VIRUS
+    per_preparation = '[geo]\ndot_rule = "preparation"\n' + H3_LOOK
+    _geo(tmp_path / "shipped", monkeypatch, seen=seen, tables=per_preparation)
+    assert seen["dot_rule"] is DotRule.PREPARATION
 
 
 def test_geo_figures_carry_created_and_the_store_versions_read(
