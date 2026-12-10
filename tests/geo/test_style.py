@@ -5,8 +5,15 @@ from pathlib import Path
 import pytest
 
 from af.geo.placement import LATTICE, PILES, Placement
+from af.geo.records import DotRule
 from af.geo.render import Look
-from af.geo.style import GeoStyleError, look_record, read_geo_looks, read_geo_placements
+from af.geo.style import (
+    GeoStyleError,
+    look_record,
+    read_geo_dot_rule,
+    read_geo_looks,
+    read_geo_placements,
+)
 
 SHIPPED = """
 [fonts]  # 08-maps' table: not geo's to read
@@ -194,3 +201,24 @@ def test_a_slot_may_leave_the_catch_all_unkeyed(tmp_path: Path) -> None:
     wrong = SHIPPED.replace("[geo.bvic]\n", '[geo.bvic]\ncatch_all_unkeyed = "yes"\n')
     with pytest.raises(GeoStyleError, match="catch_all_unkeyed 'yes': true or false"):
         read_geo_looks(_file(tmp_path, wrong), {"h3", "bvic"})
+
+
+def test_the_dot_rule_is_the_rounds_and_virus_unless_named(tmp_path: Path) -> None:
+    """Q647: ``[geo] dot_rule`` says what a dot is for every slot; absent is af's one per virus,
+    as before. The slot tables beside it read as they did."""
+    assert read_geo_dot_rule(_file(tmp_path, SHIPPED)) is DotRule.VIRUS
+    named = SHIPPED.replace("[geo.h3]\n", '[geo]\ndot_rule = "preparation"\n\n[geo.h3]\n')
+    assert read_geo_dot_rule(_file(tmp_path, named)) is DotRule.PREPARATION
+    assert set(read_geo_looks(_file(tmp_path, named), {"h3", "bvic"})) == {"h3", "bvic"}
+    assert read_geo_placements(_file(tmp_path, named), {"h3", "bvic"}) == {"h3": None, "bvic": None}
+    for wrong, message in (
+        ('dot_rule = "isolate"', "dot_rule 'isolate': one of"),
+        ("dot_rule = 1", "dot_rule 1: one of"),
+        ('dots = "virus"', r"unknown setting\(s\) \['dots'\]"),
+    ):
+        text = SHIPPED.replace("[geo.h3]\n", f"[geo]\n{wrong}\n\n[geo.h3]\n")
+        with pytest.raises(GeoStyleError, match=message):
+            read_geo_dot_rule(_file(tmp_path, text))
+        if "unknown" in message:  # the slot readers refuse it too
+            with pytest.raises(GeoStyleError, match=message):
+                read_geo_looks(_file(tmp_path, text), {"h3", "bvic"})

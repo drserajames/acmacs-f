@@ -1017,7 +1017,10 @@ def _geo_dots(note: Note, figures: list[dict[str, Any]]) -> None:
     _geo_cutoff(note, figures)
     subtype = prov.get("table_subtype")
     merges = (prov.get("merges") or {}).get(subtype) if subtype else None
-    if merges is None:
+    per_preparation = prov.get("dot_rule") == "preparation"
+    if per_preparation:  # AD/ae's rule (Q647): nothing is merged, so there are no merges to tell
+        note.item("Preparations are not merged: each is its own dot, coloured by its own sequence")
+    elif merges is None:
         note.item(
             note.gap(
                 "how each virus's preparations were merged",
@@ -1033,7 +1036,8 @@ def _geo_dots(note: Note, figures: list[dict[str, Any]]) -> None:
         )
     if "undated" in prov and "no_location" in prov:
         note.item(
-            f"Not drawn: {prov['undated']} viruses with no collection date (so in no month); "
+            f"Not drawn: {prov['undated']} {'preparations' if per_preparation else 'viruses'} "
+            "with no collection date (so in no month); "
             f"{prov['no_location']} names in the window with no location the lookup "
             "resolves"
         )
