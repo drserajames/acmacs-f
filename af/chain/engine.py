@@ -867,18 +867,36 @@ def _first_step(
     *,
     mapper: Mapper,
     split: bridge.SeedSplit | None = None,
+    undated: str | None = None,
 ) -> None:
+    """Step 0: the seed map (bridged when `split` is given), or the first table mapped.
+
+    `undated` (a round merge only, Q645; af.chain.roundmerge): why an UNBRIDGED seed's layers
+    cannot be dated one by one, e.g. an older pipeline's incremental map whose first source holds
+    many layers. Such a seed is taken by its source list: nothing pairs a table with a layer
+    without a bridge, so no per-layer date is needed, and the record says so."""
     optimiser = mapper.optimiser
     o = cfg.options
     if cfg.first_map and split is not None:
+        if undated is not None:
+            raise ChainError(f"{cfg.first_map}: a bridged seed needs one date per layer")
         _bridged_first_step(cfg, directory, split, mapper)
         return
     if cfg.first_map:
         chart = read_chart(cfg.first_map)
         if not chart.projections:
             raise ChainError(f"{cfg.first_map}: seed chart has no projections")
-        sd = seed_dates(cfg, chart)
-        chart, seed_record = _seed_layout(cfg, chart, len(sd.dates))
+        if undated is None:
+            sd = seed_dates(cfg, chart)
+            source_tables, dates_record = len(sd.dates), _dates_record(sd, cfg)
+        else:
+            source_tables = len(chart.info.get("S") or [chart.info])
+            dates_record = {
+                "file": Path(cfg.first_map).name,
+                "the_seed_itself": True,
+                "undated_layers": undated,
+            }
+        chart, seed_record = _seed_layout(cfg, chart, source_tables)
         write_chart(chart, directory / CHOSEN)
         record = {
             "index": 0,
@@ -888,7 +906,7 @@ def _first_step(
             # chain built on this same map, wherever the file now sits (af.chain.append)
             "source_sha256": sha256_path(Path(cfg.first_map)),
             "chosen": "seed",
-            "source_dates_from": _dates_record(sd, cfg),
+            "source_dates_from": dates_record,
             **seed_record,
         }
         record["diagnostics"] = step_diagnostics(chart, None, None, None, None, None, cfg)
