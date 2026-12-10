@@ -1970,7 +1970,7 @@ def shipped_vaccine_report(
 ) -> VaccineReport:
     """The shipped map's vaccine marks (af.map.shipped_vaccines). The vaccines it did not draw
     join ``hidden``; the styled chart is an input with its hash, and the counts per outcome
-    (marked, hidden_size_0, hidden_dot) are recorded and printed.
+    (marked, hidden_size_0, dot_unmarked) are recorded and printed.
 
     A marked vaccine is drawn even when one of the round's hides hides it: the shipped vaccine
     style shows its points explicitly, after the style hides, so the shipped page draws it. Each
