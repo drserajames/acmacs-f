@@ -22,6 +22,7 @@ from typing import Protocol, TypeVar
 
 from af.chart.sera import NON_FERRET_POLICIES, REPORT
 from af.clades.snapshot import CladeTablesSource
+from af.map.drawn import CARRIED, DRAWN_FRAMES
 from af.map.new_antigens import SUPPRESS_GREYS, NewAntigenTier, OutlineGreys
 from af.map.pins import PinnedChart
 
@@ -601,8 +602,16 @@ class Defaults:
     min_common_points: int = 50
     previous_round: Path | None = None
     orientation_reference: str = "previous-round"
+    # How each map's saved chart (af.map.drawn, Q648) stores its frame: "carried", as AD stores
+    # it (a transformation t, layout @ t = the drawn map), or "baked" (the drawn map itself).
+    drawn_frame: str = CARRIED
 
     def __post_init__(self) -> None:
+        if self.drawn_frame not in DRAWN_FRAMES:
+            raise ValueError(
+                f"defaults.drawn_frame {self.drawn_frame!r}: expected one of "
+                + ", ".join(DRAWN_FRAMES)
+            )
         if self.orientation_reference not in ORIENTATION_REFERENCES:
             raise ValueError(
                 f"defaults.orientation_reference {self.orientation_reference!r}: expected one of "
