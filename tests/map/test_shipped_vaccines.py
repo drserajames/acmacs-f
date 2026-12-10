@@ -196,6 +196,27 @@ def test_the_build_hides_what_the_shipped_map_did_not_draw(tmp_path: Path) -> No
     assert len(inputs["vaccine_marks"]["sha256"]) == 64
     assert decisions["vaccine_marks_from"]["counts"]["hidden_dot"] == 1
     assert decisions["vaccine_marks_from"]["style"] == STYLE
+    assert "shown_over_hides" not in decisions["vaccine_marks_from"]
+
+
+def test_a_marked_vaccine_is_drawn_over_a_round_hide_and_the_override_recorded(
+    tmp_path: Path,
+) -> None:
+    """The shipped vaccine style shows its marked points after the style hides, so a round hide
+    that hides a marked vaccine loses; a hide on an unmarked vaccine stays."""
+    config, _ = load_maps_config(write_config(tmp_path, marks_config(tmp_path)))
+    (cfg,) = config.maps
+    assert config.vaccine_marks_from is not None
+    write_styled(config.vaccine_marks_from.chart(cfg.folder), doc())
+    antigens = chart_antigens()
+    chart = Chart({}, antigens, [], Titres(empty_table(len(antigens), 0)))
+    hidden = {5: "a round hide", 4: "another round hide"}
+    decisions: dict[str, Any] = {}
+    report = shipped_vaccine_report(chart, cfg, config.vaccine_marks_from, hidden, {}, decisions)
+    assert [m.antigen for m in report.marks] == [5, 3]
+    assert sorted(hidden) == [1, 4] and hidden[4] == "another round hide"
+    (override,) = decisions["vaccine_marks_from"]["shown_over_hides"]
+    assert override["antigen"] == 5 and override["hide"] == "a round hide"
 
 
 def test_the_build_stops_when_the_styled_chart_is_missing(tmp_path: Path) -> None:
