@@ -189,6 +189,20 @@ def test_bad_arguments_print_the_usage():
     assert "usage: python -m af.tree.draw" in str(stop.value.code)
 
 
+@pytest.mark.parametrize("slot", [0, 1, 2, 3, 4])
+def test_an_unknown_option_is_refused_wherever_it_sits(tmp_path, published, slot):
+    """09, 9 Dec: a flag in a positional slot was taken as a path (in OUT's, the figures would be
+    drawn into a directory named after it, exit 0). It stops, names the flag, and writes nothing."""
+    root, ref = published
+    argv = [str(write_config(tmp_path, ref, "")), str(overrides(tmp_path)), "out", str(root)]
+    argv = [*argv[:slot], "--hide-year-only", *argv[slot:]] if slot < 4 else [*argv, "--frob"]
+    before = sorted(p.name for p in tmp_path.iterdir())
+    with pytest.raises(SystemExit) as stop:
+        main(argv)
+    assert stop.value.code != 0 and "unknown option(s) --" in str(stop.value.code)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
 def test_a_refused_row_stops_with_its_message(tmp_path, published):
     root, ref = published
     config = write_config(tmp_path, ref, 'sections = "none"\n')
