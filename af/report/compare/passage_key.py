@@ -116,7 +116,7 @@ def _steps(s: str) -> list[dict] | None:
             if name is None:
                 return None
             skip_space()
-            c = count()
+            found = count()
             skip_space()
             nt = note()
             skip_space()
@@ -124,8 +124,8 @@ def _steps(s: str) -> list[dict] | None:
             skip_space()
             if steps and steps[-1]["name"] == name:
                 steps[-1]["more"] = True
-            c = c if c is not None else ("" if name in _NO_COUNT else "?")
-            steps.append({"name": name, "count": c, "note": nt, "more": sep})
+            shown = found if found is not None else ("" if name in _NO_COUNT else "?")
+            steps.append({"name": name, "count": shown, "note": nt, "more": sep})
         else:
             c = count()
             if c is None:

@@ -66,3 +66,36 @@ def test_spelling_rows_pair_exactly_and_duplicates_stay_duplicates() -> None:
 def test_a_real_passage_difference_still_separates_rows() -> None:
     a = compare(_chart(["MDCK1"]), _chart(["MDCK2"]), lab="Example")["antigens"]
     assert (a["matched"], a["ref_only"], a["new_only"]) == (0, 1, 1)
+
+
+def test_letter_case_of_a_location_pairs_antigens_and_sera() -> None:
+    def chart(name: str) -> Chart:
+        table = [[Titre.parse("40")]]
+        return Chart(
+            info={},
+            antigens=[Antigen(f"B/{name}/7/2024", "MDCK1")],
+            sera=[Serum(f"B/{name}/7/2024", "F1/24")],
+            titres=Titres(table),
+        )
+
+    res = compare(chart("Exampleton"), chart("EXAMPLETON"), lab="Example")
+    assert res["antigens"]["matched_by"] == {"exact": 1}
+    assert res["sera"]["matched_by"] == {"exact": 1}
+
+
+def test_a_different_location_still_separates_rows_despite_case_folding() -> None:
+    a = compare(_chart(["MDCK1"]), _chart(["MDCK1"]), lab="Example")["antigens"]
+    assert a["matched"] == 1
+    other = Chart(
+        info={},
+        antigens=[Antigen("A(H3N2)/EXAMPLEVILLE/1/2020", "MDCK1")],
+        sera=[Serum("A(H3N2)/EXAMPLETOWN/1/2020", "F1")],
+        titres=Titres([[Titre.parse("40")]]),
+    )
+    b = compare(_chart(["MDCK1"]), other, lab="Example")["antigens"]
+    assert (b["matched"], b["ref_only"], b["new_only"]) == (0, 1, 1)
+
+
+def test_the_uncounted_marker_is_kept_on_both_sides() -> None:
+    assert passage_key("MDCK-MIX/MDCK1") == passage_key("MDCK-MIX?/MDCK1") == "MDCK-MIX?/MDCK1"
+    assert passage_key("MDCK-SIAT, SIAT1") == "MDCK-SIAT?/SIAT1"

@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from af.chart.ace import read_chart
-from af.chart.merge import chart_layers, serum_key
+from af.chart.merge import chart_layers
 from af.chart.model import Antigen, Chart, Layer, Serum
 from af.chart.titre import Titre, TitreType
 from af.map.build import chain_input_chart
@@ -64,12 +64,21 @@ RowKey = tuple[Any, ...]
 
 
 def antigen_key(a: Antigen) -> tuple:
-    """(name, annotations, reassortant, passage) with the passage in ae's spelling (Q661).
+    """(name, annotations, reassortant, passage) with the name's case folded and the passage in
+    ae's spelling (Q661).
 
     :func:`af.chart.merge.antigen_key` is the within-chart identity and keeps the text as written;
     this is the comparison's key only, on both sides, so ``MDCK1, SIAT1`` and ``MDCK1/SIAT1`` are
     one passage. Occurrences are still counted per key, so duplicates stay duplicates."""
-    return (a.name, " ".join(a.annotations), a.reassortant, passage_key(a.passage))
+    return (a.name.upper(), " ".join(a.annotations), a.reassortant, passage_key(a.passage))
+
+
+def serum_key(s: Serum) -> tuple:
+    """(name, annotations, reassortant, serum id) with the name's letter case folded (Q661).
+
+    ae upper-cases a location; af keeps the table's case. Only case is folded here: spelling and
+    punctuation are the fallback tiers' business, and everything else is compared as held."""
+    return (s.name.upper(), " ".join(s.annotations), s.reassortant, s.serum_id)
 
 
 CELL_CLASSES = ("equal", "numeric", "threshold", "ref_only", "new_only")
