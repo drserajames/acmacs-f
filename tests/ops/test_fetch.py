@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import shutil
 from pathlib import Path
@@ -169,3 +170,71 @@ def test_a_seeded_version_needs_its_seed_here(weekly, tmp_path, monkeypatch) -> 
     other = _laptop(tmp_path, name="other")
     staged = _fetch(weekly, tmp_path, seeded, "s3", dataset="h3/seeded")
     fetch.place(staged, other, marker="FIDELITY-STORE", allow_missing_inputs=True)
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+def test_a_place_that_would_leave_the_dataset_retired_writes_nothing(
+    weekly, tmp_path, monkeypatch
+) -> None:
+    """A retirement made here, after the site published the child, is not ended by placing the
+    child: refused before any write (it used to land the version, HISTORY and CURRENT, then
+    fail reading them), and the store is byte-identical."""
+    first = weekly["previous"]
+    second = _second_version(weekly, monkeypatch)
+    laptop = _laptop(tmp_path)
+    fetch.place(_fetch(weekly, tmp_path, first, "s1"), laptop, marker="FIDELITY-STORE")
+    Store.open(laptop).retire("trees", "h3/weekly", "test: retired here")
+    before = _files(laptop)
+    staged = _fetch(weekly, tmp_path, second, "s2")
+    with pytest.raises(fetch.FetchError, match="would still be retired.*Nothing written"):
+        fetch.place(staged, laptop, marker="FIDELITY-STORE")
+    assert _files(laptop) == before
+
+
+def _as_retired_then_published(
+    site: Store, kind: str, dataset: str, parent: str, child: str
+) -> None:
+    """Write into the site's HISTORY what a site writes when it retires a dataset and then
+    publishes into it (``retired <parent>``, ``unretired <child>``, ``published <child>``).
+    Written rather than run: the child's own build reads the parent, which a retirement
+    refuses, so a site makes such a child some other way (a chain from a named version)."""
+    path = site.dataset_dir(kind, dataset) / "HISTORY.jsonl"
+    lines = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    (at,) = [i for i, x in enumerate(lines) if x["event"] == "published" and x["version"] == child]
+    (start,) = [x for x in lines if x["event"] == "published" and x["version"] == parent]
+    begin = datetime.datetime.fromisoformat(start["created"])
+    step = (datetime.datetime.fromisoformat(lines[at]["created"]) - begin) / 3
+    stamp = lambda n: (begin + n * step).isoformat()  # noqa: E731  between the two
+    retired = {"event": "retired", "version": parent, "created": stamp(1), "decided": "test"}
+    unretired = {"event": "unretired", "version": child, "created": stamp(2), "retirement": retired}
+    lines[at:at] = [retired, unretired]
+    path.write_text("".join(json.dumps(x, sort_keys=True) + "\n" for x in lines))
+
+
+def test_the_sites_retirement_pair_comes_with_the_child(weekly, tmp_path, monkeypatch) -> None:
+    """The site retired the dataset and then published into it: the child brings the site's
+    ``retired <parent>`` and ``unretired <child>`` lines, so this HISTORY says what the site's
+    does, and the dataset reads as current."""
+    first = weekly["previous"]
+    second = _second_version(weekly, monkeypatch)
+    site = Store.open(weekly["root"] / "store")
+    _as_retired_then_published(site, "trees", "h3/weekly", first, second)
+    laptop = _laptop(tmp_path)
+    fetch.place(_fetch(weekly, tmp_path, first, "s1"), laptop, marker="FIDELITY-STORE")
+    ref = fetch.place(_fetch(weekly, tmp_path, second, "s2"), laptop, marker="FIDELITY-STORE")
+    store = Store.open(laptop)
+    events = [(x["event"], x["version"]) for x in store.history("trees", "h3/weekly")]
+    assert events == [
+        ("published", first),
+        ("retired", first),
+        ("unretired", second),
+        ("published", second),
+    ]
+    assert events == [(x["event"], x["version"]) for x in site.history("trees", "h3/weekly")]
+    assert store.current("trees", "h3/weekly") == ref
+    assert store.retirement("trees", "h3/weekly") is None

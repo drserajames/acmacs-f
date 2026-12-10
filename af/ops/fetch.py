@@ -24,10 +24,16 @@ Two steps, because only a person connects to a site:
      store with no marker takes ``--live``, said on purpose;
    - no batch holds the target store (BUSY), and the version is not there already;
    - the target dataset is absent and the version is a first version (parent None), or the
-     target dataset's CURRENT is the version's parent. Anything else is refused.
+     target dataset's CURRENT is the version's parent. Anything else is refused;
+   - the dataset would not still read as retired once the version's lines join its HISTORY
+     (a retirement made here after the site published the version sorts after it, and only
+     publishing here ends it).
 
    Then the version is copied in with :func:`af.store.merge.merge_dataset` (re-hashed
    after the copy), its published line joins the dataset's HISTORY, and CURRENT moves to it.
+   When the site retired the parent and then published this version into the dataset, the
+   site's ``retired <parent>`` and ``unretired <version>`` lines come too, so this HISTORY
+   says what the site's does.
    Before any write, every store input of the version's own kind (a seed tree: the chain
    it grew from, 05) must be held here with the same manifest, unless
    ``--allow-missing-inputs``; inputs of other kinds are listed, held or not.
@@ -45,9 +51,18 @@ from typing import Any
 from af.ops.line import load_site
 from af.store import Store, StoreError, busy
 from af.store.manifest import MANIFEST, Manifest, verify_files
-from af.store.merge import PUBLISHED, merge_dataset
+from af.store.merge import PUBLISHED, history_order, merge_dataset
 from af.store.ref import StoreRef, check_dataset, check_kind
-from af.store.store import CURRENT, HISTORY, LAYOUT_VERSION, STORE_FILE, VERSIONS
+from af.store.store import (
+    CURRENT,
+    HISTORY,
+    LAYOUT_VERSION,
+    RETIRED,
+    STORE_FILE,
+    UNRETIRED,
+    VERSIONS,
+    retirement_in,
+)
 from af.util.artefacts import sha256_path
 
 FETCH = "FETCH.json"
@@ -237,10 +252,12 @@ def place(
             f"{kind} input(s) not held in {store.root} with the same manifest: "
             f"{', '.join(missing)} (--allow-missing-inputs to place it anyway)"
         )
+    lines = [*_site_retirement(staging, version, published.get("parent")), published]
+    _not_left_retired(store, kind, dataset, version, lines)  # before the first write
     source = staging / COPY
     (source / STORE_FILE).write_text(f'layout = {LAYOUT_VERSION}\ncreated_by = "af.ops.fetch"\n')
     copy_dir = source / kind / dataset
-    (copy_dir / HISTORY).write_text(json.dumps(published, sort_keys=True) + "\n")
+    (copy_dir / HISTORY).write_text("".join(json.dumps(x, sort_keys=True) + "\n" for x in lines))
     (copy_dir / CURRENT).write_text(version + "\n")
     merge_dataset(
         store, [Store.open(source)], kind, dataset, current_from=Store.open(source), copy=True
@@ -253,6 +270,40 @@ def place(
     for line, here in inputs:
         print(f"  input {line}: {'held here' if here else 'NOT HELD here'}")
     return ref
+
+
+def _site_retirement(staging: Path, version: str, parent: str | None) -> list[dict[str, Any]]:
+    """The site's retirement of the parent that this version ended, as its HISTORY says it:
+    ``retired <parent>`` and ``unretired <version>``. Placed with the version, so the local
+    HISTORY says what the site's does (a site that retired a dataset and then published into it
+    again writes the pair). Nothing when the site wrote no such pair."""
+    site = [
+        json.loads(line)
+        for line in (staging / SITE_HISTORY).read_text().splitlines()
+        if line.strip()
+    ]
+    ended = [x for x in site if x.get("event") == UNRETIRED and x.get("version") == version]
+    if parent is None or not ended:
+        return []
+    retired = [x for x in site if x.get("event") == RETIRED and x.get("version") == parent]
+    return [*retired, *ended]
+
+
+def _not_left_retired(
+    store: Store, kind: str, dataset: str, version: str, lines: list[dict[str, Any]]
+) -> None:
+    """Refuse, before anything is written, a place whose merged HISTORY would still read as
+    retired: the version would land and CURRENT move, and then reading it would fail (a local
+    retirement dated after the version's publication sorts after it)."""
+    merged = sorted([*store.history(kind, dataset), *lines], key=history_order)
+    still = retirement_in(merged)
+    if still is not None:
+        raise FetchError(
+            f"{kind}/{dataset} would still be retired after placing {version}: retired"
+            f" {still.get('created')} (was {still.get('version')}): {still.get('decided')}."
+            " Nothing written. A retirement made here, after the site published the version,"
+            " ends only by publishing here."
+        )
 
 
 def _inputs_held(store: Store, version_dir: Path) -> list[tuple[str, bool]]:

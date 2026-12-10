@@ -72,6 +72,23 @@ HISTORY = "HISTORY.jsonl"
 RETIRED = "retired"
 UNRETIRED = "unretired"
 ENDS_RETIREMENT = frozenset({"published", "restored", "reconfirmed", UNRETIRED})
+
+
+def retirement_in(history: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The ``retired`` event in force at the end of these history lines (in order), or None.
+
+    The rule :meth:`Store.retirement` applies to a dataset's HISTORY, as a function of the lines,
+    so a caller can ask it of a history before writing it (af.ops.fetch's place)."""
+    state: dict[str, Any] | None = None
+    for line in history:
+        event = line.get("event")
+        if event == RETIRED:
+            state = dict(line)
+        elif event in ENDS_RETIREMENT:
+            state = None
+    return state
+
+
 """HISTORY events that make a version current again, and so end a retirement."""
 VERSIONS = "versions"
 CACHE = "cache"
@@ -186,14 +203,7 @@ class Store:
         merges) carries it, and its end, with the rest of the history. A dataset is retired
         from a ``retired`` event until a later event makes a version current again.
         """
-        state: dict[str, Any] | None = None
-        for line in self.history(kind, dataset):
-            event = line.get("event")
-            if event == RETIRED:
-                state = line
-            elif event in ENDS_RETIREMENT:
-                state = None
-        return state
+        return retirement_in(self.history(kind, dataset))
 
     def retire(self, kind: str, dataset: str, decided: str) -> dict[str, Any]:
         """Retire a dataset: :meth:`current` refuses it until it is published again (Sarah,
