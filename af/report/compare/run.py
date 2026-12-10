@@ -970,6 +970,9 @@ def tree_topology(
         return {"tested": False, "why": f"reference tree file not found: {tjz}"}
     if (found := sha256_path(tjz)) != prov["tree_sha256"]:
         raise ValueError(f"{tjz}: sha256 {found} is not the recorded {prov['tree_sha256']}")
+    drawn_on = new_doc.get("provenance", {}).get("inputs", {}).get("ae_weekly_tree")
+    if drawn_on is not None:
+        return _drawn_on_ae(tjz, prov["tree_sha256"], str(drawn_on), new_doc, store, mutations)
     store_refs = new_doc.get("provenance", {}).get("store_refs", [])
     refs = [r for r in store_refs if r.get("kind") == "trees"]
     if len(refs) != 1:
@@ -989,6 +992,41 @@ def tree_topology(
     result = trees.topology(ref_keyed, new_keyed, ref_unit["unit"], new_unit, mutations)
     result.update(tested=True, reference_tree=str(tjz), new_tree=str(tree_ref),
                   keys={"ref": ref_keys, "new": {**new_keys, **new_source}},
+                  ref_unit=ref_unit)  # fmt: skip
+    return result
+
+
+def _drawn_on_ae(
+    tjz: Path, ref_sha: str, drawn_on: str, new_doc: dict[str, Any], store: Store | None,
+    mutations: int,
+) -> dict[str, Any]:  # fmt: skip
+    """Topology of a figure drawn on an AD/ae tree file (af.tree.draw.ae_weekly) against the
+    reference.
+
+    Its store_refs name the af tree that gave its records and clades, NOT the topology drawn, so
+    comparing that tree would report af's own topology as the figure's (and a difference that is
+    not on the page). The drawn topology is the AD/ae file named in ``inputs.ae_weekly_tree``,
+    with only the sequences the figure draws: rebuilt here from the reference file read by this
+    harness and the figure's own drawn leaves keyed by sequence, not by the drawing code. A file
+    other than the reference's is not on this machine by name: "not tested", with the reason.
+    """
+    if drawn_on != f"sha256:{ref_sha}":
+        return {"tested": False, "why": f"figure drawn on AD/ae tree {drawn_on}, the reference's "
+                f"is sha256:{ref_sha}; the drawn file is not named"}  # fmt: skip
+    if store is None:
+        return {"tested": False, "why": "no --store: cannot key the figure's leaves by sequence"}
+    drawn, source = ae_hash.figure_hashes(store, new_doc)
+    if not drawn:
+        return {"tested": False, "why": "the figure's drawn leaves have no sequence hash"}
+    ref_tree = trees.read_ae_tjz(tjz)
+    ref_unit = trees.mutation_unit(ref_tree)
+    ref_map = _reference_keys(ref_tree)
+    shown = set(drawn.values())
+    ref_keyed, ref_keys = trees.rekey(ref_tree, ref_map)
+    new_keyed, new_keys = trees.rekey(ref_tree, {n: h for n, h in ref_map.items() if h in shown})
+    result = trees.topology(ref_keyed, new_keyed, ref_unit["unit"], ref_unit["unit"], mutations)
+    result.update(tested=True, reference_tree=str(tjz), new_tree=f"AD/ae {drawn_on} as drawn",
+                  keys={"ref": ref_keys, "new": {**new_keys, **source}},
                   ref_unit=ref_unit)  # fmt: skip
     return result
 
@@ -1020,11 +1058,9 @@ def _af_keys(
             if is_leaf and leaf and name and (h := ae_hash.reference_hash(name))
         }  # fmt: skip
         return by_id, {"keyed_by": "ae leaf name (nodes.parquet)"}
-    sequences = ae_hash.sequences_under(store, tree_ref)
-    if len(sequences) != 1:
-        raise ValueError(f"{tree_ref} rests on {len(sequences)} sequences versions, not 1")
-    hashes, without = ae_hash.leaf_hashes(store, sequences[0], names)
-    return hashes, {"keyed_by": f"sequence {sequences[0]}", "without_sequence": without}
+    sequences = ae_hash.nearest_sequences(store, tree_ref)
+    hashes, without = ae_hash.leaf_hashes(store, sequences, names)
+    return hashes, {"keyed_by": f"sequence {sequences}", "without_sequence": without}
 
 
 def _depth_checks(depth: dict[str, Any]) -> list[dict[str, Any]]:

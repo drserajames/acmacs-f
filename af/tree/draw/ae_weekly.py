@@ -19,11 +19,18 @@ How AD/ae's tree becomes af's records. ae builds one leaf per distinct sequence,
 ``tree-to-json --populate`` (ae ``cc/tree/tree.cc`` ``Tree::populate_with_duplicates``) adds every
 other record with that sequence as a **sibling under the original leaf's parent, with the
 original's branch length**. So all the leaves of one sequence hash share a parent and an edge
-(measured on 2026-1204 H3: 10,209 groups, all of them). Here each such group is replaced by the af
-records whose aligned sequence has that hash (ae's hash, :func:`af.seq.ae_hash.ae_hash`), in
-the slot of the group's first leaf, ordered by date then leaf id: the same method, af's records.
-An ae leaf with no af record is dropped, and an internal node left with no leaf is removed; both
-are counted. An af record whose sequence is not in the tree is not drawn, and is counted.
+(measured on 2026-1204 H3: 10,209 groups, all of them). Here the af records whose aligned sequence
+has that hash (ae's hash, :func:`af.seq.ae_hash.ae_hash`) take the group's leaves' places, so the
+rows keep AD's order (Q638, 00 10 Dec 2026: AD's rows were measured to move by up to 1,461 when a
+whole group was put in its first leaf's place):
+
+1. a record goes to the group leaf naming the same isolate (place/number/year, spelling-reduced);
+2. the records left go one each, by date then leaf id, to the group's leaves left, in tree order;
+3. records still left go after the group's last leaf.
+
+An ae leaf given no record is not drawn, and an internal node left with no leaf is removed; both
+are counted, and the leaves are listed. An af record whose sequence is not in the tree is not
+drawn, and is counted.
 
 What it refuses: a tree file whose sha256 or format is not the one named; a sequence hash whose
 leaves sit under more than one parent (the populate shape above does not hold); a leaf name
@@ -51,6 +58,17 @@ from .store import StoreTree, load_version
 TJZ_VERSION = "phylogenetic-tree-v3"
 HASH = re.compile(r"_([0-9A-F]{8})$")
 """ae ends every leaf name in ``_<hash>``, 8 upper-case hex digits (af.report.compare.ae_hash)."""
+ISOLATE = re.compile(r"^(?:[AB](?:\([^)]*\))?/)?(.*/\d{4})(?=_|$)")
+"""The isolate in either spelling: af's ``<type>/<place>/<number>/<year>`` and ae's
+``<place>/<number>/<year>_<passage>_<hash>`` (the year is the last four digits before ``_``)."""
+
+
+def isolate(name: str) -> str:
+    """An isolate key both sides' names reduce to; a name of neither shape keys as itself."""
+    from af.chart.identity import spelling_key
+
+    m = ISOLATE.match(name.upper())
+    return spelling_key(m.group(1) if m else name)
 
 
 class AeWeeklyError(ValueError):
@@ -110,7 +128,7 @@ class Combined:
 
     tree: DrawTree
     counts: dict[str, int]
-    dropped: list[str]  # ae leaf names with no af record, in tree order
+    dropped: list[str]  # ae leaf names given no af record, in tree order
 
 
 def combine(
@@ -118,7 +136,7 @@ def combine(
 ) -> Combined:
     """AD/ae's topology with af's records in place of ae's, as ae itself attaches them."""
     t = af.tree
-    index = {t.leaf_id[i]: i for i in t.leaves()}
+    index = {str(t.leaf_id[i]): i for i in t.leaves()}  # a leaf always has an id
     by_hash: dict[str, list[str]] = collections.defaultdict(list)
     for leaf, h in hashes.items():
         if leaf in index:
@@ -127,8 +145,7 @@ def combine(
         leaves.sort(key=lambda leaf: (t.date[index[leaf]] or "", leaf))
 
     parent_of_hash: dict[str, int] = {}
-    slot: dict[int, str] = {}  # the first leaf of each hash group, in tree order -> its hash
-    slotted: set[str] = set()
+    group: dict[str, list[int]] = collections.defaultdict(list)  # hash -> its leaves, tree order
     ae_leaves = 0
     for i, node in enumerate(nodes):
         if node.name is None:
@@ -141,12 +158,9 @@ def combine(
                 f"sequence {h} has leaves under two parents (nodes {seen} and {node.parent}): "
                 "not the shape ae's populate_with_duplicates makes"
             )
-        if h in by_hash and h not in slotted:
-            slot[i] = h
-            slotted.add(h)
-    dropped = [
-        str(n.name) for n in nodes if n.name is not None and leaf_hash(n.name) not in by_hash
-    ]
+        group[h].append(i)
+    slot, placed = place(nodes, group, by_hash, {r: str(t.name[index[r]]) for r in index})
+    dropped = [str(n.name) for i, n in enumerate(nodes) if n.name is not None and i not in slot]
 
     # keep[i]: node i holds a drawn leaf (pre-order: children come after their parent)
     keep = [False] * len(nodes)
@@ -188,7 +202,7 @@ def combine(
             me = add(new_parent, 0.0 if new_parent < 0 else node.edge, node.aa, node.aa_subs, None)
             stack.extend((c, me) for c in reversed(children[i]))
             continue
-        for leaf in by_hash[slot[i]]:
+        for leaf in slot[i]:
             add(new_parent, node.edge, node.aa, node.aa_subs, leaf)
             if t.aa[index[leaf]] != node.aa:
                 aa_differs += 1
@@ -198,8 +212,13 @@ def combine(
     counts = {
         "ae_leaves": ae_leaves,
         "ae_sequences": len(parent_of_hash),
-        "ae_leaves_without_af_record": len(dropped),
-        "ae_sequences_without_af_record": len({leaf_hash(n) for n in dropped}),
+        "ae_leaves_not_drawn": len(dropped),
+        "ae_leaves_without_af_record": sum(len(group[h]) for h in group if h not in by_hash),
+        "ae_sequences_without_af_record": sum(1 for h in group if h not in by_hash),
+        "ae_leaves_of_drawn_sequences_given_no_record": sum(
+            1 for h in group if h in by_hash for i in group[h] if i not in slot
+        ),
+        **placed,
         "ae_internal_nodes": sum(1 for n in nodes if n.name is None),
         "internal_nodes_removed": sum(
             1 for i, n in enumerate(nodes) if n.name is None and not keep[i]
@@ -232,6 +251,43 @@ def nearest_sequences(store: Store, ref: StoreRef) -> StoreRef:
         seen.update(nxt)
         level = nxt
     raise AeWeeklyError(f"{ref} rests on no sequences version")
+
+
+def place(
+    nodes: list[AeNode],
+    group: Mapping[str, list[int]],
+    by_hash: Mapping[str, list[str]],
+    name: Mapping[str, str],
+) -> tuple[dict[int, list[str]], dict[str, int]]:
+    """Which af records take which ae leaf's place (the three steps in the module docstring).
+
+    Returns ae leaf index -> its records (leaves given none are absent) and the count per step.
+    """
+    slot: dict[int, list[str]] = {}
+    counts = {"af_records_by_isolate": 0, "af_records_by_order": 0, "af_records_after_group": 0}
+    for h, records in by_hash.items():
+        leaves = group.get(h)
+        if not leaves:
+            continue
+        at = {isolate(str(nodes[i].name)): i for i in reversed(leaves)}  # first leaf per isolate
+        rest = []
+        for r in records:
+            i = at.get(isolate(name[r]))
+            if i is None:
+                rest.append(r)
+            else:
+                slot.setdefault(i, []).append(r)
+                counts["af_records_by_isolate"] += 1
+        empty = [i for i in leaves if i not in slot]
+        for i, r in zip(empty, rest, strict=False):
+            slot[i] = [r]
+            counts["af_records_by_order"] += 1
+        extra = rest[len(empty) :]
+        if extra:
+            last = max(i for i in leaves if i in slot)
+            slot[last].extend(extra)
+            counts["af_records_after_group"] += len(extra)
+    return slot, counts
 
 
 def af_hashes(store: Store, ref: StoreRef, leaf_ids: list[str]) -> dict[str, str]:

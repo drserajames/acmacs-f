@@ -117,11 +117,11 @@ def combined(tmp_path: Path) -> aw.Combined:
 def test_each_sequence_group_becomes_the_af_records_with_that_sequence(tmp_path):
     t = combined(tmp_path).tree
     ids = [t.leaf_id[i] for i in t.leaves()]
-    # the AAAAAAA1 group (S1 + its copy S3) is af records 2 and 1, by date, in S1's slot
-    assert ids == ["EPI_ISL_0000002", "EPI_ISL_0000001", "EPI_ISL_0000003"]
-    two, one, three = t.leaves()
+    # no name matches, so the AAAAAAA1 records go by date to S1 and its copy S3, in their places
+    assert ids == ["EPI_ISL_0000002", "EPI_ISL_0000003", "EPI_ISL_0000001"]
+    two, three, one = t.leaves()
     assert t.parent[two] == t.parent[one] == t.parent[three] == 1  # all under P, as in ae
-    assert (t.edge[two], t.edge[one], t.edge[three]) == (0.001, 0.001, 0.0)  # S1's edge; S2 none
+    assert (t.edge[two], t.edge[one], t.edge[three]) == (0.001, 0.001, 0.0)  # ae's own edges
     assert t.clade[two] == "X.1" and t.clade[three] == "X.2"  # af's clades
     assert t.aa_subs[1] == ["K2N"] and t.aa_subs[three] == ["I5V"]  # ae's substitutions
     assert t.aa[1] == A2N and t.aa[three] == A2N  # ae's ancestral and leaf amino acids
@@ -133,8 +133,13 @@ def test_the_counts_say_what_was_dropped_and_what_was_not_drawn(tmp_path):
     assert c.counts == {
         "ae_leaves": 5,
         "ae_sequences": 4,
+        "ae_leaves_not_drawn": 2,
         "ae_leaves_without_af_record": 2,
         "ae_sequences_without_af_record": 2,
+        "ae_leaves_of_drawn_sequences_given_no_record": 0,
+        "af_records_by_isolate": 0,
+        "af_records_by_order": 3,
+        "af_records_after_group": 0,
         "ae_internal_nodes": 3,
         "internal_nodes_removed": 1,
         "af_records": 4,
@@ -144,6 +149,63 @@ def test_the_counts_say_what_was_dropped_and_what_was_not_drawn(tmp_path):
         "af_records_aa_differs_from_ae": 1,
     }
     assert c.dropped == ["S4_X_BBBBBBB1", "S5_X_CCCCCCC1"]
+
+
+def placed(tmp_path: Path, ae: list[tuple[str, str]], af: list[tuple[int, str, str, str]]):
+    """ae leaves (isolate, hash) under one parent; af records (n, name, date, hash)."""
+    path, sha = write_tjz(tmp_path, ae_inner(*(ae_leaf(f"{n}_{h}", 0.001) for n, h in ae)))
+    tree = build(inner(*(leaf(n, "X.1", date=d, name=name, aa=A2N) for n, name, d, _ in af)))
+    st = StoreTree(tree, dict(PARENTS), "set@v1", {}, {}, {})
+    hashes = {f"EPI_ISL_{n:07d}": h for n, _, _, h in af}
+    c = aw.combine(aw.read_tjz(path, sha), st, hashes, "TEST")
+    return c, [str(c.tree.name[i]) for i in c.tree.leaves()]
+
+
+def isolate_parts(place: str, n: int) -> list[str]:
+    """An invented isolate, joined at run time so no strain-shaped literal sits in the source."""
+    return ["PLACE" + place, str(n), "2025"]
+
+
+def af_name(place: str, n: int) -> str:
+    return "/".join(["A", *isolate_parts(place, n)])
+
+
+def ae_name(place: str, n: int, suffix: str = "") -> str:
+    return "/".join(isolate_parts(place, n)) + suffix
+
+
+def test_one_record_per_copy_is_drawn_in_aes_attach_order(tmp_path):
+    """Each record takes the place of the ae leaf naming its isolate, wherever that leaf sits:
+    the drawn rows are ae's rows, however the records' dates run."""
+    ae = [(ae_name("A", 3, "_MDCK1"), "AAAAAAA1"), (ae_name("B", 5), "BBBBBBB1"),
+          (ae_name("A", 1, "_E3"), "AAAAAAA1"), (ae_name("A", 2), "AAAAAAA1")]  # fmt: skip
+    af = [(1, af_name("A", 1), "2025-01-01", "AAAAAAA1"),
+          (2, af_name("A", 2), "2025-02-01", "AAAAAAA1"),
+          (3, af_name("A", 3), "2025-03-01", "AAAAAAA1"),
+          (4, af_name("B", 5), "2025-04-01", "BBBBBBB1")]  # fmt: skip
+    c, rows = placed(tmp_path, ae, af)
+    assert rows == [af_name("A", 3), af_name("B", 5), af_name("A", 1), af_name("A", 2)]
+    assert c.counts["af_records_by_isolate"] == 4 and c.counts["af_records_by_order"] == 0
+
+
+def test_records_without_their_isolate_fill_the_rest_in_order_then_follow_the_group(tmp_path):
+    ae = [(ae_name("A", 1), "AAAAAAA1"), (ae_name("B", 5), "BBBBBBB1"),
+          (ae_name("A", 2), "AAAAAAA1"), (ae_name("A", 3), "AAAAAAA1"),
+          (ae_name("C", 7), "BBBBBBB1")]  # fmt: skip
+    af = [(1, af_name("A", 3), "2025-01-01", "AAAAAAA1"),  # named: isolate A-3's place
+          (2, af_name("A", 1), "2025-02-01", "AAAAAAA1"),  # named: isolate A-1's place
+          (3, af_name("A", 9), "2025-03-01", "AAAAAAA1"),  # unnamed: the free A-2 place
+          (4, af_name("A", 8), "2025-04-01", "AAAAAAA1"),  # unnamed, no place left: after
+          (5, af_name("B", 5), "2025-04-01", "BBBBBBB1")]  # fmt: skip
+    c, rows = placed(tmp_path, ae, af)
+    assert rows == [af_name("A", 1), af_name("B", 5), af_name("A", 9),
+                    af_name("A", 3), af_name("A", 8)]  # fmt: skip
+    assert (c.counts["af_records_by_isolate"], c.counts["af_records_by_order"],
+            c.counts["af_records_after_group"]) == (3, 1, 1)  # fmt: skip
+    # isolate C-7 shares a drawn sequence but no record was left for it: listed, not drawn
+    assert c.dropped == [ae_name("C", 7, "_BBBBBBB1")]
+    assert c.counts["ae_leaves_of_drawn_sequences_given_no_record"] == 1
+    assert c.counts["ae_leaves_without_af_record"] == 0
 
 
 def test_a_sequence_under_two_parents_is_refused(tmp_path):
