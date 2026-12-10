@@ -77,7 +77,7 @@ def test_each_tagged_antigen_gets_the_outcome_its_map_gave_it() -> None:
         (CUR, "MDCK1", "marked"),
         (CUR, "E3", "marked"),
         (OLD, "E4", "hidden_size_0"),
-        (SUR, "MDCK2", "hidden_dot"),
+        (SUR, "MDCK2", "dot_unmarked"),
     ]
     sur = found[3]
     assert (sur.passage_class, sur.row().year, sur.row().surrogate) == ("cell", "202302", True)
@@ -123,17 +123,17 @@ def test_a_shipped_vaccine_af_s_chart_lacks_is_an_error() -> None:
         match_shipped(chart_antigens()[:-1], found)
 
 
-def test_marked_are_marked_the_rest_are_not_drawn_and_all_are_counted() -> None:
+def test_marked_are_marked_size_0_not_drawn_dots_left_ordinary_and_all_counted() -> None:
     found = read_shipped_vaccines(doc(), STYLE, "t")
     marks = shipped_marks(chart_antigens(), found, STYLE, Path("s.ace"))
     assert [(m.antigen, m.passage_class) for m in marks.report.marks] == [(5, "cell"), (3, "egg")]
-    assert sorted(marks.hidden) == [1, 4]
-    assert marks.record["counts"] == {"marked": 2, "hidden_size_0": 1, "hidden_dot": 1}
+    assert sorted(marks.hidden) == [4]  # size 0; the dot (1) stays an ordinary point (Q651)
+    assert marks.record["counts"] == {"marked": 2, "hidden_size_0": 1, "dot_unmarked": 1}
     assert [v["outcome"] for v in marks.record["vaccines"]] == [
         "marked",
         "marked",
         "hidden_size_0",
-        "hidden_dot",
+        "dot_unmarked",
     ]
 
 
@@ -177,7 +177,9 @@ def test_selection_rules_beside_shipped_marks_are_refused(tmp_path: Path) -> Non
         load_maps_config(write_config(tmp_path, marks_config(tmp_path) + rule))
 
 
-def test_the_build_hides_what_the_shipped_map_did_not_draw(tmp_path: Path) -> None:
+def test_the_build_hides_what_the_shipped_map_did_not_draw_and_keeps_its_dots(
+    tmp_path: Path,
+) -> None:
     config, _ = load_maps_config(write_config(tmp_path, marks_config(tmp_path)))
     (cfg,) = config.maps
     assert config.vaccine_marks_from is not None
@@ -191,10 +193,10 @@ def test_the_build_hides_what_the_shipped_map_did_not_draw(tmp_path: Path) -> No
         chart, cfg, config.vaccine_marks_from, hidden, inputs, decisions
     )
     assert [m.antigen for m in report.marks] == [5, 3]
-    assert sorted(hidden) == [0, 1, 4] and hidden[0] == "a hide rule"
+    assert sorted(hidden) == [0, 4] and hidden[0] == "a hide rule"
     assert inputs["vaccine_marks"]["path"] == str(path)
     assert len(inputs["vaccine_marks"]["sha256"]) == 64
-    assert decisions["vaccine_marks_from"]["counts"]["hidden_dot"] == 1
+    assert decisions["vaccine_marks_from"]["counts"]["dot_unmarked"] == 1
     assert decisions["vaccine_marks_from"]["style"] == STYLE
     assert "shown_over_hides" not in decisions["vaccine_marks_from"]
 
@@ -214,7 +216,7 @@ def test_a_marked_vaccine_is_drawn_over_a_round_hide_and_the_override_recorded(
     decisions: dict[str, Any] = {}
     report = shipped_vaccine_report(chart, cfg, config.vaccine_marks_from, hidden, {}, decisions)
     assert [m.antigen for m in report.marks] == [5, 3]
-    assert sorted(hidden) == [1, 4] and hidden[4] == "another round hide"
+    assert sorted(hidden) == [4] and hidden[4] == "another round hide"
     (override,) = decisions["vaccine_marks_from"]["shown_over_hides"]
     assert override["antigen"] == 5 and override["hide"] == "a round hide"
 

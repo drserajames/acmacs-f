@@ -7,7 +7,8 @@ is not drawn, a row of label size 0 and size 1 is a one-unit dot with no label. 
 H3 maps af's selection marked up to 20 vaccines where the shipped map labelled 6. Re-deriving
 ae's choice from its config would also need ae's choice of preparation, which differs from af's
 on several maps; the styled chart records the result, so it is read instead (Sarah, Q644,
-10 Dec 2026: "rule B", for V and V2; "do not draw tiny dots").
+10 Dec 2026: "rule B", for V and V2). A size-0 row is not drawn; a dot row is drawn as an
+ordinary antigen point with no vaccine mark (Sarah, Q651 (ii), 10 Dec 2026).
 
 What is read: every antigen carrying ae's vaccine attribute (``T.V``, e.g. ``202509cs``: year,
 passage letter, ``s`` surrogate), and the per-point size and label size the map's vaccine style
@@ -29,10 +30,10 @@ from af.chart.ace import read_json
 from af.chart.model import Antigen
 from af.map.vaccines import PassageClass, VaccineMark, VaccineReport, VaccineRow, strain_name
 
-Outcome = Literal["marked", "hidden_size_0", "hidden_dot"]
-OUTCOMES: tuple[Outcome, ...] = ("marked", "hidden_size_0", "hidden_dot")
-# A point this small is the "do not draw" of the shipped tables (size 1 beside a vaccine's 40-60);
-# Sarah, Q644 (b): "do not draw tiny dots".
+Outcome = Literal["marked", "hidden_size_0", "dot_unmarked"]
+OUTCOMES: tuple[Outcome, ...] = ("marked", "hidden_size_0", "dot_unmarked")
+# A point this small with no label is the shipped tables' unmarked vaccine (size 1 beside a
+# vaccine's 40-60): af draws it as an ordinary antigen point (Sarah, Q651 (ii)).
 DOT_SIZE = 1.0
 _CODE = re.compile(r"^(?P<year>\d*)(?P<passage>[ cer]?)(?P<flags>[sC]*)$")
 _PASSAGE_LETTERS: dict[str, PassageClass] = {"c": "cell", "e": "egg", "r": "reassortant"}
@@ -131,7 +132,7 @@ def read_shipped_vaccines(doc: dict[str, Any], style: str, where: str) -> list[S
         if size == 0 or m.get("-") is True:
             outcome: Outcome = "hidden_size_0"
         elif label_size == 0 and size is not None and size <= DOT_SIZE:
-            outcome = "hidden_dot"
+            outcome = "dot_unmarked"
         elif label_size == 0:
             raise ShippedVaccineError(
                 f"{where}: {antigen.designation()} is drawn at size {size} with no label, which af "
@@ -196,15 +197,16 @@ class ShippedMarks:
 def shipped_marks(
     antigens: Sequence[Antigen], shipped: Sequence[ShippedVaccine], style: str, path: Path
 ) -> ShippedMarks:
-    """Marks and hides for one map: a ``marked`` vaccine is marked and labelled; a hidden one is
-    not drawn at all. Counts per outcome are recorded (design rule 9)."""
+    """Marks and hides for one map: a ``marked`` vaccine is marked and labelled; a size-0 one is
+    not drawn at all; a dot is left an ordinary antigen point, neither marked nor hidden (Q651).
+    Counts per outcome are recorded (design rule 9)."""
     indices = match_shipped(antigens, shipped)
     report = VaccineReport()
     hidden: dict[int, str] = {}
     for s, i in zip(shipped, indices, strict=True):
         if s.outcome == "marked":
             report.marks.append(VaccineMark(s.row(), s.passage_class, i, 1, "shipped map"))
-        else:
+        elif s.outcome == "hidden_size_0":
             hidden[i] = f"shipped vaccine not drawn ({s.outcome}, Q644)"
     counts = {o: sum(s.outcome == o for s in shipped) for o in OUTCOMES}
     record = {
