@@ -33,6 +33,15 @@ def main(argv: list[str]) -> int:
     options: dict[str, str] = {}
     while len(argv) > 4 and argv[-2] in ("--cache", "--jobs"):
         options[argv[-2]], argv = argv[-1], argv[:-2]
+    # Anything else that looks like an option is refused before anything is read or written: in a
+    # positional slot it would be taken as a path (an unknown flag in OUT's place would have the
+    # figures drawn into a directory named after it, and the run exit 0).
+    unknown = [a for a in argv if a.startswith("-")]
+    if unknown:
+        raise SystemExit(
+            f"unknown option(s) {' '.join(unknown)}: only --cache DIR and --jobs N, after STORE"
+            f"\n\n{__doc__}"
+        )
     if len(argv) != 4 or "=" in argv[3]:
         raise SystemExit(__doc__)
     config = load_config(Path(argv[0]), TreesConfig)
