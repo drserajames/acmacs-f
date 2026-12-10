@@ -1970,7 +1970,11 @@ def shipped_vaccine_report(
 ) -> VaccineReport:
     """The shipped map's vaccine marks (af.map.shipped_vaccines). The vaccines it did not draw
     join ``hidden``; the styled chart is an input with its hash, and the counts per outcome
-    (marked, hidden_size_0, hidden_dot) are recorded and printed."""
+    (marked, hidden_size_0, hidden_dot) are recorded and printed.
+
+    A marked vaccine is drawn even when one of the round's hides hides it: the shipped vaccine
+    style shows its points explicitly, after the style hides, so the shipped page draws it. Each
+    such override is recorded with the hide it overrode (design rule 9)."""
     path = marks_from.chart(cfg.folder)
     if not path.is_file():
         raise BuildError(f"{cfg.folder}: vaccine_marks_from: no styled chart {path}")
@@ -1979,14 +1983,22 @@ def shipped_vaccine_report(
         marks = shipped_marks(chart.antigens, shipped, style, path)
     except ShippedVaccineError as exc:
         raise BuildError(f"{cfg.folder}: vaccine_marks_from: {exc}") from exc
+    overrides = [
+        {"antigen": m.antigen, "designation": designation(chart.antigens[m.antigen]), "hide": why}
+        for m in marks.report.marks
+        if (why := hidden.pop(m.antigen, None)) is not None
+    ]
     for i, why in marks.hidden.items():
         hidden.setdefault(i, why)
     inputs["vaccine_marks"] = {"path": str(path), "sha256": sha256_path(path)}
     decisions["vaccine_marks_from"] = {**marks_from.record(), **marks.record}
+    if overrides:
+        decisions["vaccine_marks_from"]["shown_over_hides"] = overrides
     counts = marks.record["counts"]
     print(
         f"{cfg.folder}: shipped vaccines {sum(counts.values())}: "
-        + ", ".join(f"{k} {n}" for k, n in counts.items()),
+        + ", ".join(f"{k} {n}" for k, n in counts.items())
+        + (f"; {len(overrides)} marked shown over a round hide" if overrides else ""),
         file=sys.stderr,
     )
     return marks.report

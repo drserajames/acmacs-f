@@ -151,10 +151,18 @@ def load_shipped_vaccines(path: Path, clade_scheme: str) -> tuple[str, list[Ship
     return style, read_shipped_vaccines(read_json(path), style, str(path))
 
 
+def _annotation_words(annotations: Sequence[str]) -> list[str]:
+    """Annotations as a sorted list of words, however they are split into strings."""
+    return sorted(" ".join(annotations).split())
+
+
 def match_shipped(antigens: Sequence[Antigen], shipped: Sequence[ShippedVaccine]) -> list[int]:
     """The index in ``antigens`` of each shipped vaccine, by name, passage and reassortant, then
     annotations and date if more than one antigen shares those. None found, or still more than
-    one, is an error (design rule 1): never select by index (rule 2)."""
+    one, is an error (design rule 1): never select by index (rule 2).
+
+    Annotations are compared as words: a shipped chart may hold as one annotation what af's chart
+    splits into two, and the preparations that carry only one of the two are different antigens."""
     by_key: dict[tuple[str, str, str], list[int]] = {}
     for i, a in enumerate(antigens):
         by_key.setdefault((a.name, a.passage, a.reassortant), []).append(i)
@@ -163,7 +171,8 @@ def match_shipped(antigens: Sequence[Antigen], shipped: Sequence[ShippedVaccine]
         a = s.antigen
         hits = by_key.get((a.name, a.passage, a.reassortant), [])
         if len(hits) > 1:
-            hits = [i for i in hits if antigens[i].annotations == a.annotations] or hits
+            words = _annotation_words(a.annotations)
+            hits = [i for i in hits if _annotation_words(antigens[i].annotations) == words] or hits
         if len(hits) > 1:
             hits = [i for i in hits if antigens[i].date == a.date] or hits
         if len(hits) != 1:
