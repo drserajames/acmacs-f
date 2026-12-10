@@ -726,11 +726,34 @@ class TitlesConfig:
 
 
 @dataclass(frozen=True)
+class VaccineMarksFrom:
+    """Take each map's vaccine marks from the shipped round's styled chart,
+    ``<round>/<folder>/styled.ace`` (af.map.shipped_vaccines), instead of af's own selection.
+    For validation rounds that reproduce a shipped AD/ae round (Sarah, Q644)."""
+
+    round: Path
+    reason: str
+    decided: dt.date
+
+    def chart(self, folder: str) -> Path:
+        return self.round / folder / "styled.ace"
+
+    def record(self) -> dict[str, str]:
+        return {
+            "round": str(self.round),
+            "reason": self.reason,
+            "decided": self.decided.isoformat(),
+        }
+
+
+@dataclass(frozen=True)
 class MapsConfig:
     defaults: Defaults
     frames: tuple[FrameConfig, ...]
     maps: tuple[MapConfig, ...]
     vaccine_defaults: Path | None = None  # shared subtype defaults (acmacs-f-data)
+    # Vaccine marks as the shipped round drew them (V and V2 rounds); None: af selects them.
+    vaccine_marks_from: VaccineMarksFrom | None = None
     colouring: ColouringConfig = ColouringConfig("stand-in")
     # The acmacs-f-data checkout: the one root for everything the maps read from it (the
     # matcher's rule tables for store colouring, the non-ferret sera markers). Required by the

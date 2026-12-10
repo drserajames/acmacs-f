@@ -60,6 +60,7 @@ from af.map.config import (
     MoveToConfig,
     RecordedFrameConfig,
     TitlesConfig,
+    VaccineMarksFrom,
 )
 from af.map.curate import (
     SETTLED_AT_START,
@@ -90,11 +91,13 @@ from af.map.orient import (
 from af.map.pins import PinError
 from af.map.pins import verify as verify_pin
 from af.map.render import DEFAULT_LOOK, PointStyle
+from af.map.shipped_vaccines import ShippedVaccineError, load_shipped_vaccines, shipped_marks
 from af.map.style import ColourRow, ColourScheme, PointIn, SequenceLink, Window
 from af.map.vaccines import (
     MapAntigen,
     VaccineChoice,
     VaccineDisable,
+    VaccineReport,
     select_vaccines,
 )
 from af.map.viewport import Frame, FrameError, from_y_down
@@ -1422,9 +1425,19 @@ def build_map(
         )
         for c in cfg.vaccine_choose
     ]
-    vrep = select_vaccines(
-        ags, vaccine_table_for(vaccine_table, chart_subtype(chart)), disable=disable, choose=choose
-    )
+    if config.vaccine_marks_from is not None:
+        # Track V and V2: the marks the shipped map drew, from its styled chart (Q644); the
+        # loader refuses selection rules beside them, so disable/choose are empty here
+        vrep = shipped_vaccine_report(
+            chart, cfg, config.vaccine_marks_from, hidden, inputs, decisions
+        )
+    else:
+        vrep = select_vaccines(
+            ags,
+            vaccine_table_for(vaccine_table, chart_subtype(chart)),
+            disable=disable,
+            choose=choose,
+        )
     ids = [f"ag{i}" for i in range(chart.n_antigens)] + [f"sr{j}" for j in range(chart.n_sera)]
     vlabels = {
         ids[m.antigen]: label_text(
@@ -1932,6 +1945,38 @@ def vaccine_rule_records(
             }
         )
     return out
+
+
+def shipped_vaccine_report(
+    chart: Chart,
+    cfg: MapConfig,
+    marks_from: VaccineMarksFrom,
+    hidden: dict[int, str],
+    inputs: dict[str, Any],
+    decisions: dict[str, Any],
+) -> VaccineReport:
+    """The shipped map's vaccine marks (af.map.shipped_vaccines). The vaccines it did not draw
+    join ``hidden``; the styled chart is an input with its hash, and the counts per outcome
+    (marked, hidden_size_0, hidden_dot) are recorded and printed."""
+    path = marks_from.chart(cfg.folder)
+    if not path.is_file():
+        raise BuildError(f"{cfg.folder}: vaccine_marks_from: no styled chart {path}")
+    try:
+        style, shipped = load_shipped_vaccines(path, cfg.clade_scheme)
+        marks = shipped_marks(chart.antigens, shipped, style, path)
+    except ShippedVaccineError as exc:
+        raise BuildError(f"{cfg.folder}: vaccine_marks_from: {exc}") from exc
+    for i, why in marks.hidden.items():
+        hidden.setdefault(i, why)
+    inputs["vaccine_marks"] = {"path": str(path), "sha256": sha256_path(path)}
+    decisions["vaccine_marks_from"] = {**marks_from.record(), **marks.record}
+    counts = marks.record["counts"]
+    print(
+        f"{cfg.folder}: shipped vaccines {sum(counts.values())}: "
+        + ", ".join(f"{k} {n}" for k, n in counts.items()),
+        file=sys.stderr,
+    )
+    return marks.report
 
 
 def load_vaccine_defaults(path: Path | None) -> dict[str, tuple[VaccineDisable, ...]]:
