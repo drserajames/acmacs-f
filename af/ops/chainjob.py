@@ -169,7 +169,7 @@ def check(spec: ChainJobSpec) -> None:
     if spec.tables is not None:
         _tables(store, spec.tables, failed)
     ids = selected_table_ids(spec.chain, run.paths.store)
-    _continuation(spec, run.paths.store, failed)
+    _continuation(spec, run.paths.store, run, failed)
     _seed_coverage(spec, run.paths.store, failed)
     if len(ids) != spec.sources:
         failed.append(f"the chain selects {len(ids)} tables, not the spec's {spec.sources}")
@@ -185,46 +185,65 @@ def check(spec: ChainJobSpec) -> None:
     log.info("CHECKS PASS: %s", spec.chain)
 
 
-def _continuation(spec: ChainJobSpec, store_root: Path, failed: list[str]) -> None:
+def _continuation(
+    spec: ChainJobSpec, store_root: Path, run: RunSettings, failed: list[str]
+) -> None:
     """The preflight stops where the job would: a run that would remake published steps (a
-    revised, dropped or inserted table) without a [[tables.rerun_from]] (af.chain.carry). Says
-    what the run keeps of the published version either way."""
+    revised, dropped or inserted table) without a [[tables.rerun_from]] (af.chain.carry). Then
+    it checks every step's key as carrying will (af.chain.carry.check_keys: inputs from outside
+    the work area and parameters, with the job's optimiser), so the PLAN says how many steps the
+    run carries, and a stop no acknowledgement covers fails here. Before, the PLAN compared the
+    tables alone and printed the full carry count for a run that then carried 0 of 6 and
+    remade them all (a path in a key, Q694: chains use the previous work)."""
     import tempfile
 
     from af.chain import carry
+    from af.chain.__main__ import _optimiser
     from af.chain.config import ChainConfigError, load_chain_config
-    from af.chain.engine import ChainError, plan_continuation
+    from af.chain.engine import ChainError, Mapper, chain_steps, plan_continuation
 
     if spec.target == NEW:
         return
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            cfg = load_chain_config(spec.chain, Path(tmp), store_root)
+            cfg = load_chain_config(spec.chain, Path(tmp) / "inputs", store_root)
             continues = carry.continuation(store_root, spec.dataset, cfg)
             if continues is None:
                 return
             plan = plan_continuation(cfg, continues)
+            p = continues.published
+            if plan.seed_changed:
+                log.info(
+                    "PLAN: the seed is not chains/%s@%s's: a new chain, nothing carried",
+                    spec.dataset,
+                    p.version,
+                )
+                return
+            first = 1 if p.seeded else 0
+            limit = first + plan.kept_tables if plan.acknowledged is not None else len(p.steps)
+            root = Path(tmp) / "work" / "chains" / spec.dataset  # outside the table inputs
+            steps = chain_steps(cfg, root, Mapper(_optimiser(run), None, run.site))
+            carried, stopped = carry.check_keys(steps, root, p, limit)
         except (carry.EarlierStartError, carry.CarryError, ChainError, ChainConfigError) as e:
             failed.append(str(e))
             return
-    p = continues.published
-    if plan.seed_changed:
-        log.info(
-            "PLAN: the seed is not chains/%s@%s's: a new chain, nothing carried",
-            spec.dataset,
-            p.version,
+    if carried < limit:
+        failed.append(
+            f"chains/{spec.dataset}@{p.version}: the run would carry {carried} of"
+            f" {len(p.steps)} published step(s) and remake the rest ({stopped}): no"
+            " acknowledgement covers that; chains use the previous work (Q694)"
         )
-    elif plan.divergence is not None:
+    if plan.divergence is not None:
         log.warning(
-            "PLAN: chains/%s@%s: keep %d table step(s), RE-RUN %d as acknowledged: %s",
-            spec.dataset, p.version, plan.kept_tables, plan.divergence.rerun_steps,
-            plan.divergence.describe(),
+            "PLAN: chains/%s@%s: carry %d of %d step(s) (%s), RE-RUN %d as acknowledged: %s",
+            spec.dataset, p.version, carried, len(p.steps), stopped,
+            plan.divergence.rerun_steps, plan.divergence.describe(),
         )  # fmt: skip
     else:
         log.info(
-            "PLAN: chains/%s@%s: carry its %d step(s) (keys checked as they are carried),"
-            " remake 0, new %d",
-            spec.dataset, p.version, len(p.steps), plan.new_tables,
+            "PLAN: chains/%s@%s: carry %d of %d step(s) (%s), remake %d, new %d",
+            spec.dataset, p.version, carried, len(p.steps), stopped,
+            len(p.steps) - carried, plan.new_tables,
         )  # fmt: skip
 
 

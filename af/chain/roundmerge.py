@@ -929,8 +929,8 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
         "optimiser": mapper.optimiser.name,
         "seed": cfg.seed,
     }
-    if _removes_sera(cfg):  # as a chain: the policy (with its markers' path) keys a step only
-        common["non_ferret_sera"] = cfg.sera_policy.to_json()  # when it removes a serum here
+    if _removes_sera(cfg):  # as a chain: the policy (its markers by content) keys a step only
+        common["non_ferret_sera"] = cfg.sera_policy.key_json()  # when it removes a serum here
     if mapper.optimiser.numerics is not None:
         common["numerics"] = mapper.optimiser.numerics
     if cfg.options.move_lower:
@@ -939,7 +939,7 @@ def round_steps(cfg: RoundMergeConfig, root: Path, mapper: Mapper) -> list[Step]
             raise ChainConfigError(f"{cfg.name}: move_lower needs an optimiser with the rule")
         common["move_lower_rule"] = rule
     if cfg.previous_chart is not None:
-        common["previous_chart"] = cfg.previous_chart.to_json()
+        common["previous_chart"] = cfg.previous_chart.key_json()  # by content, not path (Q694)
     steps: list[Step] = []
     previous_chosen: Path | None = None
     if cfg.previous_only:  # no step 0 (module docstring): the one step reads the previous map

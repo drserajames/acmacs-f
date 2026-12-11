@@ -39,7 +39,14 @@ from pathlib import Path
 from typing import Any
 
 from af.pipeline.driver import Step
-from af.pipeline.record import canonical, fingerprint, input_roles, output_roles, save_record
+from af.pipeline.record import (
+    StepInputMissing,
+    canonical,
+    fingerprint,
+    input_roles,
+    output_roles,
+    save_record,
+)
 from af.util.artefacts import check_artefacts, provenance_path, sha256_path
 
 log = logging.getLogger(__name__)
@@ -317,6 +324,92 @@ def unused_acks(acks: Sequence[Any], plan_: Plan | None) -> list[str]:
 # adopting the published steps into the work area
 
 
+SEED_KEYS = ("seed_chart", "previous_chart")  # af.chain.config.SeedChart.key_json
+
+
+def as_compared(built: Mapping[str, Any], now: Mapping[str, Any]) -> tuple[dict, dict]:
+    """A published step's parameters and today's, as compared (canonical both).
+
+    Steps keep a file by content, never by where it was read (Q694: a chain run from a renamed
+    folder must carry its published steps). Versions published before that recorded two paths:
+    `[seed_chart|previous_chart] source_dates_from` as a path alone, and the non-ferret markers
+    as path + sha256. The markers compare by their sha256; the dates chart, for which no hash
+    was recorded, by file name (as af.chain.individual has compared it since 7 Dec 2026)."""
+    was, today = canonical(built), canonical(now)
+    for key in SEED_KEYS:
+        w, t = was.get(key), today.get(key)
+        if isinstance(w, dict) and isinstance(w.get("source_dates_from"), str):
+            was[key] = {**w, "source_dates_from": {"file": Path(w["source_dates_from"]).name}}
+            if isinstance(t, dict) and isinstance(t.get("source_dates_from"), dict):
+                today[key] = {**t, "source_dates_from": {"file": t["source_dates_from"]["file"]}}
+    sera = was.get("non_ferret_sera")
+    if isinstance(sera, dict) and isinstance(sera.get("markers"), dict):
+        was["non_ferret_sera"] = {
+            **sera, "markers": {k: v for k, v in sera["markers"].items() if k != "path"}
+        }  # fmt: skip
+    return was, today
+
+
+def changed_keys(built: Mapping[str, Any], now: Mapping[str, Any]) -> list[str]:
+    """The parameter keys a published step and today's differ in, as compared."""
+    was, today = as_compared(built, now)
+    return sorted(k for k in set(was) | set(today) if was.get(k) != today.get(k))
+
+
+def _key_stop(
+    index: int, step: Step, root: Path, prov: Mapping[str, Any], *, inside_root: bool
+) -> str | None:
+    """Why step `index` cannot be carried, or None. `inside_root=False` leaves out the inputs
+    that are earlier steps' outputs in the work area: carrying copies those checked against the
+    published MANIFEST, so they match once the step before carried (a prediction, before any
+    copy, hashes only the files from outside: tables, seed, bridge tables)."""
+    inputs = input_roles(step.name, step.inputs, root)
+    recorded = [x["sha256"] for x in prov.get("inputs", [])]
+    if len(recorded) != len(inputs):
+        return f"step {index}: inputs changed (their number)"
+    changed = []
+    for k, (role, path) in enumerate(inputs.items()):
+        if not inside_root and path.is_relative_to(root):
+            continue
+        if not path.exists():
+            raise StepInputMissing(step.name, path)  # design rule 4, as fingerprint() does
+        if sha256_path(path) != recorded[k]:
+            changed.append(role)
+    if changed:
+        return f"step {index}: inputs changed ({', '.join(changed)})"
+    keys = changed_keys(prov.get("parameters", {}), step.parameters)
+    if keys:
+        return f"step {index}: parameters changed ({', '.join(keys)})"
+    return None
+
+
+def _published_step(published: PublishedChain, index: int) -> dict[str, Any]:
+    pub = published.steps[index]
+    if pub["index"] != index:
+        raise CarryError(
+            f"chains/{published.dataset}@{published.version}: chain.json step {index} is"
+            f" numbered {pub['index']}"
+        )
+    return published._provenance(index, pub)
+
+
+def check_keys(
+    steps: Sequence[Step], root: Path, published: PublishedChain, limit: int
+) -> tuple[int, str]:
+    """(steps adopt would carry, why it would stop), without copying anything: the same key
+    comparison as :func:`adopt`, so a plan says what the run then does (af.ops.chainjob's
+    preflight). `root` need not exist."""
+    for index, step in enumerate(steps):
+        if index >= min(len(published.steps), limit):
+            if index < len(published.steps):
+                return index, f"step {index}: re-run from here, as acknowledged"
+            return index, "every published step carried"
+        stop = _key_stop(index, step, root, _published_step(published, index), inside_root=False)
+        if stop is not None:
+            return index, stop
+    return min(len(steps), len(published.steps), limit), "every published step carried"
+
+
 @dataclass(frozen=True)
 class Adoption:
     published: PublishedChain
@@ -339,32 +432,12 @@ def adopt(
             if index < len(published.steps):
                 stopped = f"step {index}: re-run from here, as acknowledged"
             break
-        pub = published.steps[index]
-        if pub["index"] != index:
-            raise CarryError(
-                f"chains/{published.dataset}@{published.version}: chain.json step {index} is"
-                f" numbered {pub['index']}"
-            )
-        prov = published._provenance(index, pub)
-        inputs = input_roles(step.name, step.inputs, root)
-        current = fingerprint(step.name, inputs, step.parameters)
-        recorded = [x["sha256"] for x in prov.get("inputs", [])]
-        if recorded != list(current.inputs.values()):
-            changed = [
-                role
-                for k, role in enumerate(current.inputs)
-                if k >= len(recorded) or recorded[k] != current.inputs[role]
-            ] or ["their number"]
-            stopped = f"step {index}: inputs changed ({', '.join(changed)})"
+        prov = _published_step(published, index)
+        stop = _key_stop(index, step, root, prov, inside_root=True)
+        if stop is not None:
+            stopped = stop
             break
-        if canonical(prov.get("parameters", {})) != current.parameters:
-            was = canonical(prov.get("parameters", {}))
-            keys = sorted(
-                k for k in set(was) | set(current.parameters)
-                if was.get(k) != current.parameters.get(k)
-            )  # fmt: skip
-            stopped = f"step {index}: parameters changed ({', '.join(keys)})"
-            break
+        current = fingerprint(step.name, input_roles(step.name, step.inputs, root), step.parameters)
         outputs = output_roles(step.name, step.outputs, root)
         missing = [role for role in outputs if role not in published.manifest]
         if missing:

@@ -322,3 +322,54 @@ def test_a_seeded_month_in_an_empty_work_area_carries_the_published_steps(monthl
     for s in first["steps"]:
         rel = f"{s['directory']}/{s['chosen_file']}"
         assert sha256_path(vdir / rel) == sha256_path(first_dir / rel)
+
+
+def test_a_renamed_seed_folder_carries_every_published_step(tmp_path):
+    """Q694: a seed without a source list of its own reads its layer dates from a sibling chart
+    (`[seed_chart] source_dates_from`). Both sit in the job's own folder, which is renamed
+    between months (as an ops folder was, 11 Dec 2026). The key names the dates chart by name
+    and content, so the next month in a new work area carries the seed step and the table step,
+    and makes only the new table's."""
+    publish(tmp_path / "store", [make_table(k) for k in range(3)])
+    Work.create(tmp_path / "work")
+    made = _make_seed(tmp_path, keep=2, name="made.ace")
+    folder = tmp_path / "ops" / "v-first-name" / "seeds"
+    folder.mkdir(parents=True)
+    write_chart(dataclasses.replace(read_chart(made), info={}), folder / "seed.ace")
+    (folder / "seed.raw.ace").write_bytes(made.read_bytes())  # the sibling holds the list
+    chain = tmp_path / "chains" / "testlab" / "h9-hi-turkey-testlab" / "monthly.toml"
+    chain.parent.mkdir(parents=True)
+    chain.write_text(
+        f'name = "h9-hi-turkey-testlab"\nseed = 1\nfirst_map = "{folder / "seed.ace"}"\n'
+        f'[tables]\ndataset = "{DATASET}"\norder = "append-to-published"\n'
+        '[options]\nminimum_column_basis = "none"\n'
+        "scratch_starts = 3\nincremental_starts = 3\ngrid_test = false\n"
+        f'[seed_chart]\nbridge = false\nsource_dates_from = "{folder / "seed.raw.ace"}"\n'
+    )
+    write_markers(tmp_path / "rules" / "sera" / "non_ferret_markers.tsv")
+    run = tmp_path / "run.toml"
+    run.write_text(
+        f'optimiser = "stub"\npublish = true\n[paths]\nstore = "{tmp_path / "store"}"\n'
+        f'work = "{tmp_path / "work"}"\n[runner]\nkind = "local"\n'
+    )
+    assert chain_main([str(chain), str(run)]) == 0
+    m = SimpleNamespace(root=tmp_path)
+    first, first_dir = _published(m)
+    key = json.loads((first_dir / "steps/0000/step.json.provenance.json").read_text())
+    dates = key["parameters"]["seed_chart"]["source_dates_from"]  # by name and content
+    assert dates == {"file": "seed.raw.ace", "sha256": sha256_path(folder / "seed.raw.ace")}
+
+    renamed = tmp_path / "ops" / "vapp-renamed" / "seeds"
+    renamed.parent.parent.mkdir(exist_ok=True)
+    folder.parent.rename(renamed.parent)
+    chain.write_text(chain.read_text().replace(str(folder), str(renamed)))
+    publish(tmp_path / "store", [make_table(k) for k in range(4)])
+    Work.create(tmp_path / "work2")
+    run.write_text(run.read_text().replace('/work"', '/work2"'))
+    assert chain_main([str(chain), str(run)]) == 0
+    doc, vdir = _published(m)
+    assert doc["continued_from"]["adopted"] == 2  # the seed step and the table step
+    assert [s["reused"] for s in doc["steps"]] == [True, True, False]
+    for s in first["steps"]:
+        rel = f"{s['directory']}/{s['chosen_file']}"
+        assert sha256_path(vdir / rel) == sha256_path(first_dir / rel)

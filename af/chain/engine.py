@@ -308,13 +308,13 @@ def chain_steps(cfg: ChainConfig, root: Path, mapper: Mapper) -> list[Step]:
     if cfg.column_basis_adjustments:  # they change the map; a map without them keeps its steps
         common["column_basis_adjustments"] = [a.to_json() for a in cfg.column_basis_adjustments]
     if cfg.seed_chart is not None:  # likewise: how the seed is converted and what follows it
-        common["seed_chart"] = cfg.seed_chart.to_json()
+        common["seed_chart"] = cfg.seed_chart.key_json()  # by content, not path (Q694)
     if cfg.options.merge_all:
         whole = dict(common)
         if cfg.sequence_removals is not None:
             whole["select_by_sequence"] = cfg.sequence_removals.to_parameters()
         if _removes_sera(cfg):
-            whole["non_ferret_sera"] = cfg.sera_policy.to_json()
+            whole["non_ferret_sera"] = cfg.sera_policy.key_json()
         return [_merge_all_step_def(cfg, root, mapper, whole)]
     steps = []
     d0 = step_dir(root, 0)
@@ -417,7 +417,7 @@ def _table_policy_parameters(cfg: ChainConfig, table: TableRef) -> dict[str, Any
         cfg.sera_policy.mode == "exclude"
         and non_ferret(chart, list(cfg.sera_policy.markers)).non_ferret
     ):
-        out["non_ferret_sera"] = cfg.sera_policy.to_json()
+        out["non_ferret_sera"] = cfg.sera_policy.key_json()  # by content, not path (Q694)
     return out
 
 

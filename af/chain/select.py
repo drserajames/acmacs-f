@@ -240,6 +240,15 @@ class SeraPolicy:
             out["markers"] = {"path": self.markers_path, "sha256": self.markers_sha256}
         return out
 
+    def key_json(self) -> dict:
+        """As a step's key: `to_json` with the markers file by content only. Its path differs
+        between data extracts and sites, and a path in the key remade every step that applied
+        the policy (Q694). The records (`to_json`) still say where it was read."""
+        out = self.to_json()
+        if "markers" in out:
+            out["markers"] = {"sha256": self.markers_sha256}
+        return out
+
 
 def apply_sera_policy(policy: SeraPolicy, chart: Chart) -> tuple[Chart, dict]:
     """`chart` without its non-ferret sera (unless the chain keeps them), and the report: what

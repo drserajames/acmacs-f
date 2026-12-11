@@ -296,6 +296,8 @@ def check_settings(
     """
     import json
 
+    from af.chain.carry import as_compared
+
     assert published.directory is not None
     keys_ok = {k for a in accepted for k in a.keys}
     changed: dict[str, tuple[Any, Any]] = {}
@@ -306,7 +308,8 @@ def check_settings(
         built = json.loads(
             (published.directory / f"steps/{step:04d}/chosen.ace.provenance.json").read_text()
         )["parameters"]
-        now = parameters[k]
+        # as carrying compares them: a file by content, not by where it was read (Q694)
+        built, now = as_compared(built, parameters[k])
         for key in sorted(set(built) | set(now)):
             if built.get(key) != now.get(key) and key not in changed:
                 changed[key] = (built.get(key), now.get(key))

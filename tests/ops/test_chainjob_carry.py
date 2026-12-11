@@ -109,7 +109,8 @@ def test_an_empty_work_area_carries_every_published_step(tmp_path, caplog) -> No
     publish(root / "store", [make_table(k) for k in range(4)])
     _respec(root, 4, first, "work2")  # another machine: no step records
     chainjob.check(chainjob.load_chain_spec(root / "chain-job.toml"))
-    assert "PLAN: chains/" in caplog.text and "carry its 3 step(s)" in caplog.text
+    assert "PLAN: chains/" in caplog.text
+    assert "carry 3 of 3 step(s) (every published step carried), remake 0, new 1" in caplog.text
     second = _run(root)
     assert "CARRIED 3 of 3 published step(s)" in caplog.text
     line = _steps_line(caplog)
@@ -205,7 +206,8 @@ def test_an_acknowledgement_that_matches_nothing_is_refused(tmp_path) -> None:
 
 def test_a_published_step_without_its_record_is_refused(tmp_path) -> None:
     """(d) the published version lacks step 1's provenance (its key): refused, naming it; never
-    silently recomputed."""
+    silently recomputed. The preflight checks every key as carrying will (Q694), so it refuses
+    before anything is carried or run."""
     make_chain(tmp_path)
     first = _run(tmp_path)
     vdir = Store.open(tmp_path / "store").dataset_dir("chains", CHAIN) / "versions" / first
@@ -214,9 +216,9 @@ def test_a_published_step_without_its_record_is_refused(tmp_path) -> None:
     gone.unlink()
     publish(tmp_path / "store", [make_table(k) for k in range(4)])
     _respec(tmp_path, 4, first, "work2")
-    with pytest.raises(carry.CarryError, match=r"step 1: no steps/0001/step.json.provenance.json"):
+    with pytest.raises(job.JobError, match=r"step 1: no steps/0001/step.json.provenance.json"):
         _run(tmp_path)
-    assert _computed(tmp_path / "work2") == ["0000"]  # step 0 carried, nothing computed
+    assert _computed(tmp_path / "work2") == []  # stopped at the preflight: nothing carried or run
 
 
 def test_a_new_dataset_carries_nothing(tmp_path, caplog) -> None:
@@ -226,3 +228,58 @@ def test_a_new_dataset_carries_nothing(tmp_path, caplog) -> None:
     _run(tmp_path)
     assert "adopted 0, reused 0, remade 0, new 3;" in _steps_line(caplog)
     assert "PLAN:" not in caplog.text and "CARRIED" not in caplog.text
+
+
+# marks one of the synthetic sera, so the ferret-only policy acts and keys the steps
+MARKS_ONE = (
+    "field\tpattern\tkind\treason\tevidence\nname\tTEST-SR-3\tpooled test serum\tsynthetic\ttests\n"
+)
+
+
+def _markers_keyed(root: Path, version: str) -> int:
+    """How many published steps key on the non-ferret markers (the test's positive control)."""
+    vdir = Store.open(root / "store").dataset_dir("chains", CHAIN) / "versions" / version
+    provs = sorted(vdir.glob("steps/*/step.json.provenance.json"))
+    return sum("non_ferret_sera" in json.loads(p.read_text())["parameters"] for p in provs)
+
+
+def test_a_moved_markers_file_carries_every_published_step(tmp_path, caplog) -> None:
+    """Q694: the markers file read from another folder (another data extract, another site) is
+    the same key, so every published step is carried; the PLAN says so before the run."""
+    caplog.set_level(logging.INFO)
+    make_chain(tmp_path)
+    (tmp_path / "markers.tsv").write_text(MARKS_ONE)  # so the policy removes a serum
+    first = _run(tmp_path)
+    assert _markers_keyed(tmp_path, first) > 0  # the markers are in the keys at all
+    moved = tmp_path / "another-extract" / "rules" / "markers.tsv"
+    moved.parent.mkdir(parents=True)
+    moved.write_text(MARKS_ONE)
+    chain = tmp_path / "chains" / f"{CHAIN}.toml"
+    chain.write_text(chain.read_text().replace(str(tmp_path / "markers.tsv"), str(moved)))
+    (tmp_path / "markers.tsv").unlink()  # the old path is gone, as after a rename
+    publish(tmp_path / "store", [make_table(k) for k in range(4)])
+    _respec(tmp_path, 4, first, "work2")
+    caplog.clear()
+    chainjob.check(chainjob.load_chain_spec(tmp_path / "chain-job.toml"))
+    assert "carry 3 of 3 step(s) (every published step carried), remake 0, new 1" in caplog.text
+    _run(tmp_path)
+    assert "CARRIED 3 of 3 published step(s)" in caplog.text
+    line = _steps_line(caplog)
+    assert ": 4 steps, adopted 3, reused 0, remade 0, new 1;" in line, line
+
+
+def test_a_stop_no_acknowledgement_covers_fails_the_preflight(tmp_path, caplog) -> None:
+    """Changed step parameters stop carrying at step 0. The tables-only plan saw nothing; the
+    key check sees it, says how many steps the run would carry, and the preflight fails before
+    any allocation is spent remaking published steps (Q694)."""
+    caplog.set_level(logging.INFO)
+    make_chain(tmp_path)
+    first = _run(tmp_path)
+    chain = tmp_path / "chains" / f"{CHAIN}.toml"
+    chain.write_text(chain.read_text().replace("scratch_starts = 3", "scratch_starts = 4"))
+    publish(tmp_path / "store", [make_table(k) for k in range(4)])
+    _respec(tmp_path, 4, first, "work2")
+    stop = r"would carry 0 of 3 .*step 0: parameters changed \(options\)"
+    with pytest.raises(job.JobError, match=stop):
+        chainjob.check(chainjob.load_chain_spec(tmp_path / "chain-job.toml"))
+    assert not (tmp_path / "work2" / "chains").exists()  # nothing was carried or run

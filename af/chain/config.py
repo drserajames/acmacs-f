@@ -320,6 +320,19 @@ class SeedChart:
         )
         return doc
 
+    def key_json(self) -> dict[str, Any]:
+        """As a step's key: `to_json` with the dates chart by name and content, never by where it
+        was read. A path in the key made a chain run from a renamed folder remake every published
+        step (11 Dec 2026: carried 0 of 6; Q694, chains use the previous work). The record
+        (`to_json`, chain.json's config) still says where it was read."""
+        doc = self.to_json()
+        if self.source_dates_from is not None:
+            doc["source_dates_from"] = {
+                "file": self.source_dates_from.name,
+                "sha256": sha256_path(self.source_dates_from),
+            }
+        return doc
+
 
 @dataclass(frozen=True)
 class ChainSettings:
