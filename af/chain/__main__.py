@@ -233,7 +233,12 @@ def _one_part(
             split=split,
             root=work.root,
             site=run.site,
-            continues=carry.continuation(run.paths.store, dataset, cfg),
+            continues=carry.continuation(
+                run.paths.store,
+                dataset,
+                cfg,
+                head=Store.open(run.paths.store).head("chains", dataset),
+            ),
             until_step=0,
         )
     elif part == "choose":
@@ -288,15 +293,14 @@ def main(argv: list[str]) -> int:
     )
     if args.step is not None:
         return _one_part(args.step, args.arm, cfg, run, work, dataset, args.run)
+    # the head this run starts from, read once: it carries from it and publishes only onto it
+    started_on = Store.open(run.paths.store).head("chains", dataset)
     if not args.review:
         split = None
         if run.split is not None:
             split = SplitStarts(run.split.chunks, work.tmp, run.split.threads)
         # the published version this run continues: its steps are carried, not remade
-        continues = carry.continuation(run.paths.store, dataset, cfg)
-    # the head this run starts from: it publishes only onto it (Q713)
-    started_on = Store.open(run.paths.store).head("chains", dataset)
-    if not args.review:
+        continues = carry.continuation(run.paths.store, dataset, cfg, head=started_on)
         results = run_chain(
             cfg,
             work.root.parent,

@@ -395,3 +395,21 @@ def test_a_chain_publishes_only_onto_the_head_it_started_from(tmp_path: Path) ->
     with pytest.raises(StoreError, match="another publish landed first"):
         publish_chain(store.root, DATASET, bridged(tmp_path / "next"), parent=None)
     assert store.current("chains", DATASET) == first
+
+
+def test_a_run_carries_from_the_head_it_read_not_a_later_current(tmp_path: Path) -> None:
+    """07's review: continuation read CURRENT again after the run read its head, so a version
+    landing in between was carried from while the run published onto the other."""
+    from types import SimpleNamespace
+
+    from af.chain import carry
+
+    store, first = _published(tmp_path)
+    head = store.head("chains", DATASET)
+    publish_chain(store.root, DATASET, bridged(tmp_path / "next"), parent=first.version)
+    cfg = SimpleNamespace(
+        options=SimpleNamespace(merge_all=False), append_published=None, tables_source=None
+    )
+    continues = carry.continuation(store.root, DATASET, cfg, head=head)
+    assert continues is not None and continues.published.version == first.version
+    assert carry.continuation(store.root, DATASET, cfg, head=None) is None

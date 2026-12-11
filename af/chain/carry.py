@@ -509,14 +509,20 @@ class Continuation:
     changes_of: Callable[[str], Mapping[str, Any]]
 
 
-def continuation(store_root: Path, dataset: str, cfg: Any) -> Continuation | None:
+def continuation(
+    store_root: Path, dataset: str, cfg: Any, *, head: str | None
+) -> Continuation | None:
     """The version this run continues: an append-to-published chain's published version (the
-    one its order was read from, by version), else the dataset's CURRENT, which a chain job's
-    checks have already pinned to the spec's `previous`. None for a new dataset or a merge_all
-    map."""
+    one its order was read from, by version), else ``head``, the dataset's CURRENT as the run
+    read it ONCE at its start (Store.head), which a chain job's checks have already pinned to
+    the spec's `previous`. Not CURRENT read again here: a version landing between two reads
+    would be carried from while the run publishes onto the other (07's review, 11 Dec 2026).
+    None for a new dataset or a merge_all map."""
     if cfg.options.merge_all:
         return None
-    version = None if cfg.append_published is None else cfg.append_published.version
+    version = head if cfg.append_published is None else cfg.append_published.version
+    if version is None:
+        return None  # no CURRENT when the run started: a new dataset
     published = PublishedChain.open(store_root, dataset, version)
     if published is None:
         return None

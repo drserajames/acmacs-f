@@ -207,7 +207,8 @@ def _continuation(
     with tempfile.TemporaryDirectory() as tmp:
         try:
             cfg = load_chain_config(spec.chain, Path(tmp) / "inputs", store_root)
-            continues = carry.continuation(store_root, spec.dataset, cfg)
+            head = Store.open(store_root).head("chains", spec.dataset)
+            continues = carry.continuation(store_root, spec.dataset, cfg, head=head)
             if continues is None:
                 return
             plan = plan_continuation(cfg, continues)

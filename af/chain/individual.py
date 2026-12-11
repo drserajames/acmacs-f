@@ -590,8 +590,15 @@ def main(argv: list[str]) -> int:
         args.chain, inputs_dir=work.root / "inputs", tables_store=run.paths.store
     )
     mapper = Mapper(_optimiser(run), None, run.site)
-    reuse = _current_version_dir(store, companion(dataset))  # its maps of unchanged tables
-    started_on = store.head(KIND, companion(dataset))  # publish onto it only (Q713)
+    # the companion's head, read once: its maps of unchanged tables are reused, and the new
+    # version publishes only onto it (Q713)
+    started_on = store.head(KIND, companion(dataset))
+    reuse = _current_version_dir(store, companion(dataset))
+    if reuse is not None and reuse.name != started_on:
+        raise IndividualError(
+            f"chains/{companion(dataset)} CURRENT moved from {started_on} to {reuse.name} as "
+            "this run started: run it again"
+        )
     out = work.root / args.version
     doc = make_version(cfg, version, out, mapper, reuse=reuse)
     log.info("%s: %s", out, doc["counts"])
