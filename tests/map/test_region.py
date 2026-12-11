@@ -154,7 +154,7 @@ def _region_cfg(tmp_path: Path, layout: np.ndarray, vertices, **kw):
 
 def _run(chart: Chart, layout: np.ndarray, cfg: MapConfig, config: MapsConfig):
     relax, stress = relaxer_for(chart)
-    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"))
+    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"), layout)
     moved, pending = apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
     return moved, pending, picker
 
@@ -247,7 +247,7 @@ def test_a_predicate_without_the_sequence_join_is_refused(tmp_path, relaxed) -> 
     def no_join():
         raise BuildError("no store colouring")
 
-    picker = RegionPicker(chart, cfg, config, no_join)
+    picker = RegionPicker(chart, cfg, config, no_join, layout)
     with pytest.raises(BuildError, match="no store colouring"):
         apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
 
@@ -483,7 +483,7 @@ def test_shift_to_lands_the_blocks_drawn_median_on_the_position(tmp_path, relaxe
     chart, layout = relaxed
     strays = _drawn(layout)[N_CORE : len(TRUE)]
     cfg, config = _region_cfg(tmp_path, layout, _round_them(strays))
-    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"))
+    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"), layout)
     region = cfg.moves_to[0].region
     assert region is not None
     rows = picker.pick("block", "b", region, layout)
@@ -503,7 +503,7 @@ def test_shift_to_refuses_a_region_read_in_another_frame(tmp_path, relaxed) -> N
     chart, layout = relaxed
     strays = _drawn(layout)[N_CORE : len(TRUE)]
     cfg, config = _region_cfg(tmp_path, layout, _round_them(strays), reference="2024-0101-other")
-    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"))
+    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"), layout)
     region = cfg.moves_to[0].region
     assert region is not None
     with pytest.raises(BuildError, match="decided against 2024-0101-other"):
@@ -543,3 +543,87 @@ def test_to_position_needs_a_region_for_its_frame(tmp_path: Path) -> None:
     named = BLOCK + "to_position = [1.5, -3.0]\n"
     with pytest.raises(ConfigError, match="give mover_region"):
         load_maps_config(write(tmp_path, GOOD + named))
+
+
+# --- one frame for the whole recipe: a target goes through the fit its region was read in -----
+
+
+def _grown_hull(points: np.ndarray, grow: float = 1.1) -> tuple[tuple[float, float], ...]:
+    pts = sorted(map(tuple, points.tolist()))
+
+    def half(seq):
+        h: list[tuple[float, float]] = []
+        for p in seq:
+            while (
+                len(h) >= 2
+                and (
+                    (h[-1][0] - h[-2][0]) * (p[1] - h[-2][1])
+                    - (h[-1][1] - h[-2][1]) * (p[0] - h[-2][0])
+                )
+                <= 0
+            ):
+                h.pop()
+            h.append(p)
+        return h[:-1]
+
+    hull = np.array(half(pts) + half(pts[::-1]))
+    centre = hull.mean(axis=0)
+    return tuple((float(x), float(y)) for x, y in centre + grow * (hull - centre))
+
+
+def _large_share_cfg(tmp_path: Path, layout: np.ndarray):
+    """A rule whose region is most of the map's antigens (the core: 15 of 18), moved to a target."""
+    core = _drawn(layout)[:N_CORE]
+    return _region_cfg(tmp_path, layout, _grown_hull(core))
+
+
+def test_a_target_lands_where_stated_in_the_frame_its_region_was_read_in(tmp_path, relaxed) -> None:
+    chart, layout = relaxed
+    cfg, config = _large_share_cfg(tmp_path, layout)
+    moved, pending, picker = _run(chart, layout, cfg, config)
+    assert picker.records[0]["selected"] == N_CORE
+    ori = picker.frame("t", cfg.moves_to[0].region)  # the one frame
+    drawn = moved[:N_CORE] @ ori.matrix + ori.translation
+    np.testing.assert_allclose(drawn, np.tile([0.0, 3.0], (N_CORE, 1)), atol=1e-9)
+
+
+def test_the_old_path_refitted_without_the_movers_and_drifted(tmp_path, relaxed) -> None:
+    """Negative control: the path this replaces fitted the frame again with the step's movers left
+    out. On a map that is not an exact copy of the previous round's (every real map), a fit over
+    the few points that stay is another frame, and the same target stated in it is a different raw
+    point: the drift 08 measured (2.42 u on a real map)."""
+    from af.map.build import orientation_for
+
+    chart, layout = relaxed
+    cfg, config = _large_share_cfg(tmp_path, layout)  # the previous round holds `layout`
+    noisy = layout + np.random.default_rng(1).normal(scale=0.3, size=layout.shape)
+    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test"), noisy)
+    new = picker.frame("t", cfg.moves_to[0].region)
+    old = orientation_for(chart, noisy, cfg, config, cfg.clade_scheme, exclude=list(range(N_CORE)))
+    assert old is not None
+    target = np.array([0.0, 3.0])
+    raw_new = (target - new.translation) @ new.matrix.T
+    raw_old = (target - old.translation) @ old.matrix.T
+    assert np.linalg.norm(raw_new - raw_old) > 0.05  # the control can fail: the paths disagree
+
+
+def test_every_step_reads_the_same_frame_after_a_step_that_moves_most_points(
+    tmp_path, relaxed
+) -> None:
+    """Step 2's polygon is read in the frame read before step 1, not a fit refitted on the map
+    step 1 left: step 1 moves 15 of 18 antigens, so a refit would turn the frame."""
+    chart, layout = relaxed
+    cfg, config = _large_share_cfg(tmp_path, layout)
+    first = cfg.moves_to[0]
+    second = dataclasses.replace(
+        first,
+        name="second",
+        region=RegionConfig(_box(np.array([0.0, 3.0]), 0.5), PREVIOUS, ()),
+        target=(1.0, 4.0),
+    )
+    both = dataclasses.replace(cfg, moves_to=(first, second))
+    moved, pending, picker = _run(chart, layout, both, config)
+    assert [r["selected"] for r in picker.records] == [N_CORE, N_CORE]
+    ori = picker.frame("t", first.region)  # the same object at every step
+    drawn = moved[:N_CORE] @ ori.matrix + ori.translation
+    np.testing.assert_allclose(drawn, np.tile([1.0, 4.0], (N_CORE, 1)), atol=1e-9)

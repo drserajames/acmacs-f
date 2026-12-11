@@ -458,23 +458,38 @@ class RegionPicker:
         cfg: MapConfig,
         config: MapsConfig,
         sequences: Callable[[], ChartSequences],
+        layout: np.ndarray,
     ) -> None:
         self.chart, self.cfg, self.config, self._sequences = chart, cfg, config, sequences
         self.designations = point_designations(chart)
         self.records: list[dict[str, Any]] = []
-        # rows an earlier region moved: left out of the fit that draws the frame, or a point moved
-        # across the map would drag the frame with it and the next polygon would read elsewhere
-        self._moved: set[int] = set()
+        # The map as it stood before any hand move: the one layout the frame is read from.
+        self._layout0 = np.array(layout, dtype=float)
+        self._frame: Orientation | None = None
+
+    def frame(self, at: str, region: RegionConfig) -> Orientation:
+        """THE frame of every step of a recipe: the fit read ONCE, on the layout before step 1.
+
+        AD never refits between the steps of a recipe: its numbers are read in one frame, and
+        only a rotate, a flip or a reset recalculates it. A refit after each step (the rows just
+        moved left out, or every row kept in) turned the frame 23.7 deg by step 2 on a map where
+        the first steps moved most of the points, and a target carried through a different fit
+        than its region landed 2.4 u from where it was stated (08, Q700). So a region, a
+        ``to_position`` and an [x, y] target of a region rule all read this one fit.
+        """
+        check_frame(at, self.cfg, self.config, region.reference, region.frame_rotations,
+                    "a region")  # fmt: skip
+        if self._frame is None:
+            ori = orientation_for(
+                self.chart, self._layout0, self.cfg, self.config, self.cfg.clade_scheme
+            )
+            assert ori is not None  # check_frame found a previous round or the recorded frame
+            self._frame = ori
+        return self._frame
 
     def drawn(self, at: str, region: RegionConfig, layout: np.ndarray) -> np.ndarray:
         """The layout in the drawn frame the region's vertices were read in."""
-        check_frame(at, self.cfg, self.config, region.reference, region.frame_rotations,
-                    "a region")  # fmt: skip
-        ori = orientation_for(
-            self.chart, layout, self.cfg, self.config, self.cfg.clade_scheme,
-            exclude=sorted(self._moved),
-        )  # fmt: skip
-        assert ori is not None  # check_frame found a previous round
+        ori = self.frame(at, region)
         return layout @ ori.matrix + ori.translation
 
     def passes(self, at: str, region: RegionConfig) -> tuple[np.ndarray, dict[str, Any]]:
@@ -511,14 +526,10 @@ class RegionPicker:
         """The raw-layout shift that lands the per-axis median of ``rows`` (read in the drawn
         frame, where the position was stated) on ``position``. The medians are taken where the
         position is stated: a per-axis median is not preserved by a turn, so reading the block's
-        in the raw frame would land it somewhere else. The frame fit leaves the block out, so the
-        block does not steer the frame it is placed in."""
+        in the raw frame would land it somewhere else. The frame is the recipe's one frame
+        (:meth:`frame`)."""
         at = f"{self.cfg.folder}: block {name!r}"
-        self.drawn(at, region, layout)  # the frame checks
-        ori = orientation_for(
-            self.chart, layout, self.cfg, self.config, self.cfg.clade_scheme, exclude=list(rows)
-        )
-        assert ori is not None
+        ori = self.frame(at, region)
         drawn = layout[list(rows)] @ ori.matrix + ori.translation
         shift_drawn = np.asarray(position, dtype=float) - np.median(drawn, axis=0)
         return shift_drawn @ ori.matrix.T  # a vector: the turn only, no translation
@@ -546,7 +557,6 @@ class RegionPicker:
              **({"predicate": predicate} if predicate else {}),
              "designations": [self.designations[i] for i in sel.rows]}
         )  # fmt: skip
-        self._moved.update(sel.rows)
         return list(sel.rows)
 
     def rows_for(self, kind: str, rules: Sequence[Any]) -> Any:
@@ -695,8 +705,14 @@ def apply_moves_to(
         else:
             assert isinstance(m.target, tuple)
             check_frame(at, cfg, config, m.reference, m.frame_rotations, "an [x, y] target")
-            ori = orientation_for(chart, layout, cfg, config, cfg.clade_scheme, exclude=rows)
-            assert ori is not None  # a previous round exists, checked above
+            found: Orientation | None
+            if m.region is not None:
+                assert picker is not None
+                found = picker.frame(at, m.region)  # the fit its region was read in, not a refit
+            else:
+                found = orientation_for(chart, layout, cfg, config, cfg.clade_scheme, exclude=rows)
+            assert found is not None  # a previous round exists, checked above
+            ori = found
             requested = np.tile(np.asarray(m.target, dtype=float), (len(rows), 1))
             matrix, translation = ori.matrix, ori.translation
             rmsd, common, frame = ori.fit.rmsd, ori.fit.n_common, "this map drawn"
@@ -1515,7 +1531,9 @@ def build_map(
         *cfg.blocks,
     ]
     if any(r.region for r in rules_all):
-        picker = RegionPicker(chart, cfg, config, lambda: _region_sequences(chart, cfg, colours))
+        picker = RegionPicker(
+            chart, cfg, config, lambda: _region_sequences(chart, cfg, colours), layout
+        )
     layout, flags, move_reports = apply_moves(
         chart, layout, cfg, scheme, painted, relax, stress, picker
     )
