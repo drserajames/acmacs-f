@@ -172,6 +172,23 @@ def test_reads_a_sheet(tmp_path, rules):
     assert not any("two-digit year" in w for w in t.warnings)  # headers always abbreviate
 
 
+def test_own_lab_word_is_not_an_annotation_another_labs_is(tmp_path, rules):
+    """'NIID' in an NIID table is written on some headers and not others ('NIID-' before the
+    number is part of the number): it must not make one serum two. 'CDC' marks a CDC serum."""
+    sera = [
+        "EXAMPLECITY /1/29 Cell NIID 2029-1234",
+        "EXAMPLECITY /1/29 Cell NIID- 2029-1234",
+        "EXAMPLEVILLE/12 Cell CDC No.1",
+    ]
+    path = workbook(tmp_path / "niid-20300102.xlsx", sera=sera)
+    t = one_table(niid.read([path], rules, lab="NIID"))
+    assert [(s.serum_id, s.annotations) for s in t.sera] == [
+        ("NIID CELL NO.2029-1234", []),
+        ("NIID CELL NO.2029-1234", []),
+        ("NIID CELL NO.1", ["CDC"]),
+    ]
+
+
 def test_test_date_must_be_the_file_date(tmp_path, rules):
     res = read(workbook(tmp_path / "labn-20300103.xlsx"), rules)
     assert res.tables == [] and "not the file's date 2030-01-03" in res.errors[0]

@@ -11,6 +11,7 @@ alphanumeric isolate, which a GISAID name keeps, so some antigens never met thei
 
 What it does, and nothing more:
 
+- write a Unicode hyphen (U+2010, U+2011) as ``-``;
 - upper-case, collapse whitespace, drop spaces around ``/``;
 - split into type / location / isolate / year;
 - strip the isolate's leading zeros (``02`` -> ``2``);
@@ -56,6 +57,10 @@ _YEAR_AND_EXTRA = re.compile(r"(\d{4})(?:[\s-]+(.+))?")
 _TWO_DIGIT_YEAR_AND_EXTRA = re.compile(r"(\d{2})(?:[\s-]+(.+))?")
 _PAREN_TAIL = re.compile(r"\s*\(([^()]*)\)\s*$")
 _TYPE = re.compile(r"A\([^)]*\)|[ABCD]")
+# Unicode hyphens (U+2010 HYPHEN, U+2011 NON-BREAKING HYPHEN) look like "-" and are typed by
+# word processors, but compare unequal: one table's isolate written with U+2011 made one antigen
+# two and met no sequence (Sarah, 11 Dec 2026). Dashes (en, em, minus) are not hyphens and stay.
+_HYPHENS = str.maketrans({"‐": "-", "‑": "-"})
 
 
 @dataclass
@@ -94,7 +99,7 @@ def normalise(raw: str, subtype: str | None = None, *, collected: int | None = N
     year is written in full where :func:`expand_year` can choose the century. Without it a
     two-digit year stays as written, flagged :data:`YEAR`, as before.
     """
-    text = _AROUND_SLASH.sub("/", _SPACES.sub(" ", raw.strip()).upper())
+    text = _AROUND_SLASH.sub("/", _SPACES.sub(" ", raw.strip().translate(_HYPHENS)).upper())
     problems: list[str] = []
 
     # A trailing "(...)" comes off BEFORE the split: it can itself contain a slash,

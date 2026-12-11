@@ -325,6 +325,19 @@ class SheetReader:
 
     # -- sera -----------------------------------------------------------------------------
 
+    def _lab_annotation(self, lab_word: str) -> list[str]:
+        """The lab word of a serum header as an annotation, unless it names this table's own lab.
+
+        Another lab's word says where the serum was raised ("Cell CDC No. 343" in an NIID
+        table), and a CDC serum is not an NIID serum of the same number, so it stays. The table's
+        own lab's word says nothing: NIID writes "Cell NIID No.1" on some tables and "Cell No.1"
+        on others, and "NIID-" before a number is read as part of the number, so annotating it
+        made one serum two identities across tables (Sarah, 11 Dec 2026).
+        """
+        if not lab_word or lab_word.upper() == self.lab.upper():
+            return []
+        return [lab_word]
+
     def _sera(
         self, h: int, last_fixed: int, subtype: str, lineage: str, test_date: dt.date
     ) -> tuple[list[int], list[Serum]]:
@@ -395,7 +408,7 @@ class SheetReader:
             passage=passage,
             passage_class=self.passages.passage_class(passage),
             reassortant=reassortant,
-            annotations=[*name.annotations, *([parsed.lab] if parsed.lab else [])],
+            annotations=[*name.annotations, *self._lab_annotation(parsed.lab)],
             lineage=lineage,
             source={"column": c + 1},
         )

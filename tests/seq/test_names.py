@@ -34,6 +34,15 @@ from af.seq.names import (
         ("A/EXAMPLETOWN-EXAMPLEISLES/7/2021", "A/EXAMPLETOWN EXAMPLEISLES/7/2021"),
         ("A(H3N2)/EXAMPLETOWN/7/2021", "A(H3N2)/EXAMPLETOWN/7/2021"),  # subtype kept
         ("B/EXAMPLETOWN/7/2021", "B/EXAMPLETOWN/7/2021"),
+        (
+            "A/EXAMPLETOWN/EXAMPLELAB\N{NON-BREAKING HYPHEN}123/2021",
+            "A/EXAMPLETOWN/EXAMPLELAB-123/2021",
+        ),
+        ("A/EXAMPLETOWN/EXAMPLELAB\N{HYPHEN}123/2021", "A/EXAMPLETOWN/EXAMPLELAB-123/2021"),
+        (
+            "A/EXAMPLETOWN\N{NON-BREAKING HYPHEN}EXAMPLEISLES/7/2021",
+            "A/EXAMPLETOWN EXAMPLEISLES/7/2021",
+        ),
     ],
 )
 def test_well_formed_names(raw: str, expected: str) -> None:
