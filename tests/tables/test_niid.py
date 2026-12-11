@@ -172,9 +172,16 @@ def test_reads_a_sheet(tmp_path, rules):
     assert not any("two-digit year" in w for w in t.warnings)  # headers always abbreviate
 
 
-def test_own_lab_word_is_not_an_annotation_another_labs_is(tmp_path, rules):
+def test_own_lab_word_is_not_an_annotation_another_labs_is(tmp_path, rules_dir):
     """'NIID' in an NIID table is written on some headers and not others ('NIID-' before the
-    number is part of the number): it must not make one serum two. 'CDC' marks a CDC serum."""
+    number is part of the number): it must not make one serum two. 'CDC' marks a CDC serum.
+    The header parser knows the lab words NIID and CDC, so this table's lab is NIID: it gets
+    every rule the synthetic lab LABN has."""
+    for tsv in rules_dir.glob("*.tsv"):
+        lines = tsv.read_text().splitlines()
+        lines += ["NIID\t" + line.split("\t", 1)[1] for line in lines if line.startswith("LABN\t")]
+        tsv.write_text("\n".join(lines) + "\n")
+    rules = Rules(rules_dir)
     sera = [
         "EXAMPLECITY /1/29 Cell NIID 2029-1234",
         "EXAMPLECITY /1/29 Cell NIID- 2029-1234",
