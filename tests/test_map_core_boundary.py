@@ -95,6 +95,7 @@ AF_SIDE = {
     "af/map/matching.py", "af/map/roundconfig.py", "af/map/vaccine_colours.py",
     "af/map/vaccines.py",
     "af/map/shipped_vaccines.py",  # a shipped AD/ae map's vaccine marks: vaccines, passages
+    "af/map/region.py",  # a round config's polygon and its amino-acid test: round configuration
     "af/map/pins.py",  # a round's pin table: round configuration, read by roundconfig
     "af/map/chart_join.py",  # ae/AD chart points to af preparations: lab rules, passages
     "af/map/circles.py",  # draws af.chart.serum_circles records: the addenda's serum circles
