@@ -390,6 +390,9 @@ class BlockOffsetConfig:
     region: RegionConfig | None = None  # selects the movers on the map instead
     # a refusal is a build error (design rule 3) unless the rule says it may be carried past
     optional: bool = False
+    # a LOCATION to land the block's median on, in this map's drawn frame (needs a region, whose
+    # frame it is stated in); the shift is computed at build time, so it re-derives on a rebuild
+    to_position: tuple[float, float] | None = None
 
     def load_movers(self) -> tuple[str, ...]:
         return _movers(self.name, self.movers, self.movers_file, self.region)

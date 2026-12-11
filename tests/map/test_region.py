@@ -469,3 +469,77 @@ def test_optional_is_read_from_the_config_and_must_be_a_bool(tmp_path: Path) -> 
     block = BLOCK + 'to = "target-median"\noptional = true\n'
     config, _ = load_maps_config(write(tmp_path, GOOD + block))
     assert config.maps[0].blocks[0].optional is True
+
+
+# --- a block lands on a LOCATION (to_position) -------------------------------------------------
+
+
+def test_shift_to_lands_the_blocks_drawn_median_on_the_position(tmp_path, relaxed) -> None:
+    """The shift is worked out where the position is stated (the drawn frame, turned and moved
+    from the raw layout), so shifting the raw layout by it puts the block's DRAWN median on the
+    target."""
+    from af.map.build import orientation_for
+
+    chart, layout = relaxed
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    cfg, config = _region_cfg(tmp_path, layout, _round_them(strays))
+    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"))
+    region = cfg.moves_to[0].region
+    assert region is not None
+    rows = picker.pick("block", "b", region, layout)
+    target = (1.5, -3.0)
+    shift = picker.shift_to("b", region, layout, rows, target)
+    moved = layout.copy()
+    moved[rows] += shift
+    ori = orientation_for(chart, layout, cfg, config, cfg.clade_scheme, exclude=rows)
+    assert ori is not None
+    drawn = moved[rows] @ ori.matrix + ori.translation
+    np.testing.assert_allclose(np.median(drawn, axis=0), target, atol=1e-9)
+    # the block keeps its shape: it was shifted, not placed point by point
+    np.testing.assert_allclose(np.ptp(moved[rows], axis=0), np.ptp(layout[rows], axis=0))
+
+
+def test_shift_to_refuses_a_region_read_in_another_frame(tmp_path, relaxed) -> None:
+    chart, layout = relaxed
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    cfg, config = _region_cfg(tmp_path, layout, _round_them(strays), reference="2024-0101-other")
+    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"))
+    region = cfg.moves_to[0].region
+    assert region is not None
+    with pytest.raises(BuildError, match="decided against 2024-0101-other"):
+        picker.shift_to("b", region, layout, [N_CORE], (0.0, 0.0))
+
+
+POSITION_BLOCK = (
+    BLOCK.replace(MOVERS_ROW, REGION_ROW)
+    .replace('target_legend = "a clade"\n', "")
+    .replace("  min_settled = 2", "  to_position = [1.5, -3.0]\n  min_settled = 2")
+)
+
+
+def test_the_config_reads_to_position_and_settles_against_the_start(tmp_path: Path) -> None:
+    config, _ = load_maps_config(write(tmp_path, GOOD + POSITION_BLOCK))
+    (b,) = config.maps[0].blocks
+    assert b.to_position == (1.5, -3.0) and b.settled_against == "start"
+    assert b.shift is None and b.to is None and b.region is not None
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (("to_position = [1.5, -3.0]", "to_position = [1.5]"), "to_position must be"),
+        (("to_position = [1.5, -3.0]", 'to_position = [1.5, -3.0]\n  to = "target-median"'),
+         "give mover_region, and no to, shift or derived_from"),
+        (("to_position = [1.5, -3.0]", "to_position = [1.5, -3.0]\n  shift = [1.0, 1.0]"),
+         "give mover_region, and no to, shift or derived_from"),
+    ],
+)  # fmt: skip
+def test_to_position_is_refused_when_it_is_not_alone(tmp_path: Path, change, message) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_maps_config(write(tmp_path, GOOD + POSITION_BLOCK.replace(*change)))
+
+
+def test_to_position_needs_a_region_for_its_frame(tmp_path: Path) -> None:
+    named = BLOCK + "to_position = [1.5, -3.0]\n"
+    with pytest.raises(ConfigError, match="give mover_region"):
+        load_maps_config(write(tmp_path, GOOD + named))

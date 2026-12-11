@@ -500,6 +500,29 @@ class RegionPicker:
                     "no_sequence": none, "sequence_disputed": disputed,
                     "sequence_too_short": short}  # fmt: skip
 
+    def shift_to(
+        self,
+        name: str,
+        region: RegionConfig,
+        layout: np.ndarray,
+        rows: Sequence[int],
+        position: tuple[float, float],
+    ) -> np.ndarray:
+        """The raw-layout shift that lands the per-axis median of ``rows`` (read in the drawn
+        frame, where the position was stated) on ``position``. The medians are taken where the
+        position is stated: a per-axis median is not preserved by a turn, so reading the block's
+        in the raw frame would land it somewhere else. The frame fit leaves the block out, so the
+        block does not steer the frame it is placed in."""
+        at = f"{self.cfg.folder}: block {name!r}"
+        self.drawn(at, region, layout)  # the frame checks
+        ori = orientation_for(
+            self.chart, layout, self.cfg, self.config, self.cfg.clade_scheme, exclude=list(rows)
+        )
+        assert ori is not None
+        drawn = layout[list(rows)] @ ori.matrix + ori.translation
+        shift_drawn = np.asarray(position, dtype=float) - np.median(drawn, axis=0)
+        return shift_drawn @ ori.matrix.T  # a vector: the turn only, no translation
+
     def pick(self, kind: str, name: str, region: RegionConfig, layout: np.ndarray) -> list[int]:
         at = f"{self.cfg.folder}: {kind} {name!r}"
         drawn = self.drawn(at, region, layout)
@@ -1511,8 +1534,8 @@ def build_map(
             b.reason,
             b.decided.isoformat(),
             b.load_movers(),
-            b.shift,
-            b.derived_from,
+            (0.0, 0.0) if b.to_position is not None else b.shift,  # replaced once selected
+            "to_position" if b.to_position is not None else b.derived_from,
             scheme.name,
             row_b.colour if row_b is not None else "",
             b.max_stress_rise,
@@ -1529,6 +1552,17 @@ def build_map(
             rule_b = dataclasses.replace(
                 rule_b, movers=tuple(picker.designations[i] for i in rows_b)
             )
+            if b.to_position is not None:
+                shift_b = picker.shift_to(b.name, b.region, layout, rows_b, b.to_position)
+                rule_b = dataclasses.replace(
+                    rule_b,
+                    shift=(float(shift_b[0]), float(shift_b[1])),
+                    derived_from=(
+                        f"to_position {list(b.to_position)} in the {b.region.reference} drawn "
+                        "frame, computed at build time"
+                    ),
+                )
+                picker.records[-1]["to_position"] = list(b.to_position)
         try:
             result_b = apply_block_offset(
                 rule_b,

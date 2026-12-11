@@ -405,6 +405,16 @@ _MOVE_TO_KEYS = {
 }
 
 
+def _position(row: dict[str, Any], at: str) -> tuple[float, float] | None:
+    """``to_position``: [x, y] in the drawn frame the block's region is stated in."""
+    if "to_position" not in row:
+        return None
+    v = row["to_position"]
+    if not (isinstance(v, list) and len(v) == 2 and all(isinstance(c, int | float) for c in v)):
+        raise ConfigError(f"{at}: to_position must be [x, y], got {v!r}")
+    return (float(v[0]), float(v[1]))
+
+
 def _optional(row: dict[str, Any], at: str) -> bool:
     """``optional``: a refusal of this rule is carried past, not a build error (design rule 3)."""
     value = row.get("optional", False)
@@ -642,6 +652,7 @@ def _map(
                 "shift",
                 "derived_from",
                 "to",
+                "to_position",
                 "target_legend",
                 "settled_against",
                 "max_stress_rise",
@@ -652,7 +663,14 @@ def _map(
             f"{where} block",
         )
         shift = b.get("shift")
-        if "to" in b:
+        position = _position(b, f"{where} block {b['name']}")
+        if position is not None:
+            if any(k in b for k in ("to", "shift", "derived_from")) or "mover_region" not in b:
+                raise ConfigError(
+                    f"{where} block {b['name']}: to_position computes the shift from a location "
+                    "in the region's frame: give mover_region, and no to, shift or derived_from"
+                )
+        elif "to" in b:
             from af.map.curate import TO_TARGET_MEDIAN
 
             if b["to"] != TO_TARGET_MEDIAN:
@@ -683,9 +701,10 @@ def _map(
                 float(b["max_other_move"]),
                 _path(b["movers_file"], base) if "movers_file" in b else None,
                 b.get("to"),
-                b.get("settled_against", "target"),
+                b.get("settled_against", "start" if position is not None else "target"),
                 _region(b, f"{where} block {b['name']}"),
                 _optional(b, f"{where} block {b['name']}"),
+                position,
             )
         )
     column_bases = []
