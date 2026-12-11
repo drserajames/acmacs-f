@@ -27,6 +27,7 @@ names each dataset's counts. Nothing in a source store is written.
 from __future__ import annotations
 
 import argparse
+import enum
 import hashlib
 import json
 import os
@@ -122,6 +123,12 @@ def merge(
     return reports
 
 
+class Unchecked(enum.Enum):
+    """``merge_dataset(expect_current=...)``'s default: the destination's CURRENT is not checked."""
+
+    ANY = 0
+
+
 def merge_dataset(
     dest: Store,
     sources: Sequence[Store],
@@ -131,15 +138,23 @@ def merge_dataset(
     current_from: Store | None = None,
     copy: bool = False,
     verify: bool = True,
+    expect_current: str | None | Unchecked = Unchecked.ANY,
 ) -> DatasetReport:
-    """Merge one dataset of ``sources`` into ``dest`` (see the module docstring)."""
+    """Merge one dataset of ``sources`` into ``dest`` (see the module docstring).
+
+    ``expect_current``: the destination CURRENT the caller checked (None: no CURRENT), checked
+    again under the dataset's lock, so a publish or place that landed since is refused, not
+    overwritten (af.ops.fetch.place; 07's review, 11 Dec 2026)."""
     report = DatasetReport(kind, dataset, sources=[str(s.root) for s in sources])
     busy.check_write(dest.root, kind, dataset)
     dest._refuse_nesting(kind, dataset)
     dest_dir = dest.dataset_dir(kind, dataset)
     existed = dest_dir.exists()
     try:
-        _merge_locked(dest, sources, kind, dataset, dest_dir, report, current_from, copy, verify)
+        _merge_locked(
+            dest, sources, kind, dataset, dest_dir, report, current_from, copy, verify,
+            expect_current,
+        )  # fmt: skip
     except BaseException:
         # Checks come before writes, so a refused new dataset holds only the lock file.
         if not existed and not (dest_dir / VERSIONS).exists():
@@ -158,9 +173,18 @@ def _merge_locked(
     current_from: Store | None,
     copy: bool,
     verify: bool,
+    expect_current: str | None | Unchecked,
 ) -> None:
     with _locked(dest_dir):
         # Every check first, every write after: a refusal leaves the destination untouched.
+        if expect_current is not Unchecked.ANY:
+            path = dest_dir / CURRENT
+            now = path.read_text().strip() if path.is_file() else None
+            if now != expect_current:
+                raise StoreError(
+                    f"{kind}/{dataset}: CURRENT in {dest.root} is {now}, not {expect_current} "
+                    "as checked: another publish landed first; nothing written"
+                )
         manifests = _manifests(dest, sources, kind, dataset, report.ignored)
         history = _merge_history([dest, *sources], kind, dataset, report)
         known = {line.get("version") for line in history}

@@ -259,8 +259,14 @@ def place(
     copy_dir = source / kind / dataset
     (copy_dir / HISTORY).write_text("".join(json.dumps(x, sort_keys=True) + "\n" for x in lines))
     (copy_dir / CURRENT).write_text(version + "\n")
-    merge_dataset(
-        store, [Store.open(source)], kind, dataset, current_from=Store.open(source), copy=True
+    merge_dataset(  # re-checks _target_state's CURRENT under the dataset's lock
+        store,
+        [Store.open(source)],
+        kind,
+        dataset,
+        current_from=Store.open(source),
+        copy=True,
+        expect_current=published.get("parent"),
     )
     ref = store.current(kind, dataset)
     if ref.version != version:

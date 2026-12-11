@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from af.ops import fetch, job
-from af.store import Store, busy
+from af.store import Store, StoreError, busy
 from af.tree import gates
 
 from .jobs import write_seeded, write_spec
@@ -238,3 +238,28 @@ def test_the_sites_retirement_pair_comes_with_the_child(weekly, tmp_path, monkey
     assert events == [(x["event"], x["version"]) for x in site.history("trees", "h3/weekly")]
     assert store.current("trees", "h3/weekly") == ref
     assert store.retirement("trees", "h3/weekly") is None
+
+
+def test_a_publish_landing_after_the_check_is_not_overwritten(
+    weekly, tmp_path, monkeypatch
+) -> None:
+    """07's review: place checked CURRENT outside the dataset's lock and the merge then set
+    CURRENT without looking, so a version landing in between was silently superseded."""
+    first = weekly["previous"]
+    second = _second_version(weekly, monkeypatch)
+    laptop = _laptop(tmp_path)
+    fetch.place(_fetch(weekly, tmp_path, first, "s1"), laptop, marker="FIDELITY-STORE")
+    staged = _fetch(weekly, tmp_path, second, "s2")
+    current = laptop / "trees" / "h3" / "weekly" / "CURRENT"
+    checked = fetch._target_state
+
+    def then_another_lands(*args):
+        state = checked(*args)
+        current.write_text("0" * 16 + "\n")  # another writer, between the check and the merge
+        return state
+
+    monkeypatch.setattr(fetch, "_target_state", then_another_lands)
+    with pytest.raises(StoreError, match="another publish landed first; nothing written"):
+        fetch.place(staged, laptop, marker="FIDELITY-STORE")
+    assert current.read_text() == "0" * 16 + "\n"
+    assert not (laptop / "trees" / "h3" / "weekly" / "versions" / second).exists()
