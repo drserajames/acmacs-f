@@ -356,3 +356,62 @@ def test_only_moves_to_may_select_sera_and_a_shipped_target_has_no_region(tmp_pa
     shipped = MOVE_TO.replace('movers = ["ONE"]\n', REGION_ROW)
     with pytest.raises(ConfigError, match="shipped target takes its movers by name"):
         load_maps_config(write(tmp_path, GOOD + shipped))
+
+
+# --- the chart's own recorded frame (orientation_reference = "recorded") ---------------------
+
+
+def _recorded(tmp_path: Path, relaxed, **region_kw):
+    """A build that draws each chart as it records itself: no previous round, and a region read in
+    that frame. The chart carries a transformation, as a round's final chart does."""
+    from af.map.build import orientation_for
+    from af.map.orient import rotation
+
+    _, layout = relaxed
+    chart = _chart(TRUE, layout, transformation=rotation(35.0))
+    cfg, config = _configs(tmp_path, layout, movers=(), target=(0.0, 3.0), frame_rotations=())
+    config = dataclasses.replace(
+        config,
+        defaults=dataclasses.replace(
+            config.defaults, previous_round=None, orientation_reference="recorded"
+        ),
+    )
+    ori = orientation_for(chart, layout, cfg, config, cfg.clade_scheme)
+    assert ori is not None
+    strays = (layout @ ori.matrix + ori.translation)[N_CORE : len(TRUE)]
+    # a triangle round the strays, grown a little: a box would swell when the frame is turned
+    centre = strays.mean(axis=0)
+    triangle = tuple((float(x), float(y)) for x, y in centre + 1.3 * (strays - centre))
+    reg = RegionConfig(triangle, region_kw.pop("reference", "recorded"), ())
+    move = dataclasses.replace(cfg.moves_to[0], region=reg, reference="recorded")
+    return chart, layout, dataclasses.replace(cfg, moves_to=(move,)), config
+
+
+def test_a_region_in_the_recorded_frame_selects_where_the_chart_draws_the_points(
+    tmp_path, relaxed
+) -> None:
+    chart, layout, cfg, config = _recorded(tmp_path, relaxed)
+    _, pending, picker = _run(chart, layout, cfg, config)
+    (rec,) = picker.records
+    assert rec["reference"] == "recorded" and rec["selected"] == len(MOVERS)
+    assert len(pending[0].movers) == len(MOVERS)
+
+
+def test_a_region_read_against_a_round_is_refused_in_the_recorded_frame(tmp_path, relaxed) -> None:
+    """Negative control: the same polygon, stated against a round's fitted frame, means nothing in
+    the chart's recorded frame and must be refused, not read there."""
+    chart, layout, cfg, config = _recorded(tmp_path, relaxed, reference=PREVIOUS)
+    with pytest.raises(BuildError, match="orientation it records: state a region with reference"):
+        _run(chart, layout, cfg, config)
+
+
+def test_the_recorded_reference_is_refused_where_the_build_orients_to_a_round(
+    tmp_path, relaxed
+) -> None:
+    """And the other way: "recorded" is not a round's name, so a build that fits to the previous
+    round refuses a region that claims the recorded frame."""
+    chart, layout = relaxed
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    cfg, config = _region_cfg(tmp_path, layout, _round_them(strays), reference="recorded")
+    with pytest.raises(BuildError, match="decided against recorded"):
+        _run(chart, layout, cfg, config)

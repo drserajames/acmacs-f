@@ -384,17 +384,26 @@ def check_frame(
     """Refuse a number that was read in another frame than this build draws in: the round the map
     orients to, and the rotations in force. Coordinates read in one frame mean nothing in
     another, for an [x, y] target and for a region's vertices alike (design rule 6: one check)."""
-    previous_round = config.defaults.previous_round
-    if previous_round is None or not (previous_round / cfg.folder / "styled.ace").is_file():
-        raise BuildError(
-            f"{at}: {what} is read in the frame of the previous round it was decided against, "
-            "but this build orients to none"
-        )
-    if reference != previous_round.name:
-        raise BuildError(
-            f"{at} was decided against {reference}, but this build orients to "
-            f"{previous_round.name}: re-decide it against {previous_round.name}"
-        )
+    if config.defaults.orientation_reference == RECORDED:
+        # the frame is the chart's own recorded orientation: no round is named, and a number read
+        # against a fitted round's frame means nothing here (and the other way round)
+        if reference != RECORDED:
+            raise BuildError(
+                f"{at} was decided against {reference!r}, but this build draws each chart in the "
+                f'orientation it records: state {what} with reference = "{RECORDED}"'
+            )
+    else:
+        previous_round = config.defaults.previous_round
+        if previous_round is None or not (previous_round / cfg.folder / "styled.ace").is_file():
+            raise BuildError(
+                f"{at}: {what} is read in the frame of the previous round it was decided "
+                "against, but this build orients to none"
+            )
+        if reference != previous_round.name:
+            raise BuildError(
+                f"{at} was decided against {reference}, but this build orients to "
+                f"{previous_round.name}: re-decide it against {previous_round.name}"
+            )
     in_force = tuple(r.name for r in cfg.rotations)
     if frame_rotations != in_force:
         raise BuildError(
