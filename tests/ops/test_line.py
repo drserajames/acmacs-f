@@ -187,3 +187,26 @@ def test_the_shape_must_hold_the_largest_stage(weekly, tmp_path) -> None:
     site, _ = make_site(tmp_path)
     with pytest.raises(ValueError, match="asks for 8 threads; the job shape has 2 CPUs"):
         line.launch_line(spec, line.load_site(site))
+
+
+def test_a_site_with_one_store_refuses_a_job_publishing_elsewhere(weekly, tmp_path) -> None:
+    """Q713: jobs read their parents from the site's one store and publish into it. A run
+    config naming another store (a job's own) is refused before anything is printed."""
+    import tomllib
+
+    spec = absolute(weekly)
+    run_config = line.load_spec(spec).run_config
+    named = tomllib.loads(run_config.read_text())["paths"]["store"]
+    site, _ = make_site(tmp_path)
+    one = tmp_path / "one.toml"
+    one.write_text(f'store = "{named}"\n' + site.read_text())
+    assert "sbatch" in line.launch_line(spec, line.load_site(one))  # the site's store: fine
+    other = tmp_path / "other.toml"
+    other.write_text('store = "/site/main/store"\n' + site.read_text())
+    with pytest.raises(ValueError, match="not the site's store /site/main/store"):
+        line.launch_line(spec, line.load_site(other))
+    assert line.main([str(spec), "--site", str(other)]) == 1
+    relative = tmp_path / "relative.toml"
+    relative.write_text('store = "main/store"\n' + site.read_text())
+    with pytest.raises(ValueError, match="store must be absolute"):
+        line.load_site(relative)

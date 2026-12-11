@@ -25,6 +25,7 @@ the manifest (and so the id) is the same. ``HISTORY.jsonl`` records a
 from __future__ import annotations
 
 import datetime
+import enum
 import fcntl
 import json
 import logging
@@ -396,6 +397,12 @@ class Store:
     #             _remove_tree(staging)
 
 
+class BuiltOn(enum.Enum):
+    """``publish(parent=BuiltOn.CURRENT)``: the dataset's CURRENT when :meth:`Store.build` began."""
+
+    CURRENT = 0
+
+
 class VersionBuilder:
     """Writes one new version. Use via :meth:`Store.build`, then call :meth:`publish`."""
 
@@ -405,6 +412,8 @@ class VersionBuilder:
         self.dataset = dataset
         self.path = path
         self.published: StoreRef | None = None
+        # the head this version is built on: publish refuses if CURRENT has moved from it
+        self.base = self._current_version()
 
     def link(self, source: Path, relative: str) -> Path:
         """Put ``source`` (a file, or a directory tree) at ``relative`` without copying.
@@ -454,11 +463,22 @@ class VersionBuilder:
         current = self.store.current(self.kind, self.dataset)
         return self.link(self.store.version_dir(current) / relative, relative)
 
-    def publish(self, provenance: Provenance, summary: Mapping[str, Any] | None = None) -> StoreRef:
+    def publish(
+        self,
+        provenance: Provenance,
+        summary: Mapping[str, Any] | None = None,
+        *,
+        parent: str | None | BuiltOn = BuiltOn.CURRENT,
+    ) -> StoreRef:
         """Freeze the staged files as a version, make it CURRENT, and return its ref.
 
         If identical files are already a version of this dataset, nothing new is
         written; the existing version becomes (or stays) CURRENT and HISTORY records it.
+
+        ``parent``: the version this one was made from (None: the dataset must have none). It is
+        checked against CURRENT under the dataset's lock, so of two jobs made from one head
+        only the first publishes; the second is refused, not recorded as the first one's child
+        (one main store for every job, Q713). By default, the CURRENT when the build began.
         """
         if self.published is not None:
             raise StoreError("this builder has already published")
@@ -472,7 +492,7 @@ class VersionBuilder:
         busy.record_publish(self.store.root, self.kind, self.dataset)
         dataset_dir = self.store.dataset_dir(self.kind, self.dataset)
         with _locked(dataset_dir):
-            self._publish_locked(ref, manifest, provenance, summary)
+            self._publish_locked(ref, manifest, provenance, summary, parent)
         self.published = ref
         return ref
 
@@ -482,9 +502,16 @@ class VersionBuilder:
         manifest: Manifest,
         provenance: Provenance,
         summary: Mapping[str, Any] | None,
+        parent: str | None | BuiltOn,
     ) -> None:
         dataset_dir = self.store.dataset_dir(self.kind, self.dataset)
         previous = self._current_version()
+        want = self.base if parent is BuiltOn.CURRENT else parent
+        if previous != want:
+            raise StoreError(
+                f"{self.kind}/{self.dataset}: CURRENT is {previous}, not {want}, the version this"
+                " one was made from: another publish landed first; nothing published"
+            )
         target = dataset_dir / VERSIONS / ref.version
         if target.exists():
             self.store.verify(ref)

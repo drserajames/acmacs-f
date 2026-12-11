@@ -527,7 +527,10 @@ def _run_held(spec: ChainJobSpec, spec_path: Path, settings: RunSettings) -> str
     launch = launch_record(LAUNCHER, spec.run_config, spec=spec_path)
     launch["peak_memory"] = peak_memory()  # through the chain and its gate
     launch["resume"] = resume
-    ref = publish_chain(settings.paths.store, spec.dataset, root, launch=launch)
+    # the head the preflight found: a job that started from it publishes only onto it (Q713)
+    ref = publish_chain(
+        settings.paths.store, spec.dataset, root, launch=launch, parent=spec.previous
+    )
     after = gates.published(
         Store.open(settings.paths.store), ref, sources=spec.sources, previous=spec.previous
     )

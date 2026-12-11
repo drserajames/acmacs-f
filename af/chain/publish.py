@@ -32,7 +32,7 @@ from af.store.ref import (
     NoSuchDataset,
     StoreRef,
 )
-from af.store.store import Provenance, Store, VersionBuilder
+from af.store.store import BuiltOn, Provenance, Store, VersionBuilder
 from af.util.artefacts import sha256_path
 
 log = logging.getLogger(__name__)
@@ -73,10 +73,13 @@ def publish_chain(
     chain_root: Path,
     *,
     launch: Mapping[str, Any] | None = None,
+    parent: str | None | BuiltOn = BuiltOn.CURRENT,
 ) -> StoreRef:
     """Publish the chain in `chain_root` as the next version of `chains/<dataset>`.
 
     ``launch``: what launched it (af.util.launch.launch_record), kept in PROVENANCE.json.
+    ``parent``: the version the chain was made from, checked against CURRENT under the
+    dataset's lock (:meth:`af.store.store.VersionBuilder.publish`).
     """
     doc = json.loads((chain_root / "chain.json").read_text())
     if not doc["complete"]:
@@ -115,7 +118,7 @@ def publish_chain(
             finished=datetime.datetime.now(datetime.UTC),
             launch=launch,
         )
-        return build.publish(provenance, summary=_summary(doc))
+        return build.publish(provenance, summary=_summary(doc), parent=parent)
 
 
 def _inputs(config: dict[str, Any]) -> tuple[Input, ...]:

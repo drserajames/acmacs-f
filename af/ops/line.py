@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import shlex
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,6 +78,11 @@ class Site:
     queue_lists_all_users: bool = True
     """Read every user's queue and keep ours, because ``squeue -u`` prints nothing on some login
     nodes; False asks for ours only (the polite choice on a large shared site)."""
+    store: str | None = None
+    """The site's one store (absolute, on the site). When set, every job's run config must name
+    it as ``[paths] store``: jobs read their parents from it and publish into it, never into a
+    store of their own (Sarah, Q713: "All the chains should be in the main chain store on the
+    server")."""
 
 
 def load_site(path: Path) -> Site:
@@ -87,7 +93,26 @@ def load_site(path: Path) -> Site:
         raise ValueError(f"{path}: release must be a sha12, not {site.release!r}")
     if site.scheduler not in SCHEDULERS:
         raise ValueError(f"{path}: scheduler {site.scheduler!r}: known {sorted(SCHEDULERS)}")
+    if site.store is not None and not site.store.startswith("/"):
+        raise ValueError(f"{path}: store must be absolute on the site, not {site.store!r}")
     return site
+
+
+def check_store(run_config: Path, site: Site) -> None:
+    """A job publishes into the site's one store (Q713), so its run config must name it."""
+    if site.store is None:
+        return
+    paths = tomllib.loads(Path(run_config).read_text()).get("paths", {})
+    named = paths.get("store")
+    if named is None:
+        raise ValueError(
+            f"{run_config}: [paths] store is not set; the site's store is {site.store}"
+        )
+    if str(named).rstrip("/") != site.store.rstrip("/"):
+        raise ValueError(
+            f"{run_config}: [paths] store is {named}, not the site's store {site.store}: every"
+            " job reads its parent from that store and publishes into it (Q713)"
+        )
 
 
 def _files(spec_path: Path, spec: TreeJobSpec | ChainJobSpec) -> dict[str, str]:
@@ -223,6 +248,7 @@ def plan(spec_path: Path, site: Site, *, check_only: bool = False) -> Plan:
         shape = _shape(site, "trees")
         _shape_fits(spec, shape.cpus)
     files = _files(spec_path, spec)
+    check_store(spec.run_config, site)
     remote, name = _remote(site, spec_path, check_only)
     python = f"{site.root}/releases/{site.release}/bin/python"
     check = f"{python} -m af.ops.job {shlex.quote(spec_path.name)} --check"

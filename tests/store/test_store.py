@@ -437,3 +437,57 @@ def test_copy_of_a_directory(store: Store, tmp_path: Path) -> None:
         ref = build.publish(provenance())
     assert (store.version_dir(ref) / "states" / "sub" / "a.tsv").read_text() == "x"
     assert os.access(outside / "sub" / "a.tsv", os.W_OK)
+
+
+# ---- two jobs publishing into one store (Q713: every job publishes into the main store) ----
+
+
+def _staged(build: Any, text: str) -> None:
+    (build.path / "chain.json").write_text(text)
+
+
+def test_two_appenders_from_one_head_the_second_is_refused(store: Store) -> None:
+    """Two jobs made from the same head: the first publishes, the second is refused and writes
+    nothing. Without the check it would be recorded as the first one's child, which it is not."""
+    head = publish(store, "chains", "labx/h3-hi", {"chain.json": "0"})
+    with (
+        store.build("chains", "labx/h3-hi") as first,
+        store.build("chains", "labx/h3-hi") as second,
+    ):
+        _staged(first, "a")
+        _staged(second, "b")
+        made = first.publish(provenance())
+        with pytest.raises(StoreError, match=f"CURRENT is {made.version}, not {head.version}"):
+            second.publish(provenance())
+    assert store.current("chains", "labx/h3-hi") == made
+    versions = store.dataset_dir("chains", "labx/h3-hi") / "versions"
+    assert sorted(p.name for p in versions.iterdir()) == sorted([head.version, made.version])
+    history = store.history("chains", "labx/h3-hi")
+    assert [h["event"] for h in history] == ["published", "published"]
+    assert history[-1]["parent"] == head.version
+
+
+def test_a_named_parent_is_checked_against_current(store: Store) -> None:
+    """A job names the head it started from (af.ops.chainjob: the spec's previous), however long
+    ago: a build begun after another publish still refuses when that head has moved."""
+    head = publish(store, "chains", "labx/h3-hi", {"chain.json": "0"})
+    moved = publish(store, "chains", "labx/h3-hi", {"chain.json": "1"})
+    with store.build("chains", "labx/h3-hi") as late:
+        _staged(late, "2")
+        with pytest.raises(StoreError, match=f"CURRENT is {moved.version}, not {head.version}"):
+            late.publish(provenance(), parent=head.version)
+    assert store.current("chains", "labx/h3-hi") == moved
+    with store.build("chains", "labx/h3-hi") as onto:
+        _staged(onto, "2")
+        assert onto.publish(provenance(), parent=moved.version).version != moved.version
+
+
+def test_a_new_dataset_refuses_a_publish_once_another_made_it(store: Store) -> None:
+    """parent=None: the dataset must not exist (target = "new"); two jobs creating one dataset
+    cannot both be its first version."""
+    with store.build("chains", "labx/new") as first, store.build("chains", "labx/new") as second:
+        _staged(first, "a")
+        _staged(second, "b")
+        made = first.publish(provenance(), parent=None)
+        with pytest.raises(StoreError, match=f"CURRENT is {made.version}, not None"):
+            second.publish(provenance(), parent=None)
