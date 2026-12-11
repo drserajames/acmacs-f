@@ -47,14 +47,16 @@ class RegionConfig:
     select: str = "antigens"  # "antigens", "sera" or "both": what the polygon picks from
     # ANDed with the polygon, antigens only: "189R" = position 189 is R, all must hold
     substitutions: tuple[str, ...] = ()
+    # ANDed too: antigens the map's colour scheme paints as this legend row ("" = no test)
+    legend: str = ""
 
     def __post_init__(self) -> None:
         if self.select not in SELECTS:
             raise ValueError(f"select must be one of {', '.join(SELECTS)}, not {self.select!r}")
-        if self.substitutions and self.select != "antigens":
+        if (self.substitutions or self.legend) and self.select != "antigens":
             raise ValueError(
-                "region_substitutions test an antigen's sequence; a serum has none to test, so "
-                'they need region_select = "antigens"'
+                "region_substitutions and region_legend test an antigen's sequence or colour; a "
+                'serum has neither, so they need region_select = "antigens"'
             )
         if len(self.vertices) < 3:
             raise ValueError("a region needs at least 3 vertices")

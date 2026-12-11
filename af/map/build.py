@@ -459,8 +459,11 @@ class RegionPicker:
         config: MapsConfig,
         sequences: Callable[[], ChartSequences],
         layout: np.ndarray,
+        scheme: ColourScheme | None = None,
+        painted: Sequence[str | None] = (),
     ) -> None:
         self.chart, self.cfg, self.config, self._sequences = chart, cfg, config, sequences
+        self._scheme, self._painted = scheme, painted
         self.designations = point_designations(chart)
         self.records: list[dict[str, Any]] = []
         # The map as it stood before any hand move: the one layout the frame is read from.
@@ -534,6 +537,18 @@ class RegionPicker:
         shift_drawn = np.asarray(position, dtype=float) - np.median(drawn, axis=0)
         return shift_drawn @ ori.matrix.T  # a vector: the turn only, no translation
 
+    def painted_as(self, at: str, legend: str) -> tuple[np.ndarray, dict[str, Any]]:
+        """Which antigens the colour scheme paints as the legend row ``legend``: the same reading
+        ``target_legend`` uses, so "painted 189R" means what the legend's 189R row draws."""
+        row = None
+        if self._scheme is not None:
+            row = next((r for r in self._scheme.rows if r.legend == legend), None)
+        if row is None:
+            raise BuildError(f"{at}: region_legend {legend!r} is not a legend row of the scheme")
+        want = row.colour.lower()
+        ok = np.array([c is not None and c.lower() == want for c in self._painted], dtype=bool)
+        return ok, {"legend": legend, "painted_as_legend": int(ok.sum())}
+
     def pick(self, kind: str, name: str, region: RegionConfig, layout: np.ndarray) -> list[int]:
         at = f"{self.cfg.folder}: {kind} {name!r}"
         drawn = self.drawn(at, region, layout)
@@ -541,6 +556,10 @@ class RegionPicker:
         predicate: dict[str, Any] = {}
         if region.substitutions:
             passes, predicate = self.passes(at, region)
+        if region.legend:
+            painted_ok, painted_rec = self.painted_as(at, region.legend)
+            passes = painted_ok if passes is None else passes & painted_ok
+            predicate = {**predicate, **painted_rec}
         eligible = rows_with_coordinates(layout)
         try:
             sel = select_rows(drawn, self.chart.n_antigens, region, self.designations,
@@ -1532,7 +1551,13 @@ def build_map(
     ]
     if any(r.region for r in rules_all):
         picker = RegionPicker(
-            chart, cfg, config, lambda: _region_sequences(chart, cfg, colours), layout
+            chart,
+            cfg,
+            config,
+            lambda: _region_sequences(chart, cfg, colours),
+            layout,
+            scheme,
+            painted,
         )
     layout, flags, move_reports = apply_moves(
         chart, layout, cfg, scheme, painted, relax, stress, picker

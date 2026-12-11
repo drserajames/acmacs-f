@@ -395,6 +395,7 @@ _MOVE_TO_KEYS = {
     "region_frame_rotations",
     "region_select",
     "region_substitutions",
+    "region_legend",
     "target",
     "reference",
     "reference_round",
@@ -427,7 +428,7 @@ def _region(row: dict[str, Any], at: str, *, sera_ok: bool = False) -> RegionCon
     """``mover_region`` with its frame (af.map.region). The vertices mean nothing without the
     round they were read in and the rotations in force, so both are required with them."""
     keys = ("region_reference", "region_frame_rotations")
-    optional = ("region_select", "region_substitutions")
+    optional = ("region_select", "region_substitutions", "region_legend")
     if "mover_region" not in row:
         if stray := [k for k in optional if k in row]:
             raise ConfigError(f"{at}: {stray[0]} without mover_region")
@@ -451,6 +452,9 @@ def _region(row: dict[str, Any], at: str, *, sera_ok: bool = False) -> RegionCon
     subs = row.get("region_substitutions", [])
     if not isinstance(subs, list) or not all(isinstance(v, str) for v in subs):
         raise ConfigError(f'{at}: region_substitutions must be a list of strings like "189R"')
+    legend = row.get("region_legend", "")
+    if not isinstance(legend, str):
+        raise ConfigError(f"{at}: region_legend must be a legend row's name")
     kind = str(row.get("region_select", "antigens"))
     if kind != "antigens" and not sera_ok:
         raise ConfigError(
@@ -465,6 +469,7 @@ def _region(row: dict[str, Any], at: str, *, sera_ok: bool = False) -> RegionCon
             tuple(rot),
             kind,
             tuple(subs),
+            legend,
         )
     except ValueError as exc:
         raise ConfigError(f"{at}: {exc}") from exc
@@ -609,6 +614,7 @@ def _map(
                 "region_frame_rotations",
                 "region_select",
                 "region_substitutions",
+                "region_legend",
                 "optional",
                 "target_legend",
                 "max_stress_rise",
@@ -648,6 +654,7 @@ def _map(
                 "region_frame_rotations",
                 "region_select",
                 "region_substitutions",
+                "region_legend",
                 "optional",
                 "shift",
                 "derived_from",

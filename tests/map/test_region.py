@@ -73,7 +73,7 @@ def test_a_region_needs_an_area_and_a_valid_kind() -> None:
         RegionConfig(((0.0, 0.0), (1.0, 1.0), (2.0, 2.0)), "r", ())
     with pytest.raises(ValueError, match="select must be"):
         RegionConfig(tuple(UNIT), "r", (), select="all")
-    with pytest.raises(ValueError, match="a serum has none"):
+    with pytest.raises(ValueError, match="a serum has neither"):
         RegionConfig(tuple(UNIT), "r", (), select="both", substitutions=("189R",))
 
 
@@ -323,7 +323,7 @@ FRAME_ROW = "  region_frame_rotations = []\n"
         (
             "  region_frame_rotations = []\n",
             FRAME_ROW + '  region_select = "both"\n  region_substitutions = ["189R"]\n',
-            "a serum has none",
+            "a serum has neither",
         ),
         (
             "  region_frame_rotations = []\n",
@@ -627,3 +627,84 @@ def test_every_step_reads_the_same_frame_after_a_step_that_moves_most_points(
     ori = picker.frame("t", first.region)  # the same object at every step
     drawn = moved[:N_CORE] @ ori.matrix + ori.translation
     np.testing.assert_allclose(drawn, np.tile([1.0, 4.0], (N_CORE, 1)), atol=1e-9)
+
+
+# --- region_legend: the antigens the colour scheme paints as a legend row ----------------------
+
+
+def _scheme(*rows: tuple[str, str]):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(rows=[SimpleNamespace(legend=lg, colour=c) for lg, c in rows])
+
+
+def _legend_picker(chart, cfg, config, layout, painted):
+    scheme = _scheme(("189R", "#03569B"), ("K", "#94fc60"))
+    return RegionPicker(
+        chart, cfg, config, lambda: pytest.fail("no sequence test"), layout, scheme, painted
+    )
+
+
+def _region_legend_cfg(tmp_path, layout, legend: str):
+    core = _drawn(layout)[:N_CORE]
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    box = _grown_hull(np.vstack([core, strays]), grow=1.2)  # core and strays together
+    cfg, config = _region_cfg(tmp_path, layout, box)
+    reg = dataclasses.replace(cfg.moves_to[0].region, legend=legend)
+    move = dataclasses.replace(cfg.moves_to[0], region=reg)
+    return dataclasses.replace(cfg, moves_to=(move,)), config
+
+
+def test_painted_as_reads_the_legend_rows_colour_whatever_its_case(relaxed) -> None:
+    chart, layout = relaxed
+    painted = ["#03569b"] * 2 + [None] * 14 + ["#94FC60"] * 2
+    picker = _legend_picker(chart, None, None, layout, painted)
+    ok, record = picker.painted_as("t", "189R")
+    assert ok.sum() == 2 and ok[:2].all()
+    assert record == {"legend": "189R", "painted_as_legend": 2}
+    ok, _ = picker.painted_as("t", "K")
+    assert ok.sum() == 2 and ok[-2:].all()
+
+
+def test_an_unknown_legend_row_is_a_build_error(relaxed) -> None:
+    chart, layout = relaxed
+    picker = _legend_picker(chart, None, None, layout, [None] * len(TRUE))
+    with pytest.raises(BuildError, match="'no such row' is not a legend row of the scheme"):
+        picker.painted_as("t", "no such row")
+
+
+def test_a_region_and_a_legend_select_only_the_painted_points_inside(tmp_path, relaxed) -> None:
+    chart, layout = relaxed
+    painted: list[str | None] = [None] * N_CORE + ["#03569b"] * len(MOVERS)  # only the strays
+    cfg, config = _region_legend_cfg(tmp_path, layout, "189R")
+    relax, stress = relaxer_for(chart)
+    picker = _legend_picker(chart, cfg, config, layout, painted)
+    apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
+    (rec,) = picker.records
+    assert rec["selected"] == len(MOVERS) and rec["inside_polygon"]["antigens"] > rec["selected"]
+    assert rec["predicate"] == {"legend": "189R", "painted_as_legend": len(MOVERS)}
+    assert set(rec["designations"]) == set(MOVERS)
+
+
+def test_a_legend_that_paints_nothing_inside_selects_nothing(tmp_path, relaxed) -> None:
+    """Negative control: the same polygon with a legend row none of its points is painted as."""
+    chart, layout = relaxed
+    painted: list[str | None] = [None] * N_CORE + ["#03569b"] * len(MOVERS)
+    cfg, config = _region_legend_cfg(tmp_path, layout, "K")
+    relax, stress = relaxer_for(chart)
+    picker = _legend_picker(chart, cfg, config, layout, painted)
+    with pytest.raises(BuildError, match="selects no points"):
+        apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
+
+
+def test_the_config_reads_region_legend_and_refuses_it_with_sera(tmp_path: Path) -> None:
+    text = XY.replace(FRAME_ROW, FRAME_ROW + '  region_legend = "189R"\n')
+    config, _ = load_maps_config(write(tmp_path, GOOD + text))
+    region = config.maps[0].moves_to[0].region
+    assert region is not None and region.legend == "189R"
+    sera = XY.replace(FRAME_ROW, FRAME_ROW + '  region_legend = "189R"\n  region_select = "both"\n')
+    with pytest.raises(ConfigError, match="a serum has neither"):
+        load_maps_config(write(tmp_path, GOOD + sera))
+    bad = XY.replace(FRAME_ROW, FRAME_ROW + "  region_legend = 4\n")
+    with pytest.raises(ConfigError, match="region_legend must be a legend row's name"):
+        load_maps_config(write(tmp_path, GOOD + bad))
