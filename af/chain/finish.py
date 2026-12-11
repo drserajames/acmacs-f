@@ -46,6 +46,7 @@ from af.chain.backend import (
     FinishRule,
     Optimiser,
 )
+from af.chain.carry import changed_keys
 from af.chain.config import ChainConfig, ChainConfigError, load_chain_config
 from af.chain.diagnostics import step_diagnostics
 from af.chain.engine import (
@@ -129,7 +130,9 @@ def check_source(
             f" ({len(was)} then, {len(now)} now; first differing: {differ[:3]})"
         )
     params, recorded = canonical(step.parameters), built["parameters"]
-    changed = sorted(k for k in set(params) | set(recorded) if params.get(k) != recorded.get(k))
+    # compared as carrying compares them (af.chain.carry.as_compared): a version published with
+    # the markers' path in its key is the same key as today's, by their sha256 (Q694)
+    changed = changed_keys(recorded, step.parameters)
     if "numerics" in changed:
         made, asked = recorded.get("numerics", "original"), params.get("numerics", "original")
         raise FinishError(

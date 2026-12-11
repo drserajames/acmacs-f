@@ -55,8 +55,11 @@ def test_a_published_path_compares_by_file_name() -> None:
     assert changed_keys(legacy, _seed({"file": "other.raw.ace", "sha256": "s1"})) == ["seed_chart"]
     assert changed_keys(legacy, _seed(None)) == ["seed_chart"]
     # the rest of [seed_chart] still counts
-    moved = {"options": {"a": 1}, "seed_chart": {**SEED, "projection": 1}}
-    moved["seed_chart"]["source_dates_from"] = {"file": "x.raw.ace", "sha256": "s1"}
+    dates = {"file": "x.raw.ace", "sha256": "s1"}
+    moved = {
+        "options": {"a": 1},
+        "seed_chart": {**SEED, "projection": 1, "source_dates_from": dates},
+    }
     assert changed_keys(legacy, moved) == ["seed_chart"]
 
 

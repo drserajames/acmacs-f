@@ -17,6 +17,7 @@ from af.chain.finish import FinishError
 from af.chain.finish import main as finish_main
 from af.store.store import Store
 from af.store.work import Work
+from af.util.artefacts import sha256_path
 
 from .sera_markers import write_markers
 from .synthetic import make_tables
@@ -293,3 +294,42 @@ def test_same_layout_compares_the_drawn_maps(tmp_path):
     write_chart(chart((low, 1.0), (drawn, 10.0)), c)
     assert _same_layout(a, b)  # the same drawn map, whatever basins follow
     assert not _same_layout(a, c)  # best() of both is `low`: it would have called these the same
+
+
+def test_a_version_published_with_the_markers_path_still_finishes(tmp_path):
+    """Q694: step keys hold the markers by sha256 alone. A merge_all version published before
+    that recorded their path too; finishing it compares as carrying does (by the sha256), so it
+    is still today's map and the finish goes ahead (07's review of the fix: 5 such versions)."""
+    from af.chart.ace import read_chart, write_chart
+
+    first = make_tables(tmp_path / "tables", GROUP, n_tables=3)[0]
+    chart = read_chart(first)
+    chart.sera[-1].species = "SHEEP"  # so the ferret-only policy removes a serum: it keys the step
+    write_chart(chart, first)
+    markers = write_markers(tmp_path / "rules" / "sera" / "non_ferret_markers.tsv")
+    chain = tmp_path / "chains" / "testlab" / "h9" / "merged.toml"
+    chain.parent.mkdir(parents=True)
+    chain.write_text(
+        f'name = "{GROUP}"\nseed = 3\n[tables]\ndirectory = "{tmp_path / "tables"}"\n'
+        f'group = "{GROUP}"\n[options]\nminimum_column_basis = "none"\nmerge_all = true\n'
+        "scratch_starts = 6\n"
+    )
+    Work.create(tmp_path / "work")
+    Store.create(tmp_path / "store")
+    run = _run(tmp_path, "original")
+    assert chain_main([str(chain), str(run)]) == 0
+    made = SimpleNamespace(root=tmp_path, chain=chain, run=run, version=_current(tmp_path))
+
+    key = _version(tmp_path, made.version) / "steps" / "0000" / "chosen.ace.provenance.json"
+    doc = json.loads(key.read_text())
+    assert doc["parameters"]["non_ferret_sera"]["markers"] == {
+        "sha256": sha256_path(markers)
+    }  # the policy acts here, and today's key holds no path
+    doc["parameters"]["non_ferret_sera"]["markers"]["path"] = "/site/old-extract/markers.tsv"
+    for d in (key.parent.parent.parent, key.parent.parent, key.parent):
+        d.chmod(0o755)
+    key.chmod(0o644)
+    key.write_text(json.dumps(doc))  # as a version published before Q694 recorded it
+
+    assert _finish(made, "--move-groups") == 0  # checked as today's map; nothing to move
+    assert _current(tmp_path) == made.version

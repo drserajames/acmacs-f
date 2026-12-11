@@ -231,7 +231,9 @@ def _continuation(
         failed.append(
             f"chains/{spec.dataset}@{p.version}: the run would carry {carried} of"
             f" {len(p.steps)} published step(s) and remake the rest ({stopped}): no"
-            " acknowledgement covers that; chains use the previous work (Q694)"
+            " acknowledgement covers that; chains use the previous work (Q694). If the change"
+            " is meant: a [[tables.rerun_from]] naming the first table to remake from, or a new"
+            " dataset (target = new)"
         )
     if plan.divergence is not None:
         log.warning(

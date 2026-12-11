@@ -40,9 +40,9 @@ from typing import Any
 
 from af.pipeline.driver import Step
 from af.pipeline.record import (
+    Fingerprint,
     StepInputMissing,
     canonical,
-    fingerprint,
     input_roles,
     output_roles,
     save_record,
@@ -357,30 +357,36 @@ def changed_keys(built: Mapping[str, Any], now: Mapping[str, Any]) -> list[str]:
 
 
 def _key_stop(
-    index: int, step: Step, root: Path, prov: Mapping[str, Any], *, inside_root: bool
-) -> str | None:
-    """Why step `index` cannot be carried, or None. `inside_root=False` leaves out the inputs
-    that are earlier steps' outputs in the work area: carrying copies those checked against the
-    published MANIFEST, so they match once the step before carried (a prediction, before any
-    copy, hashes only the files from outside: tables, seed, bridge tables)."""
+    index: int,
+    step: Step,
+    root: Path,
+    prov: Mapping[str, Any],
+    skip: frozenset[Path] = frozenset(),
+) -> tuple[str | None, dict[str, str]]:
+    """(why step `index` cannot be carried or None, the inputs' sha256 by role). `skip`: earlier
+    steps' declared outputs, left out of a prediction (check_keys): carrying copies those checked
+    against the published MANIFEST, so they match once the step before carried. Every other input
+    is hashed once, and adopt builds the step record from these hashes."""
     inputs = input_roles(step.name, step.inputs, root)
     recorded = [x["sha256"] for x in prov.get("inputs", [])]
     if len(recorded) != len(inputs):
-        return f"step {index}: inputs changed (their number)"
+        return f"step {index}: inputs changed (their number)", {}
+    hashes: dict[str, str] = {}
     changed = []
     for k, (role, path) in enumerate(inputs.items()):
-        if not inside_root and path.is_relative_to(root):
+        if path in skip:
             continue
         if not path.exists():
             raise StepInputMissing(step.name, path)  # design rule 4, as fingerprint() does
-        if sha256_path(path) != recorded[k]:
+        hashes[role] = sha256_path(path)
+        if hashes[role] != recorded[k]:
             changed.append(role)
     if changed:
-        return f"step {index}: inputs changed ({', '.join(changed)})"
+        return f"step {index}: inputs changed ({', '.join(changed)})", hashes
     keys = changed_keys(prov.get("parameters", {}), step.parameters)
     if keys:
-        return f"step {index}: parameters changed ({', '.join(keys)})"
-    return None
+        return f"step {index}: parameters changed ({', '.join(keys)})", hashes
+    return None, hashes
 
 
 def _published_step(published: PublishedChain, index: int) -> dict[str, Any]:
@@ -399,14 +405,17 @@ def check_keys(
     """(steps adopt would carry, why it would stop), without copying anything: the same key
     comparison as :func:`adopt`, so a plan says what the run then does (af.ops.chainjob's
     preflight). `root` need not exist."""
+    earlier: set[Path] = set()  # what carrying the steps before this one puts in the work area
     for index, step in enumerate(steps):
         if index >= min(len(published.steps), limit):
             if index < len(published.steps):
                 return index, f"step {index}: re-run from here, as acknowledged"
             return index, "every published step carried"
-        stop = _key_stop(index, step, root, _published_step(published, index), inside_root=False)
+        prov = _published_step(published, index)
+        stop, _ = _key_stop(index, step, root, prov, frozenset(earlier))
         if stop is not None:
             return index, stop
+        earlier.update(a.path for a in step.outputs)
     return min(len(steps), len(published.steps), limit), "every published step carried"
 
 
@@ -433,11 +442,16 @@ def adopt(
                 stopped = f"step {index}: re-run from here, as acknowledged"
             break
         prov = _published_step(published, index)
-        stop = _key_stop(index, step, root, prov, inside_root=True)
+        stop, hashes = _key_stop(index, step, root, prov)
         if stop is not None:
             stopped = stop
             break
-        current = fingerprint(step.name, input_roles(step.name, step.inputs, root), step.parameters)
+        inputs = input_roles(step.name, step.inputs, root)
+        current = Fingerprint(  # as fingerprint() makes it, from the hashes just taken
+            inputs=hashes,
+            parameters=canonical(step.parameters),
+            paths={role: str(path) for role, path in inputs.items()},
+        )
         outputs = output_roles(step.name, step.outputs, root)
         missing = [role for role in outputs if role not in published.manifest]
         if missing:
