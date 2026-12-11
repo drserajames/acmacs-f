@@ -360,6 +360,41 @@ def _chain_step_chart(
     return read_chart(ace), ref, ace
 
 
+def refusal_message(folder: str, kind: str, name: str, why: object) -> str:
+    """A hand move the guards refused. Only the figure used to say so and the build carried on
+    with an unmoved map (design rule 3); now it stops unless the rule is ``optional = true``."""
+    return (
+        f"{folder}: {kind} {name!r} was refused ({why}); the map would be drawn without it. "
+        "Fix the rule, or mark it optional = true if drawing without it is intended"
+    )
+
+
+def refuse_unless_optional(cfg: MapConfig, move_reports: Sequence[Mapping[str, Any]]) -> None:
+    """Stop the build at the first refused ``moves`` rule that is not optional. The reports run
+    in rule order and name the rule, so they are matched by name, not by position."""
+    optional = {m.name: m.optional for m in cfg.moves}
+    for report in move_reports:
+        name = str(report["override"])
+        if report.get("applied") is False and not optional[name]:
+            raise BuildError(refusal_message(cfg.folder, "move", name, report.get("why")))
+
+
+def hand_move_counts(decisions: Mapping[str, Any]) -> dict[str, dict[str, int]]:
+    """Per kind of rule that ran (moves, blocks): how many applied, how many were refused (only
+    optional rules get this far) and how many applied but changed nothing."""
+    out: dict[str, dict[str, int]] = {}
+    for kind in ("moves", "blocks"):
+        rows = decisions.get(kind) or []
+        if not rows:
+            continue
+        out[kind] = {
+            "applied": sum(1 for r in rows if r.get("applied")),
+            "refused": sum(1 for r in rows if r.get("applied") is False),
+            "no_op": sum(1 for r in rows if r.get("no_op")),
+        }
+    return out
+
+
 def _region_sequences(chart: Chart, cfg: MapConfig, colours: StoreColours | None) -> ChartSequences:
     """The sequence join a region's amino-acid test reads: the one the colours come from."""
     if colours is None:
@@ -423,23 +458,38 @@ class RegionPicker:
         cfg: MapConfig,
         config: MapsConfig,
         sequences: Callable[[], ChartSequences],
+        layout: np.ndarray,
     ) -> None:
         self.chart, self.cfg, self.config, self._sequences = chart, cfg, config, sequences
         self.designations = point_designations(chart)
         self.records: list[dict[str, Any]] = []
-        # rows an earlier region moved: left out of the fit that draws the frame, or a point moved
-        # across the map would drag the frame with it and the next polygon would read elsewhere
-        self._moved: set[int] = set()
+        # The map as it stood before any hand move: the one layout the frame is read from.
+        self._layout0 = np.array(layout, dtype=float)
+        self._frame: Orientation | None = None
+
+    def frame(self, at: str, region: RegionConfig) -> Orientation:
+        """THE frame of every step of a recipe: the fit read ONCE, on the layout before step 1.
+
+        AD never refits between the steps of a recipe: its numbers are read in one frame, and
+        only a rotate, a flip or a reset recalculates it. A refit after each step (the rows just
+        moved left out, or every row kept in) turned the frame 23.7 deg by step 2 on a map where
+        the first steps moved most of the points, and a target carried through a different fit
+        than its region landed 2.4 u from where it was stated (08, Q700). So a region, a
+        ``to_position`` and an [x, y] target of a region rule all read this one fit.
+        """
+        check_frame(at, self.cfg, self.config, region.reference, region.frame_rotations,
+                    "a region")  # fmt: skip
+        if self._frame is None:
+            ori = orientation_for(
+                self.chart, self._layout0, self.cfg, self.config, self.cfg.clade_scheme
+            )
+            assert ori is not None  # check_frame found a previous round or the recorded frame
+            self._frame = ori
+        return self._frame
 
     def drawn(self, at: str, region: RegionConfig, layout: np.ndarray) -> np.ndarray:
         """The layout in the drawn frame the region's vertices were read in."""
-        check_frame(at, self.cfg, self.config, region.reference, region.frame_rotations,
-                    "a region")  # fmt: skip
-        ori = orientation_for(
-            self.chart, layout, self.cfg, self.config, self.cfg.clade_scheme,
-            exclude=sorted(self._moved),
-        )  # fmt: skip
-        assert ori is not None  # check_frame found a previous round
+        ori = self.frame(at, region)
         return layout @ ori.matrix + ori.translation
 
     def passes(self, at: str, region: RegionConfig) -> tuple[np.ndarray, dict[str, Any]]:
@@ -465,6 +515,25 @@ class RegionPicker:
                     "no_sequence": none, "sequence_disputed": disputed,
                     "sequence_too_short": short}  # fmt: skip
 
+    def shift_to(
+        self,
+        name: str,
+        region: RegionConfig,
+        layout: np.ndarray,
+        rows: Sequence[int],
+        position: tuple[float, float],
+    ) -> np.ndarray:
+        """The raw-layout shift that lands the per-axis median of ``rows`` (read in the drawn
+        frame, where the position was stated) on ``position``. The medians are taken where the
+        position is stated: a per-axis median is not preserved by a turn, so reading the block's
+        in the raw frame would land it somewhere else. The frame is the recipe's one frame
+        (:meth:`frame`)."""
+        at = f"{self.cfg.folder}: block {name!r}"
+        ori = self.frame(at, region)
+        drawn = layout[list(rows)] @ ori.matrix + ori.translation
+        shift_drawn = np.asarray(position, dtype=float) - np.median(drawn, axis=0)
+        return shift_drawn @ ori.matrix.T  # a vector: the turn only, no translation
+
     def pick(self, kind: str, name: str, region: RegionConfig, layout: np.ndarray) -> list[int]:
         at = f"{self.cfg.folder}: {kind} {name!r}"
         drawn = self.drawn(at, region, layout)
@@ -488,7 +557,6 @@ class RegionPicker:
              **({"predicate": predicate} if predicate else {}),
              "designations": [self.designations[i] for i in sel.rows]}
         )  # fmt: skip
-        self._moved.update(sel.rows)
         return list(sel.rows)
 
     def rows_for(self, kind: str, rules: Sequence[Any]) -> Any:
@@ -637,8 +705,14 @@ def apply_moves_to(
         else:
             assert isinstance(m.target, tuple)
             check_frame(at, cfg, config, m.reference, m.frame_rotations, "an [x, y] target")
-            ori = orientation_for(chart, layout, cfg, config, cfg.clade_scheme, exclude=rows)
-            assert ori is not None  # a previous round exists, checked above
+            found: Orientation | None
+            if m.region is not None:
+                assert picker is not None
+                found = picker.frame(at, m.region)  # the fit its region was read in, not a refit
+            else:
+                found = orientation_for(chart, layout, cfg, config, cfg.clade_scheme, exclude=rows)
+            assert found is not None  # a previous round exists, checked above
+            ori = found
             requested = np.tile(np.asarray(m.target, dtype=float), (len(rows), 1))
             matrix, translation = ori.matrix, ori.translation
             rmsd, common, frame = ori.fit.rmsd, ori.fit.n_common, "this map drawn"
@@ -1457,12 +1531,15 @@ def build_map(
         *cfg.blocks,
     ]
     if any(r.region for r in rules_all):
-        picker = RegionPicker(chart, cfg, config, lambda: _region_sequences(chart, cfg, colours))
+        picker = RegionPicker(
+            chart, cfg, config, lambda: _region_sequences(chart, cfg, colours), layout
+        )
     layout, flags, move_reports = apply_moves(
         chart, layout, cfg, scheme, painted, relax, stress, picker
     )
     if move_reports:
         decisions["moves"] = move_reports
+    refuse_unless_optional(cfg, move_reports)
     layout, moves_to = apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
     for b in cfg.blocks:
         row_b = next((r for r in scheme.rows if r.legend == b.target_legend), None)
@@ -1475,8 +1552,8 @@ def build_map(
             b.reason,
             b.decided.isoformat(),
             b.load_movers(),
-            b.shift,
-            b.derived_from,
+            (0.0, 0.0) if b.to_position is not None else b.shift,  # replaced once selected
+            "to_position" if b.to_position is not None else b.derived_from,
             scheme.name,
             row_b.colour if row_b is not None else "",
             b.max_stress_rise,
@@ -1493,6 +1570,17 @@ def build_map(
             rule_b = dataclasses.replace(
                 rule_b, movers=tuple(picker.designations[i] for i in rows_b)
             )
+            if b.to_position is not None:
+                shift_b = picker.shift_to(b.name, b.region, layout, rows_b, b.to_position)
+                rule_b = dataclasses.replace(
+                    rule_b,
+                    shift=(float(shift_b[0]), float(shift_b[1])),
+                    derived_from=(
+                        f"to_position {list(b.to_position)} in the {b.region.reference} drawn "
+                        "frame, computed at build time"
+                    ),
+                )
+                picker.records[-1]["to_position"] = list(b.to_position)
         try:
             result_b = apply_block_offset(
                 rule_b,
@@ -1504,6 +1592,10 @@ def build_map(
                 rows=rows_b,
             )
         except CurationError as exc:
+            if not b.optional:
+                raise BuildError(
+                    refusal_message(cfg.folder, "block", b.name, str(exc).split(";")[0])
+                ) from exc
             flags.append(str(exc).split(";")[0])
             flags.extend(near_cap_flags("block", b.name, False, exc.checks))
             decisions.setdefault("blocks", []).append(
@@ -1521,6 +1613,12 @@ def build_map(
 
     if picker is not None and picker.records:
         decisions["regions"] = picker.records
+    hand_counts = hand_move_counts(decisions)
+    if hand_counts:
+        decisions["hand_move_counts"] = hand_counts
+        print(f"{cfg.folder}: hand moves: " + "; ".join(
+            f"{k} {c['applied']} applied, {c['refused']} refused (optional), {c['no_op']} no-op"
+            for k, c in hand_counts.items()), file=sys.stderr)  # fmt: skip
 
     # A hide by sequence reads the same join the colours come from, so it is read once, here, and
     # only when a rule asks for it: an unused join would cost every map a store read.

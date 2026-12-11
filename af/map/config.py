@@ -136,6 +136,8 @@ class MoveConfig:
     min_target_points: int = 5
     movers_file: Path | None = None
     region: RegionConfig | None = None  # selects the movers on the map instead
+    # a refusal is a build error (design rule 3) unless the rule says it may be carried past
+    optional: bool = False
 
     def load_movers(self) -> tuple[str, ...]:
         """The movers, inline or from a file beside the config: a long list is unreadable inline."""
@@ -386,6 +388,11 @@ class BlockOffsetConfig:
     # shift put them after the relax, for a block aimed at a place rather than at a legend row.
     settled_against: str = "target"
     region: RegionConfig | None = None  # selects the movers on the map instead
+    # a refusal is a build error (design rule 3) unless the rule says it may be carried past
+    optional: bool = False
+    # a LOCATION to land the block's median on, in this map's drawn frame (needs a region, whose
+    # frame it is stated in); the shift is computed at build time, so it re-derives on a rebuild
+    to_position: tuple[float, float] | None = None
 
     def load_movers(self) -> tuple[str, ...]:
         return _movers(self.name, self.movers, self.movers_file, self.region)
