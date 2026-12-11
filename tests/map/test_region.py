@@ -7,6 +7,7 @@ Every chart is synthetic (invented names), reusing test_move_to's plane of antig
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 from pathlib import Path
 
 import numpy as np
@@ -415,3 +416,56 @@ def test_the_recorded_reference_is_refused_where_the_build_orients_to_a_round(
     cfg, config = _region_cfg(tmp_path, layout, _round_them(strays), reference="recorded")
     with pytest.raises(BuildError, match="decided against recorded"):
         _run(chart, layout, cfg, config)
+
+
+# --- a refused hand move is a build error unless the rule is optional -------------------------
+
+
+def _moves_cfg(optional: bool) -> MapConfig:
+    from af.map.config import MoveConfig
+
+    move = MoveConfig("pull strays in", "t", dt.date(2026, 1, 1), ("ONE",), "a clade", 5.0, 2.5,
+                      optional=optional)  # fmt: skip
+    return MapConfig(folder="h9-example", clade_scheme="clades", layout_stand_in=Path("x"),
+                     moves=(move,))  # fmt: skip
+
+
+REFUSED = [{"override": "pull strays in", "applied": False, "why": "move 'x': stress rose 9"}]
+APPLIED = [{"override": "pull strays in", "applied": True}]
+
+
+def test_a_refused_rule_stops_the_build_unless_it_is_optional() -> None:
+    from af.map.build import refuse_unless_optional
+
+    with pytest.raises(BuildError, match=r"move 'pull strays in' was refused \(move 'x': stress"):
+        refuse_unless_optional(_moves_cfg(False), REFUSED)
+    refuse_unless_optional(_moves_cfg(True), REFUSED)  # carried past on purpose
+    refuse_unless_optional(_moves_cfg(False), APPLIED)  # an applied rule is no refusal
+
+
+def test_the_counts_say_applied_refused_and_changed_nothing() -> None:
+    from af.map.build import hand_move_counts
+
+    decisions = {
+        "moves": [*APPLIED, {"override": "b", "applied": True, "no_op": True}, *REFUSED],
+        "blocks": [{"override": "k", "applied": True}],
+    }
+    assert hand_move_counts(decisions) == {
+        "moves": {"applied": 2, "refused": 1, "no_op": 1},
+        "blocks": {"applied": 1, "refused": 0, "no_op": 0},
+    }
+    assert hand_move_counts({}) == {}
+
+
+def test_optional_is_read_from_the_config_and_must_be_a_bool(tmp_path: Path) -> None:
+    config, _ = load_maps_config(write(tmp_path, GOOD))
+    assert config.maps[0].moves[0].optional is False
+    on = GOOD.replace("max_from_target = 2.5", "max_from_target = 2.5\n  optional = true")
+    config, _ = load_maps_config(write(tmp_path, on))
+    assert config.maps[0].moves[0].optional is True
+    bad = GOOD.replace("max_from_target = 2.5", 'max_from_target = 2.5\n  optional = "yes"')
+    with pytest.raises(ConfigError, match="optional must be true or false"):
+        load_maps_config(write(tmp_path, bad))
+    block = BLOCK + 'to = "target-median"\noptional = true\n'
+    config, _ = load_maps_config(write(tmp_path, GOOD + block))
+    assert config.maps[0].blocks[0].optional is True

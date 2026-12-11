@@ -405,6 +405,14 @@ _MOVE_TO_KEYS = {
 }
 
 
+def _optional(row: dict[str, Any], at: str) -> bool:
+    """``optional``: a refusal of this rule is carried past, not a build error (design rule 3)."""
+    value = row.get("optional", False)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{at}: optional must be true or false, got {value!r}")
+    return value
+
+
 def _region(row: dict[str, Any], at: str, *, sera_ok: bool = False) -> RegionConfig | None:
     """``mover_region`` with its frame (af.map.region). The vertices mean nothing without the
     round they were read in and the rotations in force, so both are required with them."""
@@ -591,6 +599,7 @@ def _map(
                 "region_frame_rotations",
                 "region_select",
                 "region_substitutions",
+                "optional",
                 "target_legend",
                 "max_stress_rise",
                 "max_from_target",
@@ -610,6 +619,7 @@ def _map(
                 int(mv.get("min_target_points", 5)),
                 _path(mv["movers_file"], base) if "movers_file" in mv else None,
                 _region(mv, f"{where} move {mv['name']}"),
+                _optional(mv, f"{where} move {mv['name']}"),
             )
         )
     moves_to = [_move_to(mv, base, where) for mv in m.get("moves_to", ())]
@@ -628,6 +638,7 @@ def _map(
                 "region_frame_rotations",
                 "region_select",
                 "region_substitutions",
+                "optional",
                 "shift",
                 "derived_from",
                 "to",
@@ -674,6 +685,7 @@ def _map(
                 b.get("to"),
                 b.get("settled_against", "target"),
                 _region(b, f"{where} block {b['name']}"),
+                _optional(b, f"{where} block {b['name']}"),
             )
         )
     column_bases = []

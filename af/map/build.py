@@ -360,6 +360,41 @@ def _chain_step_chart(
     return read_chart(ace), ref, ace
 
 
+def refusal_message(folder: str, kind: str, name: str, why: object) -> str:
+    """A hand move the guards refused. Only the figure used to say so and the build carried on
+    with an unmoved map (design rule 3); now it stops unless the rule is ``optional = true``."""
+    return (
+        f"{folder}: {kind} {name!r} was refused ({why}); the map would be drawn without it. "
+        "Fix the rule, or mark it optional = true if drawing without it is intended"
+    )
+
+
+def refuse_unless_optional(cfg: MapConfig, move_reports: Sequence[Mapping[str, Any]]) -> None:
+    """Stop the build at the first refused ``moves`` rule that is not optional. The reports run
+    in rule order and name the rule, so they are matched by name, not by position."""
+    optional = {m.name: m.optional for m in cfg.moves}
+    for report in move_reports:
+        name = str(report["override"])
+        if report.get("applied") is False and not optional[name]:
+            raise BuildError(refusal_message(cfg.folder, "move", name, report.get("why")))
+
+
+def hand_move_counts(decisions: Mapping[str, Any]) -> dict[str, dict[str, int]]:
+    """Per kind of rule that ran (moves, blocks): how many applied, how many were refused (only
+    optional rules get this far) and how many applied but changed nothing."""
+    out: dict[str, dict[str, int]] = {}
+    for kind in ("moves", "blocks"):
+        rows = decisions.get(kind) or []
+        if not rows:
+            continue
+        out[kind] = {
+            "applied": sum(1 for r in rows if r.get("applied")),
+            "refused": sum(1 for r in rows if r.get("applied") is False),
+            "no_op": sum(1 for r in rows if r.get("no_op")),
+        }
+    return out
+
+
 def _region_sequences(chart: Chart, cfg: MapConfig, colours: StoreColours | None) -> ChartSequences:
     """The sequence join a region's amino-acid test reads: the one the colours come from."""
     if colours is None:
@@ -1463,6 +1498,7 @@ def build_map(
     )
     if move_reports:
         decisions["moves"] = move_reports
+    refuse_unless_optional(cfg, move_reports)
     layout, moves_to = apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
     for b in cfg.blocks:
         row_b = next((r for r in scheme.rows if r.legend == b.target_legend), None)
@@ -1504,6 +1540,10 @@ def build_map(
                 rows=rows_b,
             )
         except CurationError as exc:
+            if not b.optional:
+                raise BuildError(
+                    refusal_message(cfg.folder, "block", b.name, str(exc).split(";")[0])
+                ) from exc
             flags.append(str(exc).split(";")[0])
             flags.extend(near_cap_flags("block", b.name, False, exc.checks))
             decisions.setdefault("blocks", []).append(
@@ -1521,6 +1561,12 @@ def build_map(
 
     if picker is not None and picker.records:
         decisions["regions"] = picker.records
+    hand_counts = hand_move_counts(decisions)
+    if hand_counts:
+        decisions["hand_move_counts"] = hand_counts
+        print(f"{cfg.folder}: hand moves: " + "; ".join(
+            f"{k} {c['applied']} applied, {c['refused']} refused (optional), {c['no_op']} no-op"
+            for k, c in hand_counts.items()), file=sys.stderr)  # fmt: skip
 
     # A hide by sequence reads the same join the colours come from, so it is read once, here, and
     # only when a rule asks for it: an unused join would cost every map a store read.
