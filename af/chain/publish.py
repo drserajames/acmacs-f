@@ -32,7 +32,7 @@ from af.store.ref import (
     NoSuchDataset,
     StoreRef,
 )
-from af.store.store import BuiltOn, Provenance, Store, VersionBuilder
+from af.store.store import Provenance, Store, VersionBuilder
 from af.util.artefacts import sha256_path
 
 log = logging.getLogger(__name__)
@@ -73,13 +73,15 @@ def publish_chain(
     chain_root: Path,
     *,
     launch: Mapping[str, Any] | None = None,
-    parent: str | None | BuiltOn = BuiltOn.CURRENT,
+    parent: str | None,
 ) -> StoreRef:
     """Publish the chain in `chain_root` as the next version of `chains/<dataset>`.
 
     ``launch``: what launched it (af.util.launch.launch_record), kept in PROVENANCE.json.
-    ``parent``: the version the chain was made from, checked against CURRENT under the
-    dataset's lock (:meth:`af.store.store.VersionBuilder.publish`).
+    ``parent``: the dataset's CURRENT when the run STARTED (None: it had none), checked against
+    CURRENT under the dataset's lock (:meth:`af.store.store.VersionBuilder.publish`). Required,
+    with no default: a build begins only at publish time, so the head read then would guard
+    nothing over a run of hours (07's review, 11 Dec 2026).
     """
     doc = json.loads((chain_root / "chain.json").read_text())
     if not doc["complete"]:

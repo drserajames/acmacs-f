@@ -307,8 +307,12 @@ def main(argv: list[str]) -> int:
     page = build_review(root)
     log.info("review page: %s", page)
     if run.publish:
-        ref = publish_chain(
-            Path(run.paths.store), dataset, root, launch=launch_record("af.chain.finish", args.run)
+        ref = publish_chain(  # onto the version check_source found CURRENT (Q713)
+            Path(run.paths.store),
+            dataset,
+            root,
+            launch=launch_record("af.chain.finish", args.run),
+            parent=args.version,
         )
         log.info("published %s (parent %s)", ref, args.version)
     return 0

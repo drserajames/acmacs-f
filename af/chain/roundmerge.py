@@ -1098,6 +1098,7 @@ def main(argv: list[str]) -> int:
     from af.chain.review import build_review
     from af.pipeline.config import make_runner
     from af.run.runtime import release_info, require_python
+    from af.store import Store
     from af.store.work import Work
     from af.util.launch import launch_record
 
@@ -1118,6 +1119,7 @@ def main(argv: list[str]) -> int:
         "%s: af %s", dataset, release["commit"] if release else f"not a release ({sys.executable})"
     )
     work = Work.open(run.paths.work).dataset("chains", dataset)
+    started_on = Store.open(run.paths.store).head("chains", dataset)  # publish onto it only (Q713)
     cfg = load_round_config(
         args.round, inputs_dir=work.root / "inputs", tables_store=run.paths.store, dataset=dataset
     )
@@ -1147,6 +1149,7 @@ def main(argv: list[str]) -> int:
                 dataset,
                 work.root,
                 launch=launch_record("af.chain.roundmerge", args.run),
+                parent=started_on,
             ),
         )
     return 0

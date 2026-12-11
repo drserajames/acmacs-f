@@ -171,11 +171,11 @@ def test_published_beside_the_chain_and_reused_by_the_next_version(chain, tmp_pa
     cfg, version = chain
     build_review(version)
     store = Store.create(tmp_path / "store")
-    chain_ref = publish_chain(store.root, DATASET, version)
+    chain_ref = publish_chain(store.root, DATASET, version, parent=None)
     published = store.version_dir(chain_ref)
     first_out = tmp_path / "w1"
     individual.make_version(cfg, published, first_out, mapper())
-    first = individual.publish(store.root, DATASET, chain_ref, first_out)
+    first = individual.publish(store.root, DATASET, chain_ref, first_out, parent=None)
     assert first.dataset == DATASET + "-individual"
     doc = json.loads((store.version_dir(first) / "individual.json").read_text())
     assert doc["of"]["version"] == chain_ref.version
@@ -186,7 +186,7 @@ def test_published_beside_the_chain_and_reused_by_the_next_version(chain, tmp_pa
     individual.make_version(cfg, published, again, mapper(), reuse=store.version_dir(first))
     records = [json.loads(p.read_text()) for p in sorted(again.glob("tables/*/record.json"))]
     assert [r.get("reused") for r in records] == [True, True, True]
-    second = individual.publish(store.root, DATASET, chain_ref, again)
+    second = individual.publish(store.root, DATASET, chain_ref, again, parent=first.version)
     table = cfg.tables[1].table_id
     a = store.version_dir(first) / "tables" / table / "individual.ace"
     b = store.version_dir(second) / "tables" / table / "individual.ace"
@@ -197,12 +197,12 @@ def test_nothing_is_published_with_a_map_missing(chain, tmp_path):
     cfg, version = chain
     build_review(version)
     store = Store.create(tmp_path / "store")
-    chain_ref = publish_chain(store.root, DATASET, version)
+    chain_ref = publish_chain(store.root, DATASET, version, parent=None)
     out = tmp_path / "w"
     individual.make_version(cfg, store.version_dir(chain_ref), out, mapper())
     (out / "tables" / cfg.tables[1].table_id / "individual.ace").unlink()
     with pytest.raises(individual.IndividualError, match="not published"):
-        individual.publish(store.root, DATASET, chain_ref, out)
+        individual.publish(store.root, DATASET, chain_ref, out, parent=None)
 
 
 def _runner():

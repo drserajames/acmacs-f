@@ -60,6 +60,7 @@ from af.chart.ace import read_chart
 from af.pipeline.config import RunnerSettings, make_runner
 from af.run.job import run_main
 from af.run.runtime import release_info, require_python
+from af.store import Store
 from af.store.work import PathsConfig, Work
 from af.util.artefacts import sha256_path
 from af.util.atomic import write_json_atomic
@@ -293,6 +294,9 @@ def main(argv: list[str]) -> int:
             split = SplitStarts(run.split.chunks, work.tmp, run.split.threads)
         # the published version this run continues: its steps are carried, not remade
         continues = carry.continuation(run.paths.store, dataset, cfg)
+    # the head this run starts from: it publishes only onto it (Q713)
+    started_on = Store.open(run.paths.store).head("chains", dataset)
+    if not args.review:
         results = run_chain(
             cfg,
             work.root.parent,
@@ -317,7 +321,11 @@ def main(argv: list[str]) -> int:
     logging.info("review page: %s", page)
     if run.publish and not args.review:
         ref = publish_chain(
-            run.paths.store, dataset, work.root, launch=launch_record("af.chain", args.run)
+            run.paths.store,
+            dataset,
+            work.root,
+            launch=launch_record("af.chain", args.run),
+            parent=started_on,
         )
         logging.info("published %s", ref)
     return 0

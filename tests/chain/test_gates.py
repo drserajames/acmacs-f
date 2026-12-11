@@ -17,7 +17,7 @@ from af.chain.publish import publish_chain
 from af.chart.ace import write_chart
 from af.chart.model import Antigen, Chart, Serum, Titres, empty_table
 from af.chart.titre import Titre
-from af.store import Store
+from af.store import Store, StoreError
 
 DATASET = "testlab/h9-hi-test/main"
 Steps = list[tuple[dict[str, Any], Chart]]
@@ -262,7 +262,7 @@ def test_an_empty_layer_is_reported_not_failed(tmp_path: Path) -> None:
 
 def _published(tmp_path: Path) -> tuple[Store, Any]:
     store = Store.create(tmp_path / "store")
-    ref = publish_chain(store.root, DATASET, unseeded(tmp_path / "c"))
+    ref = publish_chain(store.root, DATASET, unseeded(tmp_path / "c"), parent=None)
     return store, ref
 
 
@@ -280,7 +280,7 @@ def test_published_is_the_previous_version(tmp_path: Path) -> None:
 
 def test_published_is_not_current(tmp_path: Path) -> None:
     store, old = _published(tmp_path)
-    publish_chain(store.root, DATASET, bridged(tmp_path / "next"))
+    publish_chain(store.root, DATASET, bridged(tmp_path / "next"), parent=old.version)
     _failed(gates.published(store, old, sources=4, previous=None), "CURRENT")
 
 
@@ -387,3 +387,11 @@ def test_the_shapes_the_step_0_only_form_refused(
     assert report.passed, report.failed
     assert any(f"added since step 0 was made = {added}" in line for line in report.lines)
     assert any(f"{in_seed} held at step 0" in line for line in report.lines)
+
+
+def test_a_chain_publishes_only_onto_the_head_it_started_from(tmp_path: Path) -> None:
+    """Q713: a run that started before another version landed is refused, not stacked on it."""
+    store, first = _published(tmp_path)
+    with pytest.raises(StoreError, match="another publish landed first"):
+        publish_chain(store.root, DATASET, bridged(tmp_path / "next"), parent=None)
+    assert store.current("chains", DATASET) == first

@@ -170,7 +170,10 @@ def test_a_published_chain_carries_it_in_its_parameters(tables, tmp_path):  # no
         build_review(tmp_path / name / cfg.name)
         store = Store.create(tmp_path / f"store-{name}")
         ref = publish_chain(
-            tmp_path / f"store-{name}", "testlab/h9-hi-test-lab/main", tmp_path / name / cfg.name
+            tmp_path / f"store-{name}",
+            "testlab/h9-hi-test-lab/main",
+            tmp_path / name / cfg.name,
+            parent=None,
         )
         return json.loads((store.resolve(ref) / "PROVENANCE.json").read_text())["parameters"]
 

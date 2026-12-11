@@ -522,9 +522,12 @@ def companion(dataset: str) -> str:
     return dataset + SUFFIX
 
 
-def publish(store_root: Path, dataset: str, chain_ref: StoreRef, out: Path) -> StoreRef:
+def publish(
+    store_root: Path, dataset: str, chain_ref: StoreRef, out: Path, *, parent: str | None
+) -> StoreRef:
     """`out` as the next version of `chains/<dataset>-individual`. Files equal to the current
-    version's are hard-linked; the rest copied."""
+    version's are hard-linked; the rest copied. ``parent``: the companion's CURRENT when the run
+    started, re-checked under the lock (Q713)."""
     if problems := check_made(out):
         raise IndividualError("not published:\n  " + "\n  ".join(problems))
     store = Store.open(store_root)
@@ -546,7 +549,7 @@ def publish(store_root: Path, dataset: str, chain_ref: StoreRef, out: Path) -> S
             started=started,
             finished=datetime.datetime.now(datetime.UTC),
         )
-        return build.publish(provenance, summary=doc["counts"])
+        return build.publish(provenance, summary=doc["counts"], parent=parent)
 
 
 def main(argv: list[str]) -> int:
@@ -588,11 +591,12 @@ def main(argv: list[str]) -> int:
     )
     mapper = Mapper(_optimiser(run), None, run.site)
     reuse = _current_version_dir(store, companion(dataset))  # its maps of unchanged tables
+    started_on = store.head(KIND, companion(dataset))  # publish onto it only (Q713)
     out = work.root / args.version
     doc = make_version(cfg, version, out, mapper, reuse=reuse)
     log.info("%s: %s", out, doc["counts"])
     if run.publish:
-        published = publish(Path(run.paths.store), dataset, ref, out)
+        published = publish(Path(run.paths.store), dataset, ref, out, parent=started_on)
         log.info("PUBLISHED chains/%s@%s (of %s@%s)", companion(dataset), published.version,
                  dataset, args.version)  # fmt: skip
     return 0

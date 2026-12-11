@@ -201,11 +201,12 @@ def test_publish_versions_share_unchanged_steps(tmp_path):
     target = "testlab/h9-hi-turkey-testlab/main"
 
     def run_and_publish():
+        head = Store.open(tmp_path / "store").head("chains", target)  # the run's start head
         _, tables = tables_from_store(tmp_path / "store", DATASET, tmp_path / "inputs")
         cfg = ChainConfig("h9-hi-turkey-testlab", tables, opts, seed=1)
         run_chain(cfg, tmp_path / "chains", optimiser=StubOptimiser())
         build_review(chain)
-        return publish_chain(tmp_path / "store", target, chain)
+        return publish_chain(tmp_path / "store", target, chain, parent=head)
 
     publish(tmp_path / "store", [make_table(k) for k in range(3)])
     first = run_and_publish()
@@ -233,7 +234,7 @@ def test_publish_versions_share_unchanged_steps(tmp_path):
     doc["complete"] = False
     (chain / "chain.json").write_text(json.dumps(doc))
     with pytest.raises(PublishError):
-        publish_chain(tmp_path / "store", target, chain)
+        publish_chain(tmp_path / "store", target, chain, parent=second.version)
 
 
 def _with_repeats(k: int) -> Table:

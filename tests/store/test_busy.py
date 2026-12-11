@@ -515,3 +515,16 @@ def test_where_processes_cannot_be_inspected_the_age_decides(
     write_marker(store, process_started=busy.UNKNOWN, started=old)
     with store.reading("r"):
         pass
+
+
+def test_a_publish_refused_for_a_moved_head_is_not_recorded(store: Store) -> None:
+    """07's review (11 Dec 2026): the marker was written before the parent check, so a publish
+    the store refused counted as published and the batch looked partial."""
+    with store.batch("sweep", ["sequences/h3"]):
+        with store.build("sequences", "h3") as build:
+            (build.path / "data.txt").write_text("two")
+            provenance = Provenance(step="t", inputs=(), parameters={}, started=T0, finished=T0)
+            with pytest.raises(StoreError, match="nothing published"):
+                build.publish(provenance, parent="0000000000000000")
+        (marker,) = busy.read_markers(store.root)
+        assert marker.published == ()

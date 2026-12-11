@@ -329,6 +329,12 @@ class Store:
         if problems:
             raise StoreError(f"{ref} does not match its manifest:\n  " + "\n  ".join(problems))
 
+    def head(self, kind: str, dataset: str) -> str | None:
+        """The dataset's CURRENT version id, or None if it has none: what a long job reads when it
+        starts, and names as its ``parent`` when it publishes (Q713)."""
+        path = self.dataset_dir(kind, dataset) / CURRENT
+        return path.read_text().strip() if path.is_file() else None
+
     def history(self, kind: str, dataset: str) -> list[dict[str, Any]]:
         path = self.dataset_dir(kind, dataset) / HISTORY
         if not path.is_file():
@@ -487,9 +493,6 @@ class VersionBuilder:
             raise StoreError(f"{self.kind}/{self.dataset}: refusing to publish an empty version")
         ref = StoreRef(self.kind, self.dataset, manifest.version(), manifest.sha256())
         busy.check_write(self.store.root, self.kind, self.dataset)
-        # Before, not after: a holder killed mid-publish must not leave a marker that says
-        # nothing was published (it would then count as stale, not partial).
-        busy.record_publish(self.store.root, self.kind, self.dataset)
         dataset_dir = self.store.dataset_dir(self.kind, self.dataset)
         with _locked(dataset_dir):
             self._publish_locked(ref, manifest, provenance, summary, parent)
@@ -521,6 +524,10 @@ class VersionBuilder:
                 json.dumps(provenance.to_json(), indent=2, sort_keys=True) + "\n"
             )
             _make_read_only(self.path)
+        # After the parent check, before any write: a holder killed mid-publish must not leave a
+        # marker that says nothing was published (it would then count as stale, not partial),
+        # and a refused publish must not be recorded as one (07's review, 11 Dec 2026).
+        busy.record_publish(self.store.root, self.kind, self.dataset)
         # Rename, HISTORY and CURRENT go together: a driver told to stop (af.run.job) lets
         # this finish rather than leave HISTORY naming a version CURRENT doesn't point to.
         with critical():
