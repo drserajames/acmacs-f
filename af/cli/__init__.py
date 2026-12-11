@@ -342,6 +342,8 @@ def report(round_: Round, variant: str | None, runner: Runner) -> int:
             "--out",
             str(step.out),
             *manifest,
+            "--round",
+            str(round_.path),
         ],
         round_.root,
     )

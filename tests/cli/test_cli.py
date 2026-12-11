@@ -67,6 +67,16 @@ def test_the_modules_exit_status_is_returned_unchanged(tmp_path: Path) -> None:
     assert af(r, "report", runner=Recorder(code=3)) == 3
 
 
+def test_report_checks_the_report_against_the_rounds_pins(tmp_path: Path) -> None:
+    """Q709: the report's versions are the round's pins, so af report hands it round.toml."""
+    r = make_round(tmp_path)
+    runner = Recorder()
+    assert af(r, "report", runner=runner) == 0
+    (command,) = runner.commands
+    assert command[1:4] == ["-I", "-m", "af.report.build"]
+    assert command[command.index("--round") + 1] == str(r["root"] / "round.toml")
+
+
 def test_a_real_subprocess_exit_and_signal_pass_through(tmp_path: Path) -> None:
     assert cli.run_command([sys.executable, "-c", "raise SystemExit(5)"], tmp_path) == 5
     kill = f"import os, signal; os.kill(os.getpid(), {int(signal.SIGTERM)})"

@@ -9,7 +9,9 @@ The checks are that every figure was typeset (its physical page is in the ``.aux
 PDF ends on the last figure's page.
 
 Before any LaTeX runs, the figures' store provenance is checked (:mod:`af.report.provenance`):
-the refs are consistent, they resolve in the store, and no unpinned figure is stale. After a
+the refs are consistent, they resolve in the store, and no unpinned figure rests on a version
+other than the round's pin (``--round``: the round's ``round.toml``, whose ``[pins]`` the
+report is checked against; the store's CURRENT is not read, Q709). After a
 successful build, the report manifest (store refs, in the store's snapshot format) is written
 where ``--manifest`` says, normally ``acmacs-f-data/reports/<id>/manifest.json``. A build
 record with the figure hashes, slots and LaTeX details sits beside the PDF.
@@ -54,6 +56,7 @@ from af.report.provenance import (
     collect,
     write_report_manifest,
 )
+from af.round.config import RoundError, load_round
 from af.run import Job, JobFailed, LocalRunner
 from af.store import Store, StoreError
 from af.util.artefacts import Artefact, sha256_path
@@ -1006,6 +1009,7 @@ def clade_tables_used(
 def check_provenance(
     cfg: ReportConfig, figs: dict[str, Resolved], store_root: Path | None,
     manifest_path: Path | None, *, deep: bool, export_records: Path | None = None,
+    round_pins: Mapping[str, str] | None = None,
 ) -> StoreUse:  # fmt: skip
     """All provenance checks, before any LaTeX: a problem found after typesetting is wasted work."""
     use = collect(figs)
@@ -1017,8 +1021,9 @@ def check_provenance(
                 "required to check them and record them"
             )
         check_against_store(
-            use, figs, Store.open(store_root), deep=deep, export_records=export_records
-        )
+            use, figs, Store.open(store_root), deep=deep, export_records=export_records,
+            round_pins=round_pins,
+        )  # fmt: skip
     elif manifest_path is not None:
         raise BuildError(
             "no figure was drawn from the store, so there is no report manifest to write; "
@@ -1031,6 +1036,7 @@ def build(
     config_path: Path, figures_root: Path, out_dir: Path, *,
     store_root: Path | None = None, manifest_path: Path | None = None, deep: bool = False,
     ignore_busy: bool = False, export_records: Path | None = None,
+    round_path: Path | None = None,
 ) -> Path:  # fmt: skip
     """Build the report; return the PDF path. Raises on any problem, leaving no final PDF.
 
@@ -1041,6 +1047,8 @@ def build(
     the record says so.
     """
     cfg = load(config_path)
+    round_ = load_round(round_path) if round_path is not None else None
+    round_pins = round_.config.pins if round_ is not None else {}
     built_at = dt.datetime.now(dt.UTC)  # shown on the cover and recorded; decides nothing
     figs = resolve_all(cfg, figures_root)
     guarded = (
@@ -1050,8 +1058,9 @@ def build(
     )
     with guarded as guard:
         use = check_provenance(
-            cfg, figs, store_root, manifest_path, deep=deep, export_records=export_records
-        )
+            cfg, figs, store_root, manifest_path, deep=deep, export_records=export_records,
+            round_pins=round_pins,
+        )  # fmt: skip
         clade_tables = clade_tables_used(figs, cfg.clade_tables)
         keys, key_record = clade_keys(cfg, figs, figures_root)
         intros = intro_texts(cfg, figs, Store.open(store_root) if store_root else None, key_record)
@@ -1089,6 +1098,10 @@ def build(
         cfg, config_path, figs, use, final, pages, passes, built_at, manifest_path
     )
     record["store_read"] = guard.to_json() if guard is not None else None
+    # the round whose pins the report was checked against; None: no round, nothing pinned
+    record["round"] = (
+        {"path": str(round_.path), "sha256": round_.sha256} if round_ is not None else None
+    )
     for item in record["warnings"]:
         print(f"{item['slot']}: {item['warning']}", file=sys.stderr)
     record["text_gaps"] = gaps
@@ -1130,14 +1143,22 @@ def main(argv: list[str] | None = None) -> int:
         "--ignore-busy", action="store_true",
         help="read the store even while a batch is publishing (diagnosis only; recorded)",
     )  # fmt: skip
+    parser.add_argument(
+        "--round", type=Path,
+        help="the round's round.toml: the report's versions are checked against its [pins] "
+        "(without it nothing is pinned, so a dataset every slot of which is pinned is refused)",
+    )  # fmt: skip
     args = parser.parse_args(argv)
     try:
         pdf = build(
             args.config, args.figures, args.out,
             store_root=args.store, manifest_path=args.manifest, deep=args.deep,
             ignore_busy=args.ignore_busy, export_records=args.export_records,
+            round_path=args.round,
         )  # fmt: skip
-    except (BuildError, ConfigError, FigureError, ProvenanceError, StoreError) as err:
+    except (
+        BuildError, ConfigError, FigureError, ProvenanceError, StoreError, RoundError
+    ) as err:  # fmt: skip
         print(f"report build FAILED: {err}", file=sys.stderr)
         return 1
     print(pdf)

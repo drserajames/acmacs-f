@@ -8,9 +8,15 @@ builder:
   the same chain would put two different analyses side by side);
 - checks every ref resolves in the store, with its manifest hash (``af.store.check_refs``);
 - follows each version's provenance upstream (a chain to its tables, and so on) and refuses a
-  **stale** figure: one not pinned in the config resting on any version that is not its
-  dataset's CURRENT. However recently it was drawn, it shows old data (today's stale-figure
-  failures, B-report-layer §4.1);
+  figure **off the round's pin**: one not pinned in the config resting on a version of a dataset
+  the round pins (``round.toml`` ``[pins]``) at another version. A round reads the versions it
+  pins, not a store's CURRENT (Sarah, Q709, 11 Dec 2026: "The rounds don't read from local, they
+  read from the server"): its store is a partial copy of the pinned versions fetched from the
+  server, which has no CURRENT, so CURRENT is neither read nor compared. The datasets the figures
+  cite that the round does not pin are listed (``unpinned``), never silent;
+- lists, from a round copy's ``ROUND-COPY.json``, every manifest file of the versions the report
+  rests on that the copy does not hold (held on the server), so the report manifest says what a
+  reproduction must fetch;
 - compares a clades table with the sequences a figure read by **content**, not version label
   (``af.clades.coverage``): labelled from another sequences version whose clade-call inputs are
   identical, it is recorded as ``clades_same_content`` and the older label is not followed;
@@ -37,18 +43,19 @@ builder:
   the same dataset on older tables. Only the exact record counts: ``continued_from.adopted`` > 0
   and ``plan`` naming a version of the chain's own dataset that the chain cites. It is recorded
   as ``continuations``, listed apart in the manifest (``continued``), must resolve, need not be
-  CURRENT, and is not followed upstream: the carried steps' tables are in the new version's own
-  tables input. Any other older version a chain cites stays an input under the one-version rule;
+  the round's pin, and is not followed upstream: the carried steps' tables are in the new
+  version's own tables input. Any other older version a chain cites stays an input under the
+  one-version rule;
 - treats the version a tree was **relabelled from** as the tree's lineage, not as a second
   version: af.tree.relabel renames a published tree's clades at another clade pin (Q498:
   "relabel, never rebuild") and publishes the result into the same dataset, citing the source
   among its inputs. Only the exact record counts: a ``trees.relabel`` step whose
   ``parameters.relabelled_from`` names a version of the same dataset that the relabel cites as
   an input, all four ref fields equal. It is recorded as ``relabels`` and listed apart in the
-  manifest, need not be CURRENT (the relabel superseded it) but must resolve, and IS followed
-  upstream: it is the real tree build, so its inputs stay under the figure. A relabel record
-  naming its own dataset but citing no such input is refused; reached any other way, the source
-  is an input as before;
+  manifest, need not be the round's pin (the relabel superseded it) but must resolve, and IS
+  followed upstream: it is the real tree build, so its inputs stay under the figure. A relabel
+  record naming its own dataset but citing no such input is refused; reached any other way, the
+  source is an input as before;
 - writes the report manifest in the store's snapshot format (``af.store.write_manifest``), which
   is what "reproduce this report" starts from.
 
@@ -59,7 +66,7 @@ like a placeholder, and is counted on the cover.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -85,6 +92,11 @@ def figure_refs(r: Resolved) -> list[StoreRef]:
         return [StoreRef.from_json(item) for item in raw]
     except (StoreError, KeyError, TypeError) as err:
         raise ProvenanceError(f"slot {r.slot}: bad store ref: {err}") from err
+
+
+def pin_key(ref: StoreRef) -> str:
+    """The key a round pins ``ref``'s dataset under (``round.toml`` ``[pins]``)."""
+    return f"{ref.kind}/{ref.dataset}"
 
 
 # A figure input that is only compared with, not drawn: af.map.build records each new-antigen
@@ -142,8 +154,18 @@ class StoreUse:
     # Older versions of a dataset reached only through PINNED slots (the report's own version of
     # it is in refs): kept on purpose, so recorded and listed in the manifest to reproduce it.
     pinned_versions: dict[StoreRef, list[str]] = field(default_factory=dict)
-    # Datasets every one of whose versions is under pinned slots: the report's own is CURRENT.
-    pinned_resolved_by_current: list[str] = field(default_factory=list)
+    # Datasets every one of whose versions is under pinned slots: the report's own is the round's
+    # pin. Build records written before Q709 call this ``pinned_resolved_by_current`` (CURRENT
+    # chose then); a reader of old records accepts both names.
+    pinned_resolved_by_round_pin: list[str] = field(default_factory=list)
+    # The round's pins (``kind/dataset`` -> version) the report was checked against.
+    round_pins: dict[str, str] = field(default_factory=dict)
+    # ``kind/dataset`` the report rests on that the round does not pin -> the report's version:
+    # not refused (a round need not pin what its pins were built from), but listed.
+    unpinned: dict[str, str] = field(default_factory=dict)
+    # Version (``kind/dataset@version``) -> its manifest files a round copy does not hold, with
+    # where they are held (:func:`held_elsewhere`); empty for a full store.
+    held: dict[str, dict[str, Any]] = field(default_factory=dict)
     # tree dataset -> (sequences version it was exported from, sequences version the figures
     # read, the export record that shows both exports identical, how that record was written)
     trees_same_content: dict[str, tuple[str, str, str, str]] = field(default_factory=dict)
@@ -169,7 +191,10 @@ class StoreUse:
     def to_json(self) -> dict[str, Any]:
         return {
             "refs": [ref.to_json() for ref in self.refs],
-            "pinned_resolved_by_current": self.pinned_resolved_by_current,
+            "pinned_resolved_by_round_pin": self.pinned_resolved_by_round_pin,
+            "round_pins": dict(sorted(self.round_pins.items())),
+            "unpinned": dict(sorted(self.unpinned.items())),
+            "held": dict(sorted(self.held.items())),
             "pinned_versions": {
                 f"{ref.kind}/{ref.dataset}@{ref.version}": slots
                 for ref, slots in sorted(self.pinned_versions.items(), key=lambda kv: str(kv[0]))
@@ -214,7 +239,9 @@ def write_report_manifest(path: Path, use: StoreUse, description: str) -> Path:
     ``compared``: each version a figure only compares with, with the slots that cite it, and
     ``seeded``: each version a drawn chain was seeded from, with that chain and its slots, and
     ``relabelled``: each tree version a relabel was made from, with that relabel and its slots,
-    and ``continued``: each chain version a continued chain carried its steps from, likewise.
+    and ``continued``: each chain version a continued chain carried its steps from, likewise,
+    and ``held``: for a round copy, each version's manifest files the copy does not hold, with
+    the site and store holding them (Q709): what a reproduction must fetch.
 
     A snapshot names one version per dataset (af.store refuses repeats), so the pinned older
     versions sit beside ``refs``, not in it; together they are every version the report rests
@@ -249,6 +276,8 @@ def write_report_manifest(path: Path, use: StoreUse, description: str) -> Path:
             {"store": ref.to_json(), "into": into.to_json(), "slots": slots}
             for ref, (into, slots) in sorted(use.relabels.items(), key=lambda kv: str(kv[0]))
         ]
+    if use.held:
+        document["held"] = [{"version": key, **held} for key, held in sorted(use.held.items())]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
     return path
@@ -258,8 +287,8 @@ def one_version_each(
     by_dataset: Versions,
     pinned: set[str],
     verb: str,
-    current: Callable[[str, str], StoreRef] | None = None,
-    resolved_by_current: list[str] | None = None,
+    round_pins: Mapping[str, str] | None = None,
+    resolved_by_round_pin: list[str] | None = None,
 ) -> tuple[Chosen, dict[StoreRef, list[str]]]:
     """The report's one version of each dataset, and the older ones only pinned slots reach.
 
@@ -270,9 +299,10 @@ def one_version_each(
     unpinned slots are refused, naming every version and its slots.
 
     When EVERY version is under pinned slots, none is the report's by use, and version ids are
-    hashes whose order means nothing: the report's own is the dataset's CURRENT if it is among
-    them (named in ``resolved_by_current``), otherwise the report is refused until one slot is
-    unpinned. Without ``current`` (before the store is read) the choice is provisional, made
+    hashes whose order means nothing: the report's own is the version the round pins if it is
+    among them (named in ``resolved_by_round_pin``), otherwise the report is refused until one
+    slot is unpinned or the round pins one of them. A round copy has no CURRENT to choose by
+    (Q709). Without ``round_pins`` (before the store is read) the choice is provisional, made
     again when the store is (:func:`expand_upstream` re-reads every version).
     """
     chosen: Chosen = {}
@@ -292,23 +322,25 @@ def one_version_each(
             ((main, _),) = versions.items()  # one version: pinned or not, nothing to choose
         elif unpinned:
             main = unpinned[0]
-        elif current is None:
+        elif round_pins is None:
             main = next(iter(versions))  # provisional: decided against the store later
         else:
-            now = current(kind, dataset)
-            if now not in versions:
+            want = round_pins.get(f"{kind}/{dataset}")
+            pinned_one = [ref for ref in versions if ref.version == want]
+            if not pinned_one:
+                said = f"pins {want}" if want else "pins no version of it"
                 conflicts.append(
-                    f"{kind}/{dataset}: every version is under pinned slots and none is CURRENT "
-                    f"({now.version}): unpin the slots that should carry the report's own; "
+                    f"{kind}/{dataset}: every version is under pinned slots and the round "
+                    f"{said}: unpin the slots that should carry the report's own, or pin it; "
                     + "; ".join(
                         f"{ref.version} {verb} {', '.join(sorted(s))}"
                         for ref, s in versions.items()
                     )  # fmt: skip
                 )
                 continue
-            main = now
-            if resolved_by_current is not None:
-                resolved_by_current.append(f"{kind}/{dataset}")
+            main = pinned_one[0]
+            if resolved_by_round_pin is not None:
+                resolved_by_round_pin.append(f"{kind}/{dataset}")
         chosen[(kind, dataset)] = (main, versions[main])
         extra.update({ref: sorted(s) for ref, s in versions.items() if ref != main})
     if conflicts:
@@ -604,13 +636,15 @@ def tree_label_only(
 
 def expand_upstream(
     use: StoreUse, store: Store, pinned: set[str] | None = None,
-    export_records: Path | None = None,
+    export_records: Path | None = None, round_pins: Mapping[str, str] | None = None,
 ) -> None:  # fmt: skip
     """Add every version the figures' versions were built from, transitively (in place).
 
-    A chain that is CURRENT but built from tables that are not shows old data just the same;
-    the report manifest must also say which tables and sequences sit under each figure
-    (STORE-LAYOUT: "which trees, chains and tables it was built from").
+    A chain at the round's pin but built from tables the round pins at another version shows
+    other data just the same; the report manifest must also say which tables and sequences sit
+    under each figure (STORE-LAYOUT: "which trees, chains and tables it was built from"). The
+    walk reads only each version's MANIFEST.json and PROVENANCE.json (and chain.json for
+    chains), which a round copy holds for every version under a pin.
     """
     by_dataset: dict[tuple[str, str], dict[StoreRef, set[str]]] = {}
     # (ref, slot, reached as a relabel's source): a source is walked like any input but is not
@@ -664,9 +698,9 @@ def expand_upstream(
     use.seeds = {seed: (into, sorted(slots)) for seed, (into, slots) in seeded.items()}
     use.continuations = {c: (into, sorted(slots)) for c, (into, slots) in continued.items()}
     use.relabels = {p: (into, sorted(slots)) for p, (into, slots) in relabelled.items()}
-    use.pinned_resolved_by_current = []
+    use.pinned_resolved_by_round_pin = []
     chosen, use.pinned_versions = one_version_each(
-        by_dataset, pinned or set(), "under", store.current, use.pinned_resolved_by_current
+        by_dataset, pinned or set(), "under", round_pins or {}, use.pinned_resolved_by_round_pin
     )
     use.refs = []
     use.used_by = {}
@@ -675,36 +709,78 @@ def expand_upstream(
         use.used_by[key] = sorted(slots)
 
 
+ROUND_COPY = "ROUND-COPY.json"
+
+
+def held_elsewhere(store: Store, refs: list[StoreRef]) -> dict[str, dict[str, Any]]:
+    """For a round copy, each of ``refs``' manifest files the copy does not hold, and where.
+
+    A round's store is a partial copy of its pinned versions, fetched from the server (Q709):
+    ``ROUND-COPY.json`` at its root lists, per version (``kind/dataset@version``), the manifest
+    paths not fetched (``absent``) and the site and store that hold them. A full store has no
+    such file: nothing is held elsewhere. A listed version whose manifest_sha256 differs from the
+    ref's is refused: the list would describe another version.
+    """
+    path = store.root / ROUND_COPY
+    if not path.is_file():
+        return {}
+    try:
+        doc = json.loads(path.read_text())
+        versions = doc["versions"]
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        raise ProvenanceError(f"{path}: unreadable round-copy record ({err})") from err
+    held: dict[str, dict[str, Any]] = {}
+    for ref in refs:
+        key = f"{pin_key(ref)}@{ref.version}"
+        entry = versions.get(key) if isinstance(versions, dict) else None
+        if entry is None:
+            continue
+        if entry.get("manifest_sha256") != ref.manifest_sha256:
+            raise ProvenanceError(
+                f"{path}: {key} has manifest_sha256 {entry.get('manifest_sha256')}, not "
+                f"{ref.manifest_sha256}"
+            )
+        absent = sorted(entry.get("absent") or [])
+        if absent:
+            held[key] = {"absent": absent, "site": doc.get("site"),
+                         "site_store": doc.get("site_store")}  # fmt: skip
+    return held
+
+
 def check_against_store(
     use: StoreUse, figs: dict[str, Resolved], store: Store, *, deep: bool,
-    export_records: Path | None = None,
+    export_records: Path | None = None, round_pins: Mapping[str, str] | None = None,
 ) -> None:  # fmt: skip
-    """Every ref and everything under it resolves (``deep`` re-hashes) and is CURRENT.
+    """Every ref and everything under it resolves (``deep`` re-hashes) and, where the round pins
+    its dataset, is the round's pin.
 
-    A ref used only by pinned slots may be old: pinning is how a report keeps an older figure
-    on purpose.
+    A ref used only by pinned slots may be another version: pinning a slot is how a report keeps
+    an older figure on purpose. The store's CURRENT is not read (Q709: a round copy has none);
+    a dataset the round does not pin is listed in ``use.unpinned``, not refused.
     """
+    pins = dict(round_pins or {})
+    use.round_pins = pins
     problems = check_refs(store, [*use.all_refs(), *use.comparison_refs], deep=deep)
     if problems:
         raise ProvenanceError(f"{len(problems)} store problem(s):\n  " + "\n  ".join(problems))
     pinned = {slot for slot, r in figs.items() if r.pinned}
-    expand_upstream(use, store, pinned, export_records)
-    problems = check_refs(
-        store, [*use.all_refs(), *use.seeds, *use.continuations, *use.relabels], deep=deep
-    )
+    expand_upstream(use, store, pinned, export_records, pins)
+    lineage = [*use.seeds, *use.continuations, *use.relabels]
+    problems = check_refs(store, [*use.all_refs(), *lineage], deep=deep)
+    use.unpinned = {}
     for ref in use.refs:
-        try:
-            current = store.current(ref.kind, ref.dataset)
-        except StoreError as err:
-            problems.append(str(err))
+        want = pins.get(pin_key(ref))
+        if want is None:
+            use.unpinned[pin_key(ref)] = ref.version
             continue
-        if current != ref:
-            stale = [s for s in use.used_by[(ref.kind, ref.dataset)] if s not in pinned]
-            if stale:
+        if want != ref.version:
+            off = [s for s in use.used_by[(ref.kind, ref.dataset)] if s not in pinned]
+            if off:
                 problems.append(
-                    f"stale: {', '.join(stale)} rest on {ref.kind}/{ref.dataset} "
-                    f"{ref.version}, but CURRENT is {current.version} (rebuild and redraw, "
-                    "or pin the slot)"
+                    f"off the round's pin: {', '.join(off)} rest on {pin_key(ref)} "
+                    f"{ref.version}, but the round pins {want} (redraw at the pin, re-pin the "
+                    "round, or pin the slot)"
                 )
     if problems:
         raise ProvenanceError(f"{len(problems)} store problem(s):\n  " + "\n  ".join(problems))
+    use.held = held_elsewhere(store, [*use.all_refs(), *lineage, *use.comparison_refs])

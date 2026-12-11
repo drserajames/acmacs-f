@@ -11,7 +11,8 @@ statement is read from something a step recorded, never recomputed or inferred:
 - the chain version in the store (opened through its manifest hash): ``chain.json`` (mode,
   tables, column-basis adjustments, selection, non-ferret sera, reference checks),
   ``PROVENANCE.json`` (seed, optimiser, options) and the last step's ``step.json`` (release,
-  stress, diagnostics), and the dataset's ``CURRENT``;
+  stress, diagnostics), and whether it is the round's pin (the build record's
+  ``store.round_pins``; a round reads its pins, never a store's CURRENT, Q709);
 - the round's map config, only to catch a configured change that left no record;
 - the report comparison's rows for the map.
 
@@ -110,24 +111,42 @@ class ChainFiles:
     chain: dict[str, Any]
     provenance: dict[str, Any]
     last_step: dict[str, Any]
-    current: str | None
+    pinned: str  # the chain version against the round's pins (:func:`against_pins`)
     chosen_sha256: str | None = None  # the final map's file, to check records made beside the store
 
 
-def open_chain(store: Store, ref: StoreRef) -> ChainFiles:
+def against_pins(kind: str, dataset: str, version: str, pins: Mapping[str, str] | None) -> str:
+    """Whether ``version`` is the round's pin of its dataset, in words for a note.
+
+    A round reads the versions it pins (Q709): its store is a partial copy fetched from the
+    server and has no CURRENT, so the round's pin is what a version is compared with. ``pins``
+    None: the build record names no pins (written before Q709).
+    """
+    if pins is None:
+        return "the build record names no round pins"
+    want = pins.get(f"{kind}/{dataset}")
+    if want is None:
+        return "not pinned by the round"
+    return "the round's pin" if want == version else f"not the round's pin: the round pins {want}"
+
+
+def round_pins(store_use: Mapping[str, Any] | None) -> dict[str, str] | None:
+    """The round's pins from a build record's ``store`` (None: a record from before Q709)."""
+    pins = (store_use or {}).get("round_pins")
+    return dict(pins) if isinstance(pins, Mapping) else None
+
+
+def open_chain(store: Store, ref: StoreRef, pins: Mapping[str, str] | None = None) -> ChainFiles:
     """The chain version's records, through the store's manifest-hash check."""
     directory = store.resolve(ref)
     chain = json.loads((directory / "chain.json").read_text())
     provenance = json.loads((directory / "PROVENANCE.json").read_text())
     last = chain["steps"][-1]
     step = json.loads((directory / last["directory"] / "step.json").read_text())
-    try:
-        current: str | None = store.current(ref.kind, ref.dataset).version
-    except StoreError:
-        current = None
+    pinned = against_pins(ref.kind, ref.dataset, ref.version, pins)
     chosen = directory / last["directory"] / last.get("chosen_file", "chosen.ace")
     chosen_sha = sha256_path(chosen) if chosen.is_file() else None
-    return ChainFiles(ref, chain, provenance, step, current, chosen_sha)
+    return ChainFiles(ref, chain, provenance, step, pinned, chosen_sha)
 
 
 def _built(
@@ -172,9 +191,7 @@ def _built(
 def _source(note: Note, files: ChainFiles, records: Path | None = None) -> None:
     ch, params, step = files.chain, files.provenance.get("parameters", {}), files.last_step
     ref = files.ref
-    where = "the CURRENT version" if files.current == ref.version else (
-        f"not CURRENT: CURRENT is {files.current}" if files.current else "no CURRENT")  # fmt: skip
-    note.item(f"Chain `{ref.dataset}` version `{ref.version}` ({where})")
+    note.item(f"Chain `{ref.dataset}` version `{ref.version}` ({files.pinned})")
     note.mode = ch.get("mode", "")
     note.item("Mode: " + (ch["mode"] if "mode" in ch else note.gap(
         "chain or merge_all", "chain.json mode (written since chain-merge-all)")))  # fmt: skip
@@ -815,7 +832,7 @@ def map_note(
             try:
                 ref = StoreRef(chain_input["kind"], chain_input["dataset"],
                                chain_input["version"], chain_input["manifest_sha256"])  # fmt: skip
-                files = open_chain(store, ref)
+                files = open_chain(store, ref, round_pins(store_use))
             except (StoreError, OSError, KeyError, ValueError) as error:
                 note.item(note.gap("the chain's records", f"the store ({error})"))
         if files:
@@ -859,9 +876,11 @@ def map_note(
 # ---------------------------------------------------------------- a geographic slot
 
 
-def _store_version(note: Note, store: Store | None, ref: dict[str, Any]) -> str:
+def _store_version(
+    note: Note, store: Store | None, ref: dict[str, Any], pins: Mapping[str, str] | None
+) -> str:
     """A store version a slot's figures cite, opened through its manifest hash, and whether it
-    is CURRENT."""
+    is the round's pin."""
     kind, dataset, version = ref.get("kind"), ref.get("dataset"), ref.get("version")
     said = f"{str(kind).capitalize()} `{dataset}` version `{version}`"
     if store is None:
@@ -870,19 +889,13 @@ def _store_version(note: Note, store: Store | None, ref: dict[str, Any]) -> str:
         store.resolve(StoreRef(str(kind), str(dataset), str(version), ref["manifest_sha256"]))
     except (StoreError, OSError, KeyError, ValueError) as error:
         return f"{said}: " + note.gap(f"{kind}/{dataset} {version}", f"the store ({error})")
-    try:
-        current: str | None = store.current(str(kind), str(dataset)).version
-    except StoreError:
-        current = None
-    where = (
-        "the CURRENT version"
-        if current == version
-        else (f"not CURRENT: CURRENT is {current}" if current else "no CURRENT")
-    )
-    return f"{said} ({where})"
+    return f"{said} ({against_pins(str(kind), str(dataset), str(version), pins)})"
 
 
-def _geo_source(note: Note, store: Store | None, figures: list[dict[str, Any]]) -> str | None:
+def _geo_source(
+    note: Note, store: Store | None, figures: list[dict[str, Any]],
+    pins: Mapping[str, str] | None = None,
+) -> str | None:  # fmt: skip
     """The store versions the dots and colours were read from; returns the serology version."""
     prov = figures[0].get("provenance", {})
     cited = {json.dumps(f.get("provenance", {}).get("store_refs"), sort_keys=True) for f in figures}
@@ -898,7 +911,7 @@ def _geo_source(note: Note, store: Store | None, figures: list[dict[str, Any]]) 
         )
         return None
     for ref in refs:
-        note.item(_store_version(note, store, ref))
+        note.item(_store_version(note, store, ref, pins))
     read = prov.get("store_read")
     if read:
         overrode = [b.get("name") for b in read.get("overrode_batches", [])]
@@ -1169,10 +1182,12 @@ def geo_note(
     drawn_by: dict[str, Any] | None = None,
     clade_key: dict[str, Any] | None = None,
     declarations: list[dict[str, Any]] | None = None,
+    pins: Mapping[str, str] | None = None,
 ) -> Note:
     """The note for one geographic slot (all its months): ``figures`` are its month figures' I7
     documents; ``clade_key`` the build record's (the key's uncoloured classes); ``declarations``
-    the round's, those naming ``figure = "geo/<slot>"``."""
+    the round's, those naming ``figure = "geo/<slot>"``; ``pins`` the round's
+    (:func:`round_pins`)."""
     note = Note(f"geo-{slot}", mode="geo")
     note.lines += [
         f"# geo/{slot}: how these geographic maps were made",
@@ -1185,7 +1200,7 @@ def geo_note(
         note.item(note.gap("the slot's figures", "the build record's geo slots"))
         return note
     figures = sorted(figures, key=lambda f: str((f.get("geo") or {}).get("month")))
-    serology = _geo_source(note, store, figures)
+    serology = _geo_source(note, store, figures, pins)
     prov = figures[0].get("provenance", {})
     note.section("Built")
     _geo_built(note, slot, prov, drawn_by)
@@ -1261,6 +1276,7 @@ def write_notes(
                 record.get("af"),
                 record.get("clade_key"),
                 declarations,
+                round_pins(record.get("store")),
             )  # fmt: skip
             for slot in sorted(by_slot)
         ]

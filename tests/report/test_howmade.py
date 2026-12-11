@@ -118,9 +118,11 @@ def test_a_full_record_leaves_nothing_missing(tmp_path: Path) -> None:
     rows = [_comparison_row("all"), _comparison_row("12m")]
     drawn_by = {"commit": "fedcba9876543210", "dirty": False,
                 "release": {"commit": "fedcba9876543210"}}  # fmt: skip
+    pins = {f"chains/{ref.dataset}": ref.version}
     note = howmade.map_note(
-        "labx-hi", [_figure(ref, full=True)], store, cfg, rows, drawn_by=drawn_by
-    )
+        "labx-hi", [_figure(ref, full=True)], store, cfg, rows, drawn_by=drawn_by,
+        store_use={"round_pins": pins},
+    )  # fmt: skip
     text = "\n".join(note.lines)
     assert note.missing == [], note.missing
     assert note.mode == "merge_all" and note.source == f"labx/hi/merged@{ref.version}"
@@ -130,7 +132,7 @@ def test_a_full_record_leaves_nothing_missing(tmp_path: Path) -> None:
         " mean 0.25, max 1.50) (r; 2026-12-05)" in text
     )
     for expected in (
-        "(the CURRENT version)", "2 tables merged in one step", "labx-t1 to labx-t2",
+        "(the round's pin)", "2 tables merged in one step", "labx-t1 to labx-t2",
         "af release `abcdef012345`", "Minimum column basis: none",
         "Layout optimised (last chain step) on SysA archB, compiler a compiler 1.0; build site "
         "`site-c`", "Figures drawn by af `fedcba987654` (release `fedcba987654`)",
@@ -705,14 +707,15 @@ def test_a_geo_slot_note_reads_every_fact_from_its_month_figures(tmp_path: Path)
     drawn_by = {"commit": "fedcba9876543210", "dirty": False,
                 "release": {"commit": "fedcba9876543210"}}  # fmt: skip
     rows = [_geo_row("2026-01"), _geo_row("2026-02")]
-    note = howmade.geo_note("x1", figures, store, rows, drawn_by, CLADE_KEY)
+    pins = {"serology/all": refs[0].version, "clades/x1": refs[2].version}
+    note = howmade.geo_note("x1", figures, store, rows, drawn_by, CLADE_KEY, pins=pins)
     text = "\n".join(note.lines)
     assert note.missing == [], note.missing
     assert note.mode == "geo" and note.source == f"serology/all@{refs[0].version}"
     assert note.folder == "geo-x1" and text.startswith("# geo/x1: how these geographic maps")
     for expected in (
-        f"Serology `all` version `{refs[0].version}` (the CURRENT version)",
-        f"Clades `x1` version `{refs[2].version}` (the CURRENT version)",
+        f"Serology `all` version `{refs[0].version}` (the round's pin)",
+        f"Clades `x1` version `{refs[2].version}` (the round's pin)",
         "Store read 2026-10-02T00:00:00+00:00 (geo-build): 1 CURRENT(s) read",
         "Figures drawn by af `fedcba987654` (release `fedcba987654`)",
         "Look `[geo.x1]` of figures.toml `cccccccccccc`: honeycomb packing, dots 8.0 pt",
@@ -842,11 +845,15 @@ def test_a_geo_slot_citing_a_version_the_store_lacks_says_so(tmp_path: Path) -> 
     store, refs = _geo_store(tmp_path)
     bad = StoreRef(refs[1].kind, refs[1].dataset, refs[1].version, refs[1].version + "0" * 48)
     newer = _published(store, "clades", "x1", "b")
+    pins = {"clades/x1": newer.version}
     note = howmade.geo_note("x1", [_geo_figure([refs[0], bad, refs[2]], "2026-01", full=True)],
-                            store, [], None, CLADE_KEY)  # fmt: skip
+                            store, [], None, CLADE_KEY, pins=pins)  # fmt: skip
     text = "\n".join(note.lines)
     assert f"sequences/x1 {refs[1].version}" in note.missing
-    assert f"(not CURRENT: CURRENT is {newer.version})" in text
+    assert f"(not the round's pin: the round pins {newer.version})" in text
+    assert f"Serology `all` version `{refs[0].version}` (not pinned by the round)" in text
+    note = howmade.geo_note("x1", [_geo_figure(refs, "2026-01", full=True)], store, [], None)
+    assert "(the build record names no round pins)" in "\n".join(note.lines)  # pre-Q709
     note = howmade.geo_note("x1", [_geo_figure(refs, "2026-01", full=True)], None, [])
     assert f"serology/all {refs[0].version}" in note.missing  # no store: nothing checked
 
