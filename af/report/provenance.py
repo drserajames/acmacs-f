@@ -12,8 +12,11 @@ builder:
   the round pins (``round.toml`` ``[pins]``) at another version. A round reads the versions it
   pins, not a store's CURRENT (Sarah, Q709, 11 Dec 2026: "The rounds don't read from local, they
   read from the server"): its store is a partial copy of the pinned versions fetched from the
-  server, which has no CURRENT, so CURRENT is neither read nor compared. The datasets the figures
-  cite that the round does not pin are listed (``unpinned``), never silent;
+  server, which has no CURRENT, so CURRENT is neither read nor compared. Every dataset a figure
+  cites directly (its I7 ``store_refs``), whatever its kind, must be pinned by the round, or the
+  report is refused: the round declares exactly what it draws (00-v55's ruling under Q709 and
+  Q711, 11 Dec 2026). A dataset reached only upstream need not be pinned; one that is must be
+  at its pin, and one that is not is listed (``unpinned``), never silent;
 - lists, from a round copy's ``ROUND-COPY.json``, every manifest file of the versions the report
   rests on that the copy does not hold (held on the server), so the report manifest says what a
   reproduction must fetch;
@@ -160,8 +163,11 @@ class StoreUse:
     pinned_resolved_by_round_pin: list[str] = field(default_factory=list)
     # The round's pins (``kind/dataset`` -> version) the report was checked against.
     round_pins: dict[str, str] = field(default_factory=dict)
-    # ``kind/dataset`` the report rests on that the round does not pin -> the report's version:
-    # not refused (a round need not pin what its pins were built from), but listed.
+    # ``kind/dataset`` a figure cites directly (not as a comparison) -> the citing slots: each
+    # must be pinned by the round.
+    cited: dict[str, list[str]] = field(default_factory=dict)
+    # ``kind/dataset`` reached only upstream that the round does not pin -> the report's
+    # version: not refused (a round need not pin what its pins were built from), but listed.
     unpinned: dict[str, str] = field(default_factory=dict)
     # Version (``kind/dataset@version``) -> its manifest files a round copy does not hold, with
     # where they are held (:func:`held_elsewhere`); empty for a full store.
@@ -193,6 +199,7 @@ class StoreUse:
             "refs": [ref.to_json() for ref in self.refs],
             "pinned_resolved_by_round_pin": self.pinned_resolved_by_round_pin,
             "round_pins": dict(sorted(self.round_pins.items())),
+            "cited": dict(sorted(self.cited.items())),
             "unpinned": dict(sorted(self.unpinned.items())),
             "held": dict(sorted(self.held.items())),
             "pinned_versions": {
@@ -377,6 +384,8 @@ def collect(figs: dict[str, Resolved]) -> StoreUse:
             (use.pinned_inputs if pinned_input(r) else use.not_from_store).append(slot)
         for ref in refs:
             by_dataset.setdefault((ref.kind, ref.dataset), {}).setdefault(ref, set()).add(slot)
+            use.cited.setdefault(pin_key(ref), []).append(slot)
+    use.cited = {key: sorted(set(slots)) for key, slots in sorted(use.cited.items())}
     pinned = {slot for slot, r in figs.items() if r.pinned}
     chosen, use.pinned_versions = one_version_each(by_dataset, pinned, "in")
     for key, (ref, slots) in chosen.items():
@@ -751,12 +760,12 @@ def check_against_store(
     use: StoreUse, figs: dict[str, Resolved], store: Store, *, deep: bool,
     export_records: Path | None = None, round_pins: Mapping[str, str] | None = None,
 ) -> None:  # fmt: skip
-    """Every ref and everything under it resolves (``deep`` re-hashes) and, where the round pins
-    its dataset, is the round's pin.
+    """Every ref and everything under it resolves (``deep`` re-hashes); every dataset a figure
+    cites is pinned by the round; and the report's version of every pinned dataset is the pin.
 
     A ref used only by pinned slots may be another version: pinning a slot is how a report keeps
-    an older figure on purpose. The store's CURRENT is not read (Q709: a round copy has none);
-    a dataset the round does not pin is listed in ``use.unpinned``, not refused.
+    an older figure on purpose. The store's CURRENT is not read (Q709: a round copy has none).
+    A dataset reached only upstream and not pinned is listed in ``use.unpinned``, not refused.
     """
     pins = dict(round_pins or {})
     use.round_pins = pins
@@ -767,11 +776,18 @@ def check_against_store(
     expand_upstream(use, store, pinned, export_records, pins)
     lineage = [*use.seeds, *use.continuations, *use.relabels]
     problems = check_refs(store, [*use.all_refs(), *lineage], deep=deep)
+    problems += [
+        f"not pinned by the round: {key}, which {', '.join(slots)} cite (pin it in round.toml: "
+        "af round pin)"
+        for key, slots in use.cited.items()
+        if key not in pins
+    ]
     use.unpinned = {}
     for ref in use.refs:
         want = pins.get(pin_key(ref))
         if want is None:
-            use.unpinned[pin_key(ref)] = ref.version
+            if pin_key(ref) not in use.cited:
+                use.unpinned[pin_key(ref)] = ref.version
             continue
         if want != ref.version:
             off = [s for s in use.used_by[(ref.kind, ref.dataset)] if s not in pinned]

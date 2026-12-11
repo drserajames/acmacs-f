@@ -26,6 +26,7 @@ from af.util.artefacts import sha256_path
 from af.util.config import ConfigError
 from af.util.fonts import load_fonts
 
+from ..report.rounds import pinned_round
 from ..util.test_fonts import bundled, fonts_toml  # matplotlib's own fonts stand in for af's
 from .test_render import _coastline as coastline_file  # the renderer tests' invented shapefile
 
@@ -300,8 +301,9 @@ def test_geo_figures_are_drawn_in_the_rounds_fonts(
 def test_the_report_checks_a_geo_slot_against_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The report resolves each geo month and runs its provenance checks on the refs; a store
-    version moving on after the figures were drawn makes them stale, as for a map."""
+    """The report resolves each geo month and runs its provenance checks on the refs, against
+    the round's pins (Q709): every dataset the months cite must be pinned (the negative control
+    00-v55 asked for: unpinned serology fails), and at the pin."""
     store, refs, figures = _geo(tmp_path, monkeypatch)
     cfg_path = tmp_path / "r.toml"
     cfg_path.write_text(CONFIG)
@@ -309,13 +311,23 @@ def test_the_report_checks_a_geo_slot_against_the_store(
     manifest = tmp_path / "manifest.json"
     figs = report_build.resolve_all(cfg, figures)
     assert sorted(figs) == ["geo/h3/2021-01", "geo/h3/2021-02"]
-    use = report_build.check_provenance(cfg, figs, store.root, manifest, deep=False)
+    pins = {f"{r.kind}/{r.dataset}": r.version for r in refs}
+
+    def check(pins: dict[str, str]) -> Any:
+        return report_build.check_provenance(cfg, figs, store.root, manifest, deep=False,
+                                             round_pins=pins)  # fmt: skip
+
+    use = check(pins)
     assert sorted(use.refs, key=lambda r: r.kind) == sorted(refs, key=lambda r: r.kind)
     assert use.used_by["sequences", "h3"] == ["geo/h3/2021-01", "geo/h3/2021-02"]
-    _publish(store, "serology", "all", text="v2")  # serology moves on: the figures are stale
-    with pytest.raises(ProvenanceError, match="stale: geo/h3/2021-01, geo/h3/2021-02 rest on "
-                       "serology/all"):  # fmt: skip
-        report_build.check_provenance(cfg, figs, store.root, manifest, deep=False)
+    without = {k: v for k, v in pins.items() if k != "serology/all"}
+    with pytest.raises(ProvenanceError, match="not pinned by the round: serology/all, which "
+                       "geo/h3/2021-01, geo/h3/2021-02 cite"):  # fmt: skip
+        check(without)
+    newer = _publish(store, "serology", "all", text="v2")  # the round moves its pin on
+    with pytest.raises(ProvenanceError, match="off the round's pin: geo/h3/2021-01, "
+                       "geo/h3/2021-02 rest on serology/all"):  # fmt: skip
+        check({**pins, "serology/all": newer.version})
 
 
 @pytest.mark.tool(report_build.LATEX)
@@ -325,8 +337,9 @@ def test_a_report_builds_from_geo_figures(tmp_path: Path, monkeypatch: pytest.Mo
     cfg_path.write_text(CONFIG)
     manifest = tmp_path / "manifest.json"
     pdf = report_build.build(
-        cfg_path, figures, tmp_path / "out", store_root=store.root, manifest_path=manifest
-    )
+        cfg_path, figures, tmp_path / "out", store_root=store.root, manifest_path=manifest,
+        round_path=pinned_round(tmp_path, cfg_path, figures, store.root),
+    )  # fmt: skip
     assert pdf.is_file()
     assert sorted(read_manifest(manifest), key=lambda r: r.kind) == sorted(
         refs, key=lambda r: r.kind

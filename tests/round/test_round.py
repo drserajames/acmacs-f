@@ -37,6 +37,22 @@ def test_a_missing_guard_or_a_bad_pin_is_fatal(tmp_path: Path) -> None:
         load_round(path)
 
 
+def test_a_pin_may_name_any_store_kind_and_only_a_store_kind(tmp_path: Path) -> None:
+    """Every dataset a figure cites is pinned (Q709, Q711), so a pin is any store kind and a
+    dataset: serology/all as well as chains/<lab>/<dataset>/<name>."""
+    r = make_round(tmp_path)
+    path = r["root"] / "round.toml"
+    text = path.read_text()
+    extra = '"serology/all" = "0123456789abcdef"\n"sequences/h3" = "fedcba9876543210"\n'
+    path.write_text(text.replace("[pins]\n", "[pins]\n" + extra))
+    pins = load_round(path).config.pins
+    assert pins["serology/all"] == "0123456789abcdef" and pins["sequences/h3"] == "fedcba9876543210"
+    for bad, why in (("figures/all", "unknown store kind 'figures'"), ("serology", "bad dataset")):
+        path.write_text(text.replace("[pins]\n", f'[pins]\n"{bad}" = "0123456789abcdef"\n'))
+        with pytest.raises(RoundError, match=f"pin '{bad}' is not <kind>/<dataset>: {why}"):
+            load_round(path)
+
+
 def test_a_folder_with_both_layers_is_refused(tmp_path: Path) -> None:
     r = make_round(tmp_path)
     (r["root"] / "af.toml").write_text("")

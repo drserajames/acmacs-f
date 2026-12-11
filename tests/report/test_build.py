@@ -18,6 +18,7 @@ from af.util.artefacts import sha256_path
 from af.util.config import ConfigError
 
 from ..clades import test_coverage as coverage
+from .rounds import cited_pins, pinned_round, write_round
 
 T0 = dt.datetime(2026, 9, 1, 12, tzinfo=dt.UTC)
 CONFIG = """
@@ -206,7 +207,14 @@ def _store_setup(tmp: Path) -> tuple[Path, Path, Store, StoreRef, StoreRef]:
 def test_report_manifest_records_store_refs(tmp_path: Path) -> None:
     cfg, root, store, tree, chain = _store_setup(tmp_path)
     manifest = tmp_path / "data" / "reports" / "test-report" / "manifest.json"
-    build.build(cfg, root, tmp_path / "out", store_root=store.root, manifest_path=manifest)
+    build.build(
+        cfg,
+        root,
+        tmp_path / "out",
+        store_root=store.root,
+        manifest_path=manifest,
+        round_path=pinned_round(tmp_path, cfg, root, store.root),
+    )
     assert sorted(read_manifest(manifest), key=lambda r: r.kind) == [chain, tree]
     record = json.loads((tmp_path / "out" / "test-report.build.json").read_text())
     assert record["store"]["used_by"]["chains/labx/m"] == ["map/m1/all", "map/m2/all"]
@@ -237,7 +245,14 @@ def test_the_cover_prints_the_newest_table_the_drawn_maps_used(tmp_path: Path) -
         doc["provenance"]["inputs"] = {"chain": chain.to_json()}
         i7.write_text(json.dumps(doc))
     manifest = tmp_path / "data" / "reports" / "test-report" / "manifest.json"
-    build.build(cfg, root, tmp_path / "out", store_root=store.root, manifest_path=manifest)
+    build.build(
+        cfg,
+        root,
+        tmp_path / "out",
+        store_root=store.root,
+        manifest_path=manifest,
+        round_path=pinned_round(tmp_path, cfg, root, store.root),
+    )
     record = json.loads((tmp_path / "out" / "test-report.build.json").read_text())
     assert record["subtitle"] == "newest table 4 September 2026"
     assert record["newest_table"] == {
@@ -256,7 +271,7 @@ def test_refs_need_a_store_and_a_manifest_path(tmp_path: Path) -> None:
 
 def test_a_figure_off_the_rounds_pin_is_refused_unless_pinned(tmp_path: Path) -> None:
     """A round reads the versions it pins (Q709): the maps rest on v1, the round pins v2."""
-    cfg, root, store, _, chain = _store_setup(tmp_path)
+    cfg, root, store, tree, chain = _store_setup(tmp_path)
     newer = _publish(store, "chains", "labx/m", "chain v2")
     manifest = tmp_path / "manifest.json"
 
@@ -265,23 +280,54 @@ def test_a_figure_off_the_rounds_pin_is_refused_unless_pinned(tmp_path: Path) ->
                                       manifest, deep=False, round_pins=pins)  # fmt: skip
 
     with pytest.raises(ProvenanceError, match="off the round's pin: map/m1/all, map/m2/all") as e:
-        check({"chains/labx/m": newer.version})
+        check({"chains/labx/m": newer.version, "trees/a/report": tree.version})
     assert f"round pins {newer.version}" in str(e.value)
     cfg.write_text(cfg.read_text().replace(
         "[figures]", '[figures]\npins = { "map/m1/all" = "v1", "map/m2/all" = "v1" }'))  # fmt: skip
-    check({"chains/labx/m": newer.version})  # pinned slots keep an older figure on purpose
+    check({"chains/labx/m": newer.version, "trees/a/report": tree.version})  # kept on purpose
 
 
 def test_the_round_pin_decides_and_current_is_never_read(tmp_path: Path) -> None:
     """CURRENT moved on to v2, and a round pinning v1 builds: a round copy has no CURRENT."""
     cfg, root, store, tree, chain = _store_setup(tmp_path)
     _publish(store, "chains", "labx/m", "chain v2")
-    pins = {"chains/labx/m": chain.version}
+    pins = {"chains/labx/m": chain.version, "trees/a/report": tree.version}
+
+    def check(pins: dict[str, str]) -> Any:
+        return build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
+                                      tmp_path / "m.json", deep=False, round_pins=pins)  # fmt: skip
+
+    use = check(pins)
+    assert chain in use.refs and use.round_pins == pins and use.unpinned == {}
+    assert use.cited == {"chains/labx/m": ["map/m1/all", "map/m2/all"],
+                         "trees/a/report": ["map/m1/all", "map/m2/all", "tree/a/x"]}  # fmt: skip
+
+
+def test_a_dataset_a_figure_cites_must_be_pinned_by_the_round(tmp_path: Path) -> None:
+    """00-v55, under Q709/Q711: the round declares exactly what it draws; a dataset a figure
+    cites that the round does not pin is refused, whatever its kind, naming the slots."""
+    cfg, root, store, tree, chain = _store_setup(tmp_path)
+    with pytest.raises(ProvenanceError, match=(
+            r"not pinned by the round: trees/a/report, which map/m1/all, map/m2/all, tree/a/x "
+            "cite")):  # fmt: skip
+        build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
+                               tmp_path / "m.json", deep=False,
+                               round_pins={"chains/labx/m": chain.version})  # fmt: skip
+
+
+def test_an_upstream_dataset_need_not_be_pinned_and_is_listed(tmp_path: Path) -> None:
+    cfg, root = _setup(tmp_path, allow=False)
+    store = Store.create(tmp_path / "store")
+    tables = _publish(store, "tables", "labx/m", "tables v1")
+    chain = _publish(store, "chains", "labx/m/main", "chain v1", (tables,))
+    for slot in load(cfg).all_slots():
+        _real_figure(root, slot, [chain], T0 + dt.timedelta(hours=1), "v1")
+    _publish(store, "tables", "labx/m", "tables v2")  # CURRENT moves on: never read
     use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                 tmp_path / "m.json", deep=False, round_pins=pins)  # fmt: skip
-    assert chain in use.refs and use.round_pins == pins
-    assert use.unpinned == {"trees/a/report": tree.version}  # listed, not refused
-    assert use.to_json()["unpinned"] == {"trees/a/report": tree.version}
+                                 tmp_path / "m.json", deep=False,
+                                 round_pins={"chains/labx/m/main": chain.version})  # fmt: skip
+    assert use.unpinned == {"tables/labx/m": tables.version}
+    assert use.to_json()["unpinned"] == {"tables/labx/m": tables.version}
 
 
 def test_two_versions_of_one_dataset_is_an_error(tmp_path: Path) -> None:
@@ -320,7 +366,14 @@ def test_manifest_includes_upstream_tables(tmp_path: Path) -> None:
     for slot in load(cfg).all_slots():
         _real_figure(root, slot, [chain], later, "v1")
     manifest = tmp_path / "manifest.json"
-    build.build(cfg, root, tmp_path / "out", store_root=store.root, manifest_path=manifest)
+    build.build(
+        cfg,
+        root,
+        tmp_path / "out",
+        store_root=store.root,
+        manifest_path=manifest,
+        round_path=pinned_round(tmp_path, cfg, root, store.root),
+    )
     assert set(read_manifest(manifest)) == {chain, tables}
 
 
@@ -367,7 +420,8 @@ def test_clades_labelled_from_same_content_sequences_are_recorded_not_refused(
     """Two sequences labels under one figure, identical clade-call inputs: info, not a conflict."""
     cfg, root, store, first, read = _clade_coloured(tmp_path, grow=False)
     use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                 tmp_path / "m.json", deep=False)  # fmt: skip
+                                 tmp_path / "m.json", deep=False,
+                                 round_pins=cited_pins(cfg, root))  # fmt: skip
     assert use.clades_same_content == {"h3": (first.version, read.version)}
     assert first not in use.refs and read in use.refs  # the older label is not followed
     assert use.to_json()["clades_same_content"] == {"h3": [first.version, read.version]}
@@ -662,13 +716,21 @@ def test_a_store_being_published_refuses_the_build(tmp_path: Path) -> None:
 def test_the_build_record_says_what_the_store_read_saw(tmp_path: Path) -> None:
     cfg, root, store, tree, chain = _store_setup(tmp_path)
     manifest = tmp_path / "manifest.json"
-    build.build(cfg, root, tmp_path / "out", store_root=store.root, manifest_path=manifest)
+    build.build(
+        cfg,
+        root,
+        tmp_path / "out",
+        store_root=store.root,
+        manifest_path=manifest,
+        round_path=pinned_round(tmp_path, cfg, root, store.root),
+    )
     seen = json.loads((tmp_path / "out" / "test-report.build.json").read_text())["store_read"]
     assert seen["read"] == "report-build" and seen["overrode_batches"] == []
     assert seen["currents_read"] == {}  # a round reads its pins, never a CURRENT (Q709)
     # --ignore-busy: builds anyway (diagnosis), and the record names the batch it overrode
     with store.batch("a-sweep", ["chains/labx/m"]):
         build.build(cfg, root, tmp_path / "out2", store_root=store.root, manifest_path=manifest,
+                round_path=pinned_round(tmp_path, cfg, root, store.root),
                     ignore_busy=True)  # fmt: skip
     seen = json.loads((tmp_path / "out2" / "test-report.build.json").read_text())["store_read"]
     assert [m["name"] for m in seen["overrode_batches"]] == ["a-sweep"]
@@ -698,7 +760,8 @@ def _two_chains_on_two_tables(
 def test_a_pinned_slot_may_rest_on_an_older_version_and_it_is_recorded(tmp_path: Path) -> None:
     cfg, root, store, old, new = _two_chains_on_two_tables(tmp_path, pin_m2=True)
     use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                 tmp_path / "m.json", deep=False)  # fmt: skip
+                                 tmp_path / "m.json", deep=False,
+                                 round_pins=cited_pins(cfg, root))  # fmt: skip
     assert new in use.refs and old not in use.refs  # the unpinned slot's version is the report's
     assert use.pinned_versions == {old: ["map/m2/all"]}
     assert old in use.all_refs() and new in use.all_refs()
@@ -736,7 +799,8 @@ def test_a_previous_map_is_recorded_as_a_comparison_not_an_input(tmp_path: Path)
     redrawn, kept = store.current("chains", "labx/m/main"), store.current("chains", "labx/m/kept")
     _compare_m2_with(root, kept, [redrawn])
     use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                 tmp_path / "m.json", deep=False)  # fmt: skip
+                                 tmp_path / "m.json", deep=False,
+                                 round_pins=cited_pins(cfg, root))  # fmt: skip
     assert use.comparison_refs == {kept: ["map/m2/all"]}
     assert kept not in use.all_refs() and old not in use.all_refs() and new in use.refs
     assert use.pinned_versions == {}
@@ -758,7 +822,8 @@ def test_a_previous_map_that_is_also_the_drawn_chain_stays_an_input(tmp_path: Pa
     doc["provenance"]["inputs"]["chain"] = {**redrawn.to_json(), "sha256": "0" * 64}
     i7.write_text(json.dumps(doc))
     use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                 tmp_path / "m.json", deep=False)  # fmt: skip
+                                 tmp_path / "m.json", deep=False,
+                                 round_pins=cited_pins(cfg, root))  # fmt: skip
     assert redrawn in use.refs and new in use.refs
     assert "map/m2/all" in use.used_by[("chains", "labx/m/main")]
     assert use.comparison_refs == {} and "map/m2/all" not in use.not_from_store
@@ -810,7 +875,8 @@ def test_a_recorded_seed_is_lineage_not_a_second_version(tmp_path: Path) -> None
     its older tables count against the one-version rule; the figures rest on the new tables."""
     cfg, root, store, old, seed, new, seeded = _seeded_chain(tmp_path, SEEDED)
     use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                 tmp_path / "m.json", deep=False)  # fmt: skip
+                                 tmp_path / "m.json", deep=False,
+                                 round_pins=cited_pins(cfg, root))  # fmt: skip
     assert use.seeds == {seed: (seeded, ["map/m1/all", "map/m2/all"])}
     assert seeded in use.refs and new in use.refs
     assert seed not in use.all_refs() and old not in use.all_refs()
@@ -870,7 +936,8 @@ def test_a_recorded_continuation_is_lineage_not_a_second_version(tmp_path: Path)
     one-version rule (11's ticket, 10 Dec 2026)."""
     cfg, root, store, old, parent, new, extended = _seeded_chain(tmp_path, CONTINUED)
     use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                 tmp_path / "m.json", deep=False)  # fmt: skip
+                                 tmp_path / "m.json", deep=False,
+                                 round_pins=cited_pins(cfg, root))  # fmt: skip
     assert use.continuations == {parent: (extended, ["map/m1/all", "map/m2/all"])}
     assert use.seeds == {}
     assert extended in use.refs and new in use.refs
@@ -915,7 +982,14 @@ def test_an_older_version_cited_without_its_continuation_record_is_still_refused
 def test_the_build_record_and_manifest_list_the_seed(tmp_path: Path) -> None:
     cfg, root, store, old, seed, new, seeded = _seeded_chain(tmp_path, SEEDED)
     manifest = tmp_path / "manifest.json"
-    build.build(cfg, root, tmp_path / "out", store_root=store.root, manifest_path=manifest)
+    build.build(
+        cfg,
+        root,
+        tmp_path / "out",
+        store_root=store.root,
+        manifest_path=manifest,
+        round_path=pinned_round(tmp_path, cfg, root, store.root),
+    )
     assert set(read_manifest(manifest)) >= {seeded, new} and seed not in read_manifest(manifest)
     record = json.loads((tmp_path / "out" / "test-report.build.json").read_text())
     assert record["store"]["seeds"][str(seed)]["into"] == str(seeded)
@@ -931,7 +1005,8 @@ def test_a_pinned_slot_may_be_drawn_from_an_older_version_of_a_shared_dataset(
     cfg.write_text(cfg.read_text().replace(
         "[figures]", '[figures]\npins = { "map/m2/all" = "v1" }'))  # fmt: skip
     use = build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                 tmp_path / "m.json", deep=False)  # fmt: skip
+                                 tmp_path / "m.json", deep=False,
+                                 round_pins=cited_pins(cfg, root))  # fmt: skip
     assert newer in use.refs and use.pinned_versions == {chain: ["map/m2/all"]}
 
 
@@ -939,7 +1014,14 @@ def test_a_pinned_slot_may_be_drawn_from_an_older_version_of_a_shared_dataset(
 def test_the_manifest_lists_every_version_a_pinned_report_rests_on(tmp_path: Path) -> None:
     cfg, root, store, old, new = _two_chains_on_two_tables(tmp_path, pin_m2=True)
     manifest = tmp_path / "manifest.json"
-    build.build(cfg, root, tmp_path / "out", store_root=store.root, manifest_path=manifest)
+    build.build(
+        cfg,
+        root,
+        tmp_path / "out",
+        store_root=store.root,
+        manifest_path=manifest,
+        round_path=pinned_round(tmp_path, cfg, root, store.root),
+    )
     assert new in read_manifest(manifest) and old not in read_manifest(manifest)  # a snapshot
     document = json.loads(manifest.read_text())
     assert document["pinned"] == [{"store": old.to_json(), "slots": ["map/m2/all"]}]
@@ -958,7 +1040,14 @@ def test_the_build_record_carries_the_map_steps_warnings(tmp_path: Path) -> None
     doc["provenance"]["decisions"] = {"unpainted_clades": [{"warning": "WARNING: a sentence."}]}
     i7.write_text(json.dumps(doc))
     manifest = tmp_path / "manifest.json"
-    build.build(cfg, root, tmp_path / "out", store_root=store.root, manifest_path=manifest)
+    build.build(
+        cfg,
+        root,
+        tmp_path / "out",
+        store_root=store.root,
+        manifest_path=manifest,
+        round_path=pinned_round(tmp_path, cfg, root, store.root),
+    )
     record = json.loads((tmp_path / "out" / "test-report.build.json").read_text())
     assert record["warnings"] == [{"slot": "map/m1/all", "warning": "WARNING: a sentence."}]
 
@@ -975,7 +1064,8 @@ def test_with_every_version_pinned_the_reports_own_is_the_rounds_pin_or_refused(
 
     def check(pins: dict[str, str]) -> Any:
         return build.check_provenance(load(cfg), build.resolve_all(load(cfg), root), store.root,
-                                      tmp_path / "m.json", deep=False, round_pins=pins)  # fmt: skip
+                                      tmp_path / "m.json", deep=False,
+                                      round_pins={**cited_pins(cfg, root), **pins})  # fmt: skip
 
     for own, other in ((new, old), (old, new)):  # either: CURRENT (new) plays no part
         use = check({"tables/labx/m": own.version})
@@ -1032,21 +1122,14 @@ def test_the_build_record_names_the_round_whose_pins_it_was_checked_against(
     tmp_path: Path,
 ) -> None:
     cfg, root, store, tree, chain = _store_setup(tmp_path)
-    round_toml = tmp_path / "round" / "round.toml"
-    round_toml.parent.mkdir()
-    round_toml.write_text(
-        'release = "0123456789ab"\n[paths]\n'
-        f'releases = "{tmp_path / "releases"}"\nstore = "{store.root}"\n'
-        "[guards]\nstore_untouched = true\ndrawn_at_pins = true\nno_pinned_maps = true\n"
-        f'[pins]\n"chains/labx/m" = "{chain.version}"\n'
-    )
+    pins = {"chains/labx/m": chain.version, "trees/a/report": tree.version}
+    round_toml = write_round(tmp_path / "round", store.root, pins)
     manifest = tmp_path / "manifest.json"
     build.build(cfg, root, tmp_path / "out", store_root=store.root, manifest_path=manifest,
                 round_path=round_toml)  # fmt: skip
     record = json.loads((tmp_path / "out" / "test-report.build.json").read_text())
     assert record["round"] == {"path": str(round_toml), "sha256": sha256_path(round_toml)}
-    assert record["store"]["round_pins"] == {"chains/labx/m": chain.version}
-    assert record["store"]["unpinned"] == {"trees/a/report": tree.version}
+    assert record["store"]["round_pins"] == pins and record["store"]["unpinned"] == {}
     assert "pinned_resolved_by_current" not in record["store"]  # renamed (Q709)
     newer = _publish(store, "chains", "labx/m", "chain v2")
     round_toml.write_text(round_toml.read_text().replace(chain.version, newer.version))
@@ -1096,7 +1179,8 @@ def test_a_tree_exported_from_other_sequences_needs_an_export_record(tmp_path: P
 
     def check(export_records: Path | None) -> Any:
         return build.check_provenance(load(cfg), figs, store.root, tmp_path / "m.json",
-                                      deep=False, export_records=export_records)  # fmt: skip
+                                      deep=False, export_records=export_records,
+                                      round_pins=cited_pins(cfg, root))  # fmt: skip
 
     with pytest.raises(ProvenanceError, match="--export-records"):
         check(None)

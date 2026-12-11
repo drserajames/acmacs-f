@@ -99,6 +99,12 @@ def resolve_all(cfg: ReportConfig, root: Path) -> dict[str, Resolved]:
     return out
 
 
+def cited_datasets(config_path: Path, figures_root: Path) -> dict[str, list[str]]:
+    """``kind/dataset`` -> slots, for every dataset the report's figures cite directly: what its
+    round must pin before the report builds (Q709; ``af round pin`` offers them)."""
+    return collect(resolve_all(load(config_path), figures_root)).cited
+
+
 def check_bring_up(cfg: ReportConfig, figs: dict[str, Resolved], use: StoreUse) -> None:
     """Placeholders and figures not drawn from the store need bring-up mode (allow_placeholders)."""
     placeholders = [slot for slot, r in figs.items() if r.figure.placeholder]

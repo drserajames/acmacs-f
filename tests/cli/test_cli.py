@@ -1,5 +1,6 @@
 """The af command (af.cli): the release it runs as, the commands it runs, the status it returns."""
 
+import datetime as dt
 import signal
 import sys
 from collections.abc import Sequence
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from af import cli
+from af.store import Provenance
 
 from ..round.helpers import SLOTS, draw_figure, make_round
 
@@ -151,6 +153,30 @@ def test_round_pin_shows_old_and_new_and_writes_round_toml(tmp_path: Path, capsy
     assert f"{missing}  (new) -> {r['versions'][missing]}" in out
     assert af(r, "status") == 0
     assert "3 of 3 at their pins" in capsys.readouterr().out
+
+
+def test_round_pin_offers_every_dataset_the_reports_figures_cite(
+    tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q709 (00-v55, under Q711): the round pins every dataset a figure cites, whatever its
+    kind, so af round pin offers them beside the maps' chains, and pins their CURRENT."""
+    r = make_round(tmp_path)
+    assert af(r, "round", "pin", "serology") == 2  # no report read: serology is not offered
+    assert "report main not read" in capsys.readouterr().err
+    store = cli.Store.open(r["store"])
+    with store.build("serology", "all") as version:
+        (version.path / "data.txt").write_text("serology")
+        serology = version.publish(cli_provenance())
+    seen = {"serology/all": ["geo/x/2026-01"], **{k: ["map/x"] for k in r["versions"]}}
+    monkeypatch.setattr(cli, "cited_datasets", lambda config, figures: seen)
+    assert af(r, "round", "pin", "serology") == 0
+    assert f"serology/all  (new) -> {serology.version}" in capsys.readouterr().out
+    assert cli.load_round(r["root"] / "round.toml").config.pins["serology/all"] == serology.version
+
+
+def cli_provenance() -> Provenance:
+    started = dt.datetime(2026, 9, 1, tzinfo=dt.UTC)
+    return Provenance("test", (), {}, started, started)
 
 
 def test_status_is_read_only(tmp_path: Path) -> None:

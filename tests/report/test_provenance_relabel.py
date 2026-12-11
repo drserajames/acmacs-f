@@ -21,6 +21,7 @@ from af.report.provenance import ProvenanceError
 from af.store import Provenance, Store, StoreRef
 from af.tree.relabel import STEP as RELABEL_STEP
 
+from .rounds import cited_pins
 from .test_build import T0, _publish, _real_figure, _setup
 
 STARTED = dt.datetime(2026, 9, 1, tzinfo=dt.UTC)
@@ -41,9 +42,14 @@ def _relabel(
 
 
 def _check(cfg: Path, root: Path, store: Store, tmp: Path, deep: bool = False) -> Any:
+    try:
+        pins = cited_pins(cfg, root)
+    except ValueError:  # two versions cited: the one-version refusal under test comes first
+        pins = {}
     return build.check_provenance(
-        load(cfg), build.resolve_all(load(cfg), root), store.root, tmp / "m.json", deep=deep
-    )
+        load(cfg), build.resolve_all(load(cfg), root), store.root, tmp / "m.json", deep=deep,
+        round_pins=pins,
+    )  # fmt: skip
 
 
 def _report_on(root: Path, tree: StoreRef, maps: dict[str, list[StoreRef]]) -> None:

@@ -33,6 +33,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+from af.report.build import BuildError, cited_datasets
+from af.report.figures import FigureError
+from af.report.provenance import ProvenanceError
 from af.round.config import Round, find_round, load_round
 from af.round.guards import (
     drawn_problems,
@@ -44,6 +47,7 @@ from af.round.guards import (
 )
 from af.round.pin import write_pins
 from af.store import Store, StoreError
+from af.util.config import ConfigError
 from af.util.select import Item, resolve
 
 REEXEC = "--af-reexec-of"
@@ -79,7 +83,8 @@ ROUND_VERBS = (
     Verb(
         "af round pin SEL...",
         "af.round.pin",
-        "record the store's CURRENT of the selected datasets as the round's pins",
+        "record the store's CURRENT of the selected datasets (the maps' chains and every dataset"
+        " the report's figures cite, any kind) as the round's pins",
     ),
 )
 
@@ -351,8 +356,25 @@ def report(round_: Round, variant: str | None, runner: Runner) -> int:
     return code or (0 if untouched else 1)
 
 
+def _cited(round_: Round) -> dict[str, list[str]]:
+    """Every dataset the round's reports' figures cite directly, any kind (Q709: the round pins
+    each). A report whose figures cannot be read yet (not all drawn) is said, not skipped
+    silently: its datasets are then not offered."""
+    cited: dict[str, list[str]] = {}
+    for name, step in round_.config.report.items():
+        try:
+            found = cited_datasets(step.config, step.figures)
+        except (BuildError, ConfigError, FigureError, ProvenanceError, OSError) as error:
+            say(f"pin: report {name} not read, so its figures' datasets are not offered: {error}")
+            continue
+        for dataset, slots_ in found.items():
+            cited.setdefault(dataset, []).extend(slots_)
+    return cited
+
+
 def pin(round_: Round, words: Sequence[str]) -> int:
-    datasets = list(dict.fromkeys([*round_.config.pins, *_drawn_chains(round_)]))
+    cited = _cited(round_)
+    datasets = list(dict.fromkeys([*round_.config.pins, *_drawn_chains(round_), *cited]))
     folders: dict[str, list[str]] = {}
     for step in round_.config.maps.values():
         for s in slots(step.config):

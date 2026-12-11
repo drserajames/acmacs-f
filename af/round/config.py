@@ -13,6 +13,7 @@ all reported at once. Relative paths are resolved against the round folder.
     no_pinned_maps = true             # the maps config may hold no pinned (AD/ae) chart
     [pins]                            # dataset = version; the round's only link to the store
     "chains/<lab>/<dataset>/<name>" = "<version>"
+    "serology/<dataset>" = "<version>"  # every kind a figure cites is pinned (Q709, Q711)
     [maps.main]                       # one table per variant; a lone variant needs no name
     config = "config/maps.toml"
     figures = "figures"
@@ -34,6 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
 
+from af.store import StoreError
+from af.store.ref import check_dataset, check_kind
 from af.util.config import ConfigError, load_config
 from af.util.select import Vocabulary
 
@@ -134,8 +137,12 @@ def load_round(path: Path) -> Round:
     if not RELEASE_ID.fullmatch(config.release):
         problems.append(f"release {config.release!r} is not a 12-character release id")
     for dataset, version in config.pins.items():
-        if dataset.count("/") < 2:
-            problems.append(f"pin {dataset!r} is not <kind>/<dataset>")
+        kind, _, name = dataset.partition("/")
+        try:
+            check_kind(kind)
+            check_dataset(name)
+        except StoreError as error:
+            problems.append(f"pin {dataset!r} is not <kind>/<dataset>: {error}")
         if not VERSION_ID.fullmatch(version):
             problems.append(f"pin {dataset}: {version!r} is not a 16-character version id")
     if problems:
