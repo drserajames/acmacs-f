@@ -49,3 +49,19 @@ def require_tool(name: str) -> str:
     if REQUIRE_TOOLS:
         pytest.fail(f"required tool not installed: {name} (--require-tools)", pytrace=False)
     pytest.skip(f"tool not installed: {name}")
+
+
+def make_round_copy(source: Path, dest: Path, pins: list[dict]) -> Path:
+    """A round copy at ``dest`` of ``pins`` (dicts as af.round.walk takes them) and everything
+    upstream of them, from the store at ``source``: only the files a round reads, with
+    ROUND-COPY.json listing the rest (Q709). For tests that draw or report from a round copy."""
+    from af.round import walk
+    from af.store.roundcopy import RoundCopy
+
+    walked = walk.walk(Path(source), pins)
+    if walked.not_held:
+        raise AssertionError(f"{source} does not hold {sorted(walked.not_held)}")
+    versions = walk.versions(walked)
+    copy = RoundCopy.open_or_create(Path(dest), site="test", site_store=str(source))
+    copy.add(versions, {k: Path(source) for k in versions})
+    return Path(dest)

@@ -322,10 +322,18 @@ class Store:
         return directory
 
     def verify(self, ref: StoreRef) -> None:
-        """Re-hash every file of a version against its manifest; raise on any mismatch."""
+        """Re-hash every file of a version against its manifest; raise on any mismatch.
+
+        In a round copy (af.store.roundcopy, Q709) a file the copy lists as held elsewhere may
+        be missing; every present file is still re-hashed, and an extra file still fails."""
+        from af.store.roundcopy import held_elsewhere
+
         directory = self.version_dir(ref)
         manifest = Manifest.from_bytes((directory / MANIFEST).read_bytes())
         problems = verify_files(directory, manifest, deep=True)
+        absent = held_elsewhere(self.root, ref)
+        if absent:
+            problems = [p for p in problems if p.removeprefix("missing: ") not in absent]
         if problems:
             raise StoreError(f"{ref} does not match its manifest:\n  " + "\n  ".join(problems))
 
@@ -573,6 +581,7 @@ class VersionBuilder:
             },
         )
         _write_atomically(dataset_dir / CURRENT, ref.version + "\n")
+        write_version_link(dataset_dir, ref.version)
 
     def _current_version(self) -> str | None:
         path = self.store.dataset_dir(self.kind, self.dataset) / CURRENT
@@ -609,6 +618,21 @@ def _append_history(dataset_dir: Path, entry: Mapping[str, Any]) -> None:
         stream.write(json.dumps(entry, sort_keys=True) + "\n")
         stream.flush()
         os.fsync(stream.fileno())
+
+
+CURRENT_LINK = "CURRENT.version"
+"""A symlink to ``versions/<CURRENT>``, for people browsing a store (Q714: Sarah asked for one).
+af never reads it: CURRENT stays the one truth. Not ``current``: on a case-insensitive disk (the
+laptop's) that name IS the CURRENT file, and writing the link would replace it."""
+
+
+def write_version_link(dataset_dir: Path, version: str) -> None:
+    """Point CURRENT.version at ``versions/<version>``, atomically (a new link, renamed over)."""
+    tmp = dataset_dir / f".{CURRENT_LINK}.{os.getpid()}"
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    tmp.symlink_to(f"{VERSIONS}/{version}")
+    tmp.replace(dataset_dir / CURRENT_LINK)
 
 
 def _write_atomically(path: Path, text: str) -> None:

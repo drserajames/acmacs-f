@@ -491,3 +491,29 @@ def test_a_new_dataset_refuses_a_publish_once_another_made_it(store: Store) -> N
         made = first.publish(provenance(), parent=None)
         with pytest.raises(StoreError, match=f"CURRENT is {made.version}, not None"):
             second.publish(provenance(), parent=None)
+
+
+def test_current_version_is_a_link_beside_current_never_the_same_file(tmp_path: Path) -> None:
+    """Q714: a link for people; CURRENT stays a file. 'current' would be CURRENT itself on a
+    case-insensitive disk, so the link has a name no disk folds onto CURRENT."""
+    from af.store.store import CURRENT_LINK
+
+    store = Store.create(tmp_path / "store")
+    with store.build("sequences", "h3") as build:
+        (build.path / "data.txt").write_text("one")
+        first = build.publish(
+            Provenance(step="t", inputs=(), parameters={}, started=T0, finished=T0)
+        )
+    with store.build("sequences", "h3") as build:
+        (build.path / "data.txt").write_text("two")
+        second = build.publish(
+            Provenance(step="t", inputs=(), parameters={}, started=T0, finished=T0),
+            parent=first.version,
+        )
+    ddir = store.dataset_dir("sequences", "h3")
+    assert CURRENT_LINK.casefold() != "current"
+    assert (ddir / "CURRENT").is_file() and not (ddir / "CURRENT").is_symlink()
+    assert (ddir / "CURRENT").read_text() == second.version + "\n"
+    link = ddir / CURRENT_LINK
+    assert link.is_symlink() and link.resolve() == store.version_dir(second).resolve()
+    assert sorted(p.name for p in ddir.iterdir() if p.name.startswith(".")) == [".lock"]

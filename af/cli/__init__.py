@@ -81,6 +81,12 @@ ROUND_VERBS = (
         "build the report PDF from the drawn figures; pins checked before, the store after",
     ),
     Verb(
+        "af round download --site S --name N | --place DIR",
+        "af.round.download",
+        "write the line that copies the round's pinned versions from the server's store; then"
+        " check that copy and add it to the round's store (Q709)",
+    ),
+    Verb(
         "af round pin SEL...",
         "af.round.pin",
         "record the store's CURRENT of the selected datasets (the maps' chains and every dataset"
@@ -221,6 +227,11 @@ def _parser() -> argparse.ArgumentParser:
     round_verbs = verbs.add_parser("round", add_help=False).add_subparsers(dest="action")
     pin = round_verbs.add_parser("pin", add_help=False)
     pin.add_argument("words", nargs="*")
+    get = round_verbs.add_parser("download", add_help=False)
+    get.add_argument("--site", type=Path)
+    get.add_argument("--name")
+    get.add_argument("--place", type=Path)
+    get.add_argument("--laptop-store", type=Path, action="append", default=[])
     return parser
 
 
@@ -237,6 +248,8 @@ def dispatch(round_: Round, args: Sequence[str], runner: Runner) -> int:
         return report(round_, options.variant, runner)
     if options.verb == "round" and options.action == "pin":
         return pin(round_, options.words)
+    if options.verb == "round" and options.action == "download":
+        return download(round_, options)
     raise CliError(f"no such command: af {' '.join(args)} (af help lists them)")
 
 
@@ -370,6 +383,26 @@ def _cited(round_: Round) -> dict[str, list[str]]:
         for dataset, slots_ in found.items():
             cited.setdefault(dataset, []).extend(slots_)
     return cited
+
+
+def download(round_: Round, options: argparse.Namespace) -> int:
+    """Q709: the round reads its pinned versions from the server, into its own store."""
+    from af.ops.line import load_site
+    from af.round import download as dl
+
+    if options.place is not None:
+        if options.site or options.name:
+            raise CliError("af round download --place DIR takes no --site or --name")
+        copy = dl.place(options.place, round_.config.paths.store, options.laptop_store)
+        say(f"download: {len(copy.versions)} version(s) in {copy.root}")
+        return 0
+    if options.site is None or options.name is None:
+        raise CliError("af round download needs --site and --name (or --place DIR)")
+    pins = dl.round_pins(round_.config.pins, [s.config for s in round_.config.maps.values()])
+    line = dl.write_line(pins, load_site(options.site), round_.root / "download" / options.name,
+                         options.name)  # fmt: skip
+    say(f"download: {len(pins)} pin(s); the line is {line}")
+    return 0
 
 
 def pin(round_: Round, words: Sequence[str]) -> int:

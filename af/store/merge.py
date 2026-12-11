@@ -53,6 +53,7 @@ from af.store.store import (
     _new_tmp_dir,
     _remove_tree,
     _write_atomically,
+    write_version_link,
 )
 from af.util.artefacts import sha256_path
 
@@ -223,6 +224,7 @@ def _merge_locked(
         text = "".join(json.dumps(line, sort_keys=True) + "\n" for line in history)
         _write_atomically(dest_dir / HISTORY, text)
         _write_atomically(dest_dir / CURRENT, report.current + "\n")
+        write_version_link(dest_dir, report.current)
 
 
 def _check(directory: Path, manifest: bytes, *, deep: bool) -> None:
