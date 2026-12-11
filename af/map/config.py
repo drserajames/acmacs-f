@@ -25,11 +25,22 @@ from af.clades.snapshot import CladeTablesSource
 from af.map.drawn import CARRIED, DRAWN_FRAMES
 from af.map.new_antigens import SUPPRESS_GREYS, NewAntigenTier, OutlineGreys
 from af.map.pins import PinnedChart
+from af.map.region import RegionConfig
 from af.map.style import LEGEND_COUNTS, LegendCounts
 
 
-def _movers(name: str, inline: tuple[str, ...], path: Path | None) -> tuple[str, ...]:
-    """Designations given inline or in a file beside the config; exactly one of the two."""
+def _movers(
+    name: str,
+    inline: tuple[str, ...],
+    path: Path | None,
+    region: RegionConfig | None = None,
+) -> tuple[str, ...]:
+    """Designations given inline or in a file beside the config; exactly one of the two, or a
+    ``mover_region`` instead of both (selected at build time on the map, so no names here)."""
+    if region is not None:
+        if inline or path:
+            raise ValueError(f"{name!r}: give mover_region or movers/movers_file, not both")
+        return ()
     if inline and path:
         raise ValueError(f"{name!r}: give movers or movers_file, not both")
     if path is not None:
@@ -38,6 +49,32 @@ def _movers(name: str, inline: tuple[str, ...], path: Path | None) -> tuple[str,
     if not inline:
         raise ValueError(f"{name!r}: no movers")
     return inline
+
+
+def parse_substitutions(who: str, substitutions: Sequence[str]) -> tuple[tuple[int, str], ...]:
+    """Substitutions as ``(position, amino acid)``, positions counted from 1
+    (:data:`af.map.colouring.AA_NUMBERING`). A repeat, two amino acids at one position, or
+    anything that is not ``<position><letter>`` is an error: a predicate that cannot be read
+    must not quietly become a predicate that matches nothing. ``who`` names the rule."""
+    parsed: dict[int, str] = {}
+    for s in substitutions:
+        m = SUBSTITUTION.fullmatch(s.strip())
+        if m is None:
+            raise ValueError(
+                f'{who}: substitution {s!r}: expected a position and an amino acid, e.g. "159Y"'
+            )
+        pos, aa = int(m.group(1)), m.group(2)
+        if pos < 1:
+            raise ValueError(f"{who}: substitution {s!r}: position starts at 1")
+        if pos in parsed and parsed[pos] != aa:
+            raise ValueError(
+                f"{who}: substitutions name {parsed[pos]} and {aa} at position {pos}; no point "
+                "can have both"
+            )
+        if pos in parsed:
+            raise ValueError(f"{who}: substitution {s!r} is listed twice")
+        parsed[pos] = aa
+    return tuple(sorted(parsed.items()))
 
 
 @dataclass(frozen=True)
@@ -98,10 +135,11 @@ class MoveConfig:
     max_from_target: float
     min_target_points: int = 5
     movers_file: Path | None = None
+    region: RegionConfig | None = None  # selects the movers on the map instead
 
     def load_movers(self) -> tuple[str, ...]:
         """The movers, inline or from a file beside the config: a long list is unreadable inline."""
-        return _movers(self.name, self.movers, self.movers_file)
+        return _movers(self.name, self.movers, self.movers_file, self.region)
 
 
 #: ``MoveToConfig.target`` naming the antigen's own position on the reference round's drawn map.
@@ -162,9 +200,15 @@ class MoveToConfig:
     movers_file: Path | None = None
     frame_rotations: tuple[str, ...] | None = None
     reference_round: Path | None = None  # "shipped": the round whose drawn map holds the targets
+    region: RegionConfig | None = None  # selects the movers on the map instead
 
     def __post_init__(self) -> None:
         if isinstance(self.target, str):
+            if self.region is not None:
+                raise ValueError(
+                    f"move_to {self.name!r}: a shipped target takes its movers by name; a region "
+                    "moves to an [x, y] target in this map's own frame"
+                )
             if self.target != TARGET_SHIPPED:
                 raise ValueError(
                     f"move_to {self.name!r}: target {self.target!r}: expected "
@@ -195,7 +239,7 @@ class MoveToConfig:
                 )
 
     def load_movers(self) -> tuple[str, ...]:
-        return _movers(self.name, self.movers, self.movers_file)
+        return _movers(self.name, self.movers, self.movers_file, self.region)
 
 
 @dataclass(frozen=True)
@@ -288,30 +332,8 @@ class HideConfig:
         return self.designations
 
     def load_substitutions(self) -> tuple[tuple[int, str], ...]:
-        """The substitutions as ``(position, amino acid)``, positions counted from 1
-        (:data:`af.map.colouring.AA_NUMBERING`). A repeat, two amino acids at one position, or
-        anything that is not ``<position><letter>`` is an error: a predicate that cannot be read
-        must not quietly become a predicate that matches nothing."""
-        parsed: dict[int, str] = {}
-        for s in self.substitutions:
-            m = SUBSTITUTION.fullmatch(s.strip())
-            if m is None:
-                raise ValueError(
-                    f"hide {self.name!r}: substitution {s!r}: expected a position and an amino "
-                    'acid, e.g. "159Y"'
-                )
-            pos, aa = int(m.group(1)), m.group(2)
-            if pos < 1:
-                raise ValueError(f"hide {self.name!r}: substitution {s!r}: position starts at 1")
-            if pos in parsed and parsed[pos] != aa:
-                raise ValueError(
-                    f"hide {self.name!r}: substitutions name {parsed[pos]} and {aa} at position "
-                    f"{pos}; no point can have both"
-                )
-            if pos in parsed:
-                raise ValueError(f"hide {self.name!r}: substitution {s!r} is listed twice")
-            parsed[pos] = aa
-        return tuple(sorted(parsed.items()))
+        """The substitutions as ``(position, amino acid)`` (:func:`parse_substitutions`)."""
+        return parse_substitutions(f"hide {self.name!r}", self.substitutions)
 
     def load_preparations(self) -> tuple[Preparation, ...]:
         """The preparations, inline or from a tab-separated file beside the config (designation,
@@ -363,9 +385,10 @@ class BlockOffsetConfig:
     # "start" (a fixed shift only): settled = the movers still within settled_within of where the
     # shift put them after the relax, for a block aimed at a place rather than at a legend row.
     settled_against: str = "target"
+    region: RegionConfig | None = None  # selects the movers on the map instead
 
     def load_movers(self) -> tuple[str, ...]:
-        return _movers(self.name, self.movers, self.movers_file)
+        return _movers(self.name, self.movers, self.movers_file, self.region)
 
 
 @dataclass(frozen=True)

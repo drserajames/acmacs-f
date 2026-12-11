@@ -1,0 +1,358 @@
+"""Region selection for the hand moves (Sarah, Q695): points inside a polygon in the map's own drawn
+frame, shared by moves, moves_to and blocks.
+
+Every chart is synthetic (invented names), reusing test_move_to's plane of antigens and sera.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from af.chart.model import Chart
+from af.map.build import BuildError, RegionPicker, apply_moves_to, relaxer_for
+from af.map.config import MapConfig, MapsConfig
+from af.map.curate import BlockOffset, apply_block_offset
+from af.map.region import FRAME_TEXT, RegionConfig, inside, select_rows
+from af.map.roundconfig import ConfigError, load_maps_config
+
+from .test_move_to import (
+    C_PREV,
+    CORE,
+    MOVERS,
+    PREVIOUS,
+    Q_PREV,
+    TRUE,
+    _chart,
+    _configs,
+)
+from .test_roundconfig import BLOCK, GOOD, MOVE_TO, write
+
+N_CORE = len(CORE)
+UNIT = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]
+
+
+# --- the polygon test and its boundary convention ---------------------------------------------
+
+
+def test_inside_a_square_and_a_concave_polygon() -> None:
+    pts = np.array([[2.0, 2.0], [5.0, 2.0], [-1.0, 2.0], [2.0, 5.0], [2.0, -1.0]])
+    assert inside(pts, UNIT).tolist() == [True, False, False, False, False]
+    ell = [(0, 0), (4, 0), (4, 1), (1, 1), (1, 4), (0, 4)]  # an L: the notch is outside
+    assert inside(np.array([[0.5, 3.0], [3.0, 0.5], [3.0, 3.0]]), ell).tolist() == [
+        True,
+        True,
+        False,
+    ]
+
+
+def test_the_boundary_is_half_open_and_the_same_every_time() -> None:
+    """Left and lower edges are inside, right and upper are outside, vertices likewise: no
+    tolerance, so a point on the boundary is decided identically on every run and machine."""
+    pts = np.array(
+        [[0.0, 2.0], [4.0, 2.0], [2.0, 0.0], [2.0, 4.0], [0.0, 0.0], [4.0, 4.0], [4.0, 0.0]]
+    )
+    want = [True, False, True, False, True, False, False]
+    assert inside(pts, UNIT).tolist() == want
+    assert inside(pts[::-1], UNIT).tolist() == want[::-1]  # order of the points changes nothing
+    assert inside(pts, UNIT[::-1]).tolist() == want  # nor does the polygon's winding
+
+
+def test_a_point_without_coordinates_is_never_inside() -> None:
+    assert inside(np.array([[np.nan, 2.0], [2.0, np.inf]]), UNIT).tolist() == [False, False]
+
+
+def test_a_region_needs_an_area_and_a_valid_kind() -> None:
+    with pytest.raises(ValueError, match="at least 3"):
+        RegionConfig(((0.0, 0.0), (1.0, 1.0)), "r", ())
+    with pytest.raises(ValueError, match="no area"):
+        RegionConfig(((0.0, 0.0), (1.0, 1.0), (2.0, 2.0)), "r", ())
+    with pytest.raises(ValueError, match="select must be"):
+        RegionConfig(tuple(UNIT), "r", (), select="all")
+    with pytest.raises(ValueError, match="a serum has none"):
+        RegionConfig(tuple(UNIT), "r", (), select="both", substitutions=("189R",))
+
+
+# --- selecting: kinds, the predicate, counts -------------------------------------------------
+
+DRAWN = np.array([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0], [9.0, 9.0], [1.5, 1.5], [8.0, 8.0]])
+DESIG = ["a", "a", "b", "c", "s1", "s2"]  # 4 antigens (two share "a"), 2 sera
+
+
+def region(**kw) -> RegionConfig:
+    return RegionConfig(tuple(UNIT), "r", (), **kw)
+
+
+def test_antigens_only_by_default_and_the_shared_designation_is_counted() -> None:
+    sel = select_rows(DRAWN, 4, region(), DESIG)
+    assert sel.rows == (0, 1, 2)  # the serum at (1.5, 1.5) is inside but not asked for
+    assert (sel.inside_antigens, sel.inside_sera, sel.shared_designation) == (3, 0, 2)
+
+
+def test_sera_can_be_selected_alone_or_with_antigens() -> None:
+    assert select_rows(DRAWN, 4, region(select="sera"), DESIG).rows == (4,)
+    both = select_rows(DRAWN, 4, region(select="both"), DESIG)
+    assert both.rows == (0, 1, 2, 4) and both.inside_sera == 1
+
+
+def test_the_predicate_is_anded_and_both_counts_are_kept() -> None:
+    passes = np.array([True, False, True, True])
+    sel = select_rows(DRAWN, 4, region(substitutions=("189R",)), DESIG, passes=passes)
+    assert sel.rows == (0, 2) and sel.inside_antigens == 3  # 3 in the polygon, 2 after the test
+
+
+def test_a_region_that_selects_nothing_is_an_error_with_the_counts() -> None:
+    far = RegionConfig(((20.0, 20.0), (21.0, 20.0), (21.0, 21.0)), "r", ())
+    with pytest.raises(ValueError, match=r"selects no points \(0 antigens and 0 sera"):
+        select_rows(DRAWN, 4, far, DESIG)
+    with pytest.raises(ValueError, match=r"\(3 antigens and 0 sera inside the polygon"):
+        select_rows(DRAWN, 4, region(), DESIG, passes=np.zeros(4, dtype=bool))
+
+
+def test_points_with_no_coordinates_are_skipped_and_counted() -> None:
+    eligible = np.array([True, False, True, True, True, True])
+    sel = select_rows(DRAWN, 4, region(), DESIG, eligible=eligible)
+    assert sel.rows == (0, 2) and sel.skipped == 1
+
+
+# --- through the build ------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def relaxed() -> tuple[Chart, np.ndarray]:
+    chart = _chart(TRUE)
+    relax, _ = relaxer_for(chart)
+    layout, _ = relax(chart.projections[0].layout, np.ones(len(chart.projections[0].layout), bool))
+    return _chart(TRUE, layout), layout
+
+
+def _drawn(layout: np.ndarray) -> np.ndarray:
+    return layout @ Q_PREV + C_PREV
+
+
+def _box(centre: np.ndarray, half: float = 0.8) -> tuple[tuple[float, float], ...]:
+    x, y = float(centre[0]), float(centre[1])
+    return ((x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half))
+
+
+def _round_them(points: np.ndarray, pad: float = 0.2) -> tuple[tuple[float, float], ...]:
+    """A box just round ``points``: the core antigens sit a unit or so from the strays."""
+    (x0, y0), (x1, y1) = points.min(axis=0) - pad, points.max(axis=0) + pad
+    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+
+def _region_cfg(tmp_path: Path, layout: np.ndarray, vertices, **kw):
+    reg = RegionConfig(tuple(vertices), kw.pop("reference", PREVIOUS), kw.pop("rotations", ()))
+    return _configs(
+        tmp_path, layout, movers=(), region=reg, target=(0.0, 3.0), frame_rotations=(), **kw
+    )
+
+
+def _run(chart: Chart, layout: np.ndarray, cfg: MapConfig, config: MapsConfig):
+    relax, stress = relaxer_for(chart)
+    picker = RegionPicker(chart, cfg, config, lambda: pytest.fail("no sequence test here"))
+    moved, pending = apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
+    return moved, pending, picker
+
+
+def test_a_moves_to_region_selects_on_the_map_and_records_the_frame(tmp_path, relaxed) -> None:
+    chart, layout = relaxed
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    # a box round the three strays; the core points are elsewhere on the plane
+    box = _round_them(strays)
+    cfg, config = _region_cfg(tmp_path, layout, box)
+    moved, pending, picker = _run(chart, layout, cfg, config)
+    (rec,) = picker.records
+    assert rec["selected"] == len(MOVERS) and rec["inside_polygon"]["antigens"] == len(MOVERS)
+    assert rec["designations"] == list(MOVERS) or len(rec["designations"]) == len(MOVERS)
+    assert rec["frame"] == FRAME_TEXT and "not AD's viewport frame" in rec["frame"]
+    assert rec["reference"] == PREVIOUS and rec["vertices"] == [list(v) for v in box]
+    assert len(pending[0].movers) == len(MOVERS)
+    # the same rule by name does the same move: the region only chose the movers
+    named, _ = _configs(tmp_path / "named", layout, target=(0.0, 3.0), reference=PREVIOUS,
+                        frame_rotations=(), reference_round=None, movers=MOVERS)  # fmt: skip
+    again, _, _ = _run(chart, layout, named, config)
+    np.testing.assert_allclose(moved, again, atol=1e-8)
+
+
+def test_a_region_that_catches_a_different_set_on_a_different_map_is_the_rule_working(
+    tmp_path, relaxed
+) -> None:
+    chart, layout = relaxed
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    one = _box(strays[0], half=0.3)  # only the first stray lies in this small box
+    cfg, config = _region_cfg(tmp_path, layout, one)
+    _, _, picker = _run(chart, layout, cfg, config)
+    assert picker.records[0]["selected"] == 1
+
+
+def test_a_region_selecting_nothing_is_a_build_error(tmp_path, relaxed) -> None:
+    chart, layout = relaxed
+    cfg, config = _region_cfg(tmp_path, layout, _box(np.array([40.0, 40.0])))
+    with pytest.raises(BuildError, match="selects no points"):
+        _run(chart, layout, cfg, config)
+
+
+@pytest.mark.parametrize(
+    "kw, message",
+    [
+        (dict(reference="2024-0101-other"), "decided against 2024-0101-other"),
+        (dict(rotations=("turned",)), "re-read them in the current frame"),
+    ],
+)
+def test_a_region_read_in_another_frame_is_refused(tmp_path, relaxed, kw, message) -> None:
+    chart, layout = relaxed
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    cfg, config = _region_cfg(tmp_path, layout, _round_them(strays), **kw)
+    with pytest.raises(BuildError, match=message):
+        _run(chart, layout, cfg, config)
+
+
+def test_the_second_region_selects_on_the_layout_the_first_left(tmp_path, relaxed) -> None:
+    """Steps compose: rule 2's polygon sits where rule 1 puts the points, so on the unmoved map
+    it selects nothing, and after rule 1 it selects exactly the points rule 1 moved."""
+    chart, layout = relaxed
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    cfg, config = _region_cfg(tmp_path, layout, _round_them(strays))
+    first = cfg.moves_to[0]
+    landing = (0.0, 3.0)
+    second = dataclasses.replace(
+        first,
+        name="second step",
+        region=RegionConfig(_box(np.array(landing), 1.2), PREVIOUS, ()),
+        target=(0.0, 3.0 + 2.0),
+    )
+    # alone, the second polygon catches nothing on the map as it stands
+    alone = dataclasses.replace(cfg, moves_to=(second,))
+    with pytest.raises(BuildError, match="selects no points"):
+        _run(chart, layout, alone, config)
+    both = dataclasses.replace(cfg, moves_to=(first, second))
+    _, pending, picker = _run(chart, layout, both, config)
+    assert [r["selected"] for r in picker.records] == [len(MOVERS), len(MOVERS)]
+    assert pending[0].movers == pending[1].movers
+
+
+def test_a_predicate_without_the_sequence_join_is_refused(tmp_path, relaxed) -> None:
+    chart, layout = relaxed
+    strays = _drawn(layout)[N_CORE : len(TRUE)]
+    reg = RegionConfig(_round_them(strays), PREVIOUS, (), substitutions=("189R",))
+    cfg, config = _configs(tmp_path, layout, movers=(), region=reg, target=(0.0, 3.0),
+                           frame_rotations=())  # fmt: skip
+    relax, stress = relaxer_for(chart)
+
+    def no_join():
+        raise BuildError("no store colouring")
+
+    picker = RegionPicker(chart, cfg, config, no_join)
+    with pytest.raises(BuildError, match="no store colouring"):
+        apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
+
+
+# --- a block can take rows from a region ------------------------------------------------------
+
+
+def test_a_block_takes_its_movers_by_rows_so_a_shared_designation_is_no_ambiguity() -> None:
+    layout = np.array([[0.0, 0.0], [1.0, 0.0], [5.0, 5.0], [6.0, 5.0], [9.0, 9.0]])
+    names = ["twin", "twin", "other", "far", "target"]  # rows 0 and 1 share a designation
+    painted = [None, None, None, None, "#ff0000"]
+    rule = BlockOffset(
+        "region block", "test", "2026-01-01", (), (2.0, 0.0), "test", "scheme", "#ff0000",
+        1e9, 20.0, 1, 1e9,
+    )  # fmt: skip
+    with pytest.raises(Exception, match="no movers"):
+        apply_block_offset(rule, layout, names, painted, stress_before=0.0,
+                           relax=lambda s, m: (s, 0.0))  # fmt: skip
+    out = apply_block_offset(rule, layout, names, painted, stress_before=0.0,
+                             relax=lambda s, m: (s, 0.0), rows=[0, 1])  # fmt: skip
+    np.testing.assert_allclose(out.layout[:2], layout[:2] + [2.0, 0.0])
+    assert out.mover_rows == (0, 1)
+
+
+# --- the config -------------------------------------------------------------------------------
+
+
+MOVERS_ROW = 'movers = ["ONE", "TWO"]\n'
+REGION_ROW = (
+    "  mover_region = [[0, 0], [4, 0], [4, 4]]\n"
+    '  region_reference = "2025-0825-previous"\n'
+    "  region_frame_rotations = []\n"
+)
+XY = (
+    MOVE_TO.replace('movers = ["ONE"]\n', REGION_ROW)
+    .replace('target = "shipped"', "target = [1.5, -2]\n  frame_rotations = []")
+    .replace('reference_round = "rounds/2025-0921-example"', 'reference = "2025-0825-previous"')
+)
+
+
+def test_the_config_reads_a_region_in_all_three_rule_kinds(tmp_path: Path) -> None:
+    config, _ = load_maps_config(write(tmp_path, GOOD + XY))
+    (m,) = config.maps[0].moves_to
+    assert m.region == RegionConfig(((0.0, 0.0), (4.0, 0.0), (4.0, 4.0)), "2025-0825-previous", ())
+    assert m.load_movers() == ()  # the movers are chosen on the map at build time
+    sera = XY.replace("[]\n", '[]\n  region_select = "both"\n', 1)
+    config, _ = load_maps_config(write(tmp_path, GOOD + sera))
+    assert config.maps[0].moves_to[0].region.select == "both"  # type: ignore[union-attr]
+    # moves and blocks read the same fragment
+    config, _ = load_maps_config(write(tmp_path, GOOD.replace(MOVERS_ROW, REGION_ROW)))
+    assert config.maps[0].moves[0].region is not None
+    block = BLOCK.replace(MOVERS_ROW, REGION_ROW) + 'to = "target-median"\n'
+    config, _ = load_maps_config(write(tmp_path, GOOD + block))
+    assert config.maps[0].blocks[0].region is not None
+
+
+FRAME_ROW = "  region_frame_rotations = []\n"
+
+
+@pytest.mark.parametrize(
+    "old, new, message",
+    [
+        ('region_reference = "2025-0825-previous"\n', "", "needs region_reference"),
+        ("  region_frame_rotations = []\n", "", "needs region_frame_rotations"),
+        ("[[0, 0], [4, 0], [4, 4]]", "[[0, 0], [4, 0]]", "at least 3"),
+        ("[[0, 0], [4, 0], [4, 4]]", "[[0, 0], [4, 0], [8, 0]]", "no area"),
+        ("[[0, 0], [4, 0], [4, 4]]", "[[0, 0], [4], [4, 4]]", "list of \\[x, y\\] vertices"),
+        (
+            "  region_frame_rotations = []\n",
+            FRAME_ROW + '  region_select = "all"\n',
+            "select must be",
+        ),
+        (
+            "  region_frame_rotations = []\n",
+            FRAME_ROW + '  region_select = "both"\n  region_substitutions = ["189R"]\n',
+            "a serum has none",
+        ),
+        (
+            "  region_frame_rotations = []\n",
+            '  region_frame_rotations = []\n  region_substitutions = ["189"]\n',
+            "expected a position",
+        ),
+        (
+            "  region_frame_rotations = []\n",
+            '  region_frame_rotations = []\n  movers = ["ONE"]\n',
+            "not both",
+        ),
+    ],
+)
+def test_a_region_is_refused_when_it_cannot_say_what_it_means(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_maps_config(write(tmp_path, GOOD + XY.replace(old, new)))
+
+
+def test_a_region_row_key_without_a_region_is_refused(tmp_path: Path) -> None:
+    text = MOVE_TO.replace("relax = false", 'relax = false\n  region_select = "both"')
+    with pytest.raises(ConfigError, match="region_select without mover_region"):
+        load_maps_config(write(tmp_path, GOOD + text))
+
+
+def test_only_moves_to_may_select_sera_and_a_shipped_target_has_no_region(tmp_path: Path) -> None:
+    move = GOOD.replace(MOVERS_ROW, REGION_ROW + '  region_select = "sera"\n')
+    with pytest.raises(ConfigError, match="only moves_to moves sera"):
+        load_maps_config(write(tmp_path, move))
+    shipped = MOVE_TO.replace('movers = ["ONE"]\n', REGION_ROW)
+    with pytest.raises(ConfigError, match="shipped target takes its movers by name"):
+        load_maps_config(write(tmp_path, GOOD + shipped))

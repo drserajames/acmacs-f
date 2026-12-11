@@ -44,10 +44,12 @@ from af.map.config import (
     VaccineDisableConfig,
     VaccineMarksFrom,
     WindowConfig,
+    parse_substitutions,
 )
 from af.map.drawn import CARRIED
 from af.map.new_antigens import NewAntigenTier, OutlineGreys
 from af.map.pins import PinError, PinnedChart, PinsConfig, pinned_chart, read_table
+from af.map.region import RegionConfig
 
 
 class ConfigError(ValueError):
@@ -388,6 +390,11 @@ _MOVE_TO_KEYS = {
     "decided",
     "movers",
     "movers_file",
+    "mover_region",
+    "region_reference",
+    "region_frame_rotations",
+    "region_select",
+    "region_substitutions",
     "target",
     "reference",
     "reference_round",
@@ -396,6 +403,53 @@ _MOVE_TO_KEYS = {
     "relax",
     "frame_rotations",
 }
+
+
+def _region(row: dict[str, Any], at: str, *, sera_ok: bool = False) -> RegionConfig | None:
+    """``mover_region`` with its frame (af.map.region). The vertices mean nothing without the
+    round they were read in and the rotations in force, so both are required with them."""
+    keys = ("region_reference", "region_frame_rotations")
+    optional = ("region_select", "region_substitutions")
+    if "mover_region" not in row:
+        if stray := [k for k in optional if k in row]:
+            raise ConfigError(f"{at}: {stray[0]} without mover_region")
+        if stray := [k for k in keys if k in row]:
+            raise ConfigError(f"{at}: {stray[0]} without mover_region")
+        return None
+    for key in keys:
+        if key not in row:
+            raise ConfigError(
+                f"{at}: mover_region needs {key} (the frame the vertices were read in)"
+            )
+    verts, rot = row["mover_region"], row["region_frame_rotations"]
+    ok = isinstance(verts, list) and all(
+        isinstance(v, list) and len(v) == 2 and all(isinstance(c, int | float) for c in v)
+        for v in verts
+    )
+    if not ok:
+        raise ConfigError(f"{at}: mover_region must be a list of [x, y] vertices, got {verts!r}")
+    if not isinstance(rot, list) or not all(isinstance(r, str) for r in rot):
+        raise ConfigError(f"{at}: region_frame_rotations must be a list of rotation names")
+    subs = row.get("region_substitutions", [])
+    if not isinstance(subs, list) or not all(isinstance(v, str) for v in subs):
+        raise ConfigError(f'{at}: region_substitutions must be a list of strings like "189R"')
+    kind = str(row.get("region_select", "antigens"))
+    if kind != "antigens" and not sera_ok:
+        raise ConfigError(
+            f"{at}: region_select = {kind!r}: only moves_to moves sera (Q477); moves and "
+            "blocks work on antigens"
+        )
+    try:
+        parse_substitutions(at, subs)
+        return RegionConfig(
+            tuple((float(x), float(y)) for x, y in verts),
+            str(row["region_reference"]),
+            tuple(rot),
+            kind,
+            tuple(subs),
+        )
+    except ValueError as exc:
+        raise ConfigError(f"{at}: {exc}") from exc
 
 
 def _move_to(mv: dict[str, Any], base: Path, where: str) -> MoveToConfig:
@@ -437,6 +491,7 @@ def _move_to(mv: dict[str, Any], base: Path, where: str) -> MoveToConfig:
             _path(mv["movers_file"], base) if "movers_file" in mv else None,
             tuple(rotations) if rotations is not None else None,
             _path(mv["reference_round"], base) if "reference_round" in mv else None,
+            _region(mv, at, sera_ok=True),
         )
         cfg.load_movers()  # none, or both movers and movers_file: refused here, not at build
     except (ValueError, OSError) as exc:
@@ -531,6 +586,11 @@ def _map(
                 "decided",
                 "movers",
                 "movers_file",
+                "mover_region",
+                "region_reference",
+                "region_frame_rotations",
+                "region_select",
+                "region_substitutions",
                 "target_legend",
                 "max_stress_rise",
                 "max_from_target",
@@ -549,6 +609,7 @@ def _map(
                 float(mv["max_from_target"]),
                 int(mv.get("min_target_points", 5)),
                 _path(mv["movers_file"], base) if "movers_file" in mv else None,
+                _region(mv, f"{where} move {mv['name']}"),
             )
         )
     moves_to = [_move_to(mv, base, where) for mv in m.get("moves_to", ())]
@@ -562,6 +623,11 @@ def _map(
                 "decided",
                 "movers",
                 "movers_file",
+                "mover_region",
+                "region_reference",
+                "region_frame_rotations",
+                "region_select",
+                "region_substitutions",
                 "shift",
                 "derived_from",
                 "to",
@@ -607,6 +673,7 @@ def _map(
                 _path(b["movers_file"], base) if "movers_file" in b else None,
                 b.get("to"),
                 b.get("settled_against", "target"),
+                _region(b, f"{where} block {b['name']}"),
             )
         )
     column_bases = []

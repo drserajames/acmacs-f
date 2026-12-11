@@ -25,7 +25,7 @@ import json
 import sys
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,14 +55,17 @@ from af.map.colouring import ChartSequences, MapColouringError, StoreColours
 from af.map.config import (
     RECORDED,
     TARGET_SHIPPED,
+    BlockOffsetConfig,
     FrameShiftConfig,
     HideConfig,
     MapConfig,
     MapsConfig,
+    MoveConfig,
     MoveToConfig,
     RecordedFrameConfig,
     TitlesConfig,
     VaccineMarksFrom,
+    parse_substitutions,
 )
 from af.map.curate import (
     SETTLED_AT_START,
@@ -90,9 +93,11 @@ from af.map.orient import (
     drawn_pairs,
     orient,
     recorded,
+    rows_with_coordinates,
 )
 from af.map.pins import PinError
 from af.map.pins import verify as verify_pin
+from af.map.region import FRAME_TEXT, RegionConfig, select_rows
 from af.map.render import DEFAULT_LOOK, PointStyle
 from af.map.shipped_vaccines import ShippedVaccineError, load_shipped_vaccines, shipped_marks
 from af.map.style import ColourRow, ColourScheme, PointIn, SequenceLink, Window
@@ -355,6 +360,138 @@ def _chain_step_chart(
     return read_chart(ace), ref, ace
 
 
+def _region_sequences(chart: Chart, cfg: MapConfig, colours: StoreColours | None) -> ChartSequences:
+    """The sequence join a region's amino-acid test reads: the one the colours come from."""
+    if colours is None:
+        raise BuildError(
+            f"{cfg.folder}: a region's substitutions need the sequence join the colours come "
+            "from; this map has no store colouring"
+        )
+    try:
+        return colours.for_sequences(chart)
+    except (MapColouringError, ValueError) as exc:
+        raise BuildError(f"{cfg.folder}: region substitutions: {exc}") from exc
+
+
+def check_frame(
+    at: str,
+    cfg: MapConfig,
+    config: MapsConfig,
+    reference: str | None,
+    frame_rotations: tuple[str, ...] | None,
+    what: str,
+) -> None:
+    """Refuse a number that was read in another frame than this build draws in: the round the map
+    orients to, and the rotations in force. Coordinates read in one frame mean nothing in
+    another, for an [x, y] target and for a region's vertices alike (design rule 6: one check)."""
+    previous_round = config.defaults.previous_round
+    if previous_round is None or not (previous_round / cfg.folder / "styled.ace").is_file():
+        raise BuildError(
+            f"{at}: {what} is read in the frame of the previous round it was decided against, "
+            "but this build orients to none"
+        )
+    if reference != previous_round.name:
+        raise BuildError(
+            f"{at} was decided against {reference}, but this build orients to "
+            f"{previous_round.name}: re-decide it against {previous_round.name}"
+        )
+    in_force = tuple(r.name for r in cfg.rotations)
+    if frame_rotations != in_force:
+        raise BuildError(
+            f"{at}: its coordinates were read with rotations {list(frame_rotations or ())}, but "
+            f"the map now has {list(in_force)}: re-read them in the current frame"
+        )
+
+
+class RegionPicker:
+    """Resolves each rule's ``mover_region`` to chart rows, on the layout as the rules before it
+    left it (af.map.region). One per map build, shared by moves, moves_to and blocks; its
+    ``records`` are the counts and the polygon, with the frame in words, in rule order."""
+
+    def __init__(
+        self,
+        chart: Chart,
+        cfg: MapConfig,
+        config: MapsConfig,
+        sequences: Callable[[], ChartSequences],
+    ) -> None:
+        self.chart, self.cfg, self.config, self._sequences = chart, cfg, config, sequences
+        self.designations = point_designations(chart)
+        self.records: list[dict[str, Any]] = []
+        # rows an earlier region moved: left out of the fit that draws the frame, or a point moved
+        # across the map would drag the frame with it and the next polygon would read elsewhere
+        self._moved: set[int] = set()
+
+    def drawn(self, at: str, region: RegionConfig, layout: np.ndarray) -> np.ndarray:
+        """The layout in the drawn frame the region's vertices were read in."""
+        check_frame(at, self.cfg, self.config, region.reference, region.frame_rotations,
+                    "a region")  # fmt: skip
+        ori = orientation_for(
+            self.chart, layout, self.cfg, self.config, self.cfg.clade_scheme,
+            exclude=sorted(self._moved),
+        )  # fmt: skip
+        assert ori is not None  # check_frame found a previous round
+        return layout @ ori.matrix + ori.translation
+
+    def passes(self, at: str, region: RegionConfig) -> tuple[np.ndarray, dict[str, Any]]:
+        """Which antigens satisfy ``region.substitutions`` (all of them), and the counts. A point
+        with no sequence, or whose sources disagree or stop short of a position, does not pass and
+        is counted apart: a predicate no one can answer must not select a point on no evidence."""
+        subs = parse_substitutions(at, region.substitutions)
+        positions = tuple(pos for pos, _ in subs)
+        ok = np.zeros(self.chart.n_antigens, dtype=bool)
+        tested = disputed = short = none = 0
+        for i, residues in enumerate(self._sequences().residues_at(positions)):
+            if residues is None:
+                none += 1
+            elif not residues.answers(positions):
+                if any(pos in residues.disputed for pos in positions):
+                    disputed += 1
+                else:
+                    short += 1
+            else:
+                tested += 1
+                ok[i] = all(residues.at[pos] == want for pos, want in subs)
+        return ok, {"substitutions": list(region.substitutions), "tested": tested,
+                    "no_sequence": none, "sequence_disputed": disputed,
+                    "sequence_too_short": short}  # fmt: skip
+
+    def pick(self, kind: str, name: str, region: RegionConfig, layout: np.ndarray) -> list[int]:
+        at = f"{self.cfg.folder}: {kind} {name!r}"
+        drawn = self.drawn(at, region, layout)
+        passes: np.ndarray | None = None
+        predicate: dict[str, Any] = {}
+        if region.substitutions:
+            passes, predicate = self.passes(at, region)
+        eligible = rows_with_coordinates(layout)
+        try:
+            sel = select_rows(drawn, self.chart.n_antigens, region, self.designations,
+                              passes=passes, eligible=eligible)  # fmt: skip
+        except ValueError as exc:
+            raise BuildError(f"{at}: {exc}") from exc
+        self.records.append(
+            {"rule": f"{kind} {name}", "frame": FRAME_TEXT, "reference": region.reference,
+             "frame_rotations": list(region.frame_rotations),
+             "vertices": [list(v) for v in region.vertices], "select": region.select,
+             "inside_polygon": {"antigens": sel.inside_antigens, "sera": sel.inside_sera},
+             "selected": len(sel.rows), "skipped_no_coordinates": sel.skipped,
+             "selected_sharing_a_designation": sel.shared_designation,
+             **({"predicate": predicate} if predicate else {}),
+             "designations": [self.designations[i] for i in sel.rows]}
+        )  # fmt: skip
+        self._moved.update(sel.rows)
+        return list(sel.rows)
+
+    def rows_for(self, kind: str, rules: Sequence[Any]) -> Any:
+        """The ``region_rows`` hook curate's loops take for ``rules`` of one kind."""
+
+        def rows(k: int, layout: np.ndarray) -> list[int] | None:
+            region = rules[k].region
+            return None if region is None else self.pick(kind, rules[k].name, region, layout)
+
+        return rows
+
+
 def apply_moves(
     chart: Chart,
     layout: np.ndarray,
@@ -363,6 +500,7 @@ def apply_moves(
     painted: Sequence[str | None],
     relax: Any,
     stress: Any,
+    picker: RegionPicker | None = None,
 ) -> tuple[np.ndarray, list[str], list[dict[str, Any]]]:
     """The map's moves as curation rules, run by af.map.curate.apply_moves (which flags a refused
     move on the figure and carries on). A rule that targets a legend row the scheme lacks is a
@@ -379,8 +517,9 @@ def apply_moves(
                          row.colour, m.max_stress_rise, m.max_from_target, m.min_target_points)
         )  # fmt: skip
     out = curate_moves(
-        rules, layout, mover_designations(chart), painted, stress_before=stress(layout), relax=relax
-    )
+        rules, layout, mover_designations(chart), painted, stress_before=stress(layout),
+        relax=relax, region_rows=picker.rows_for("move", cfg.moves) if picker else None,
+    )  # fmt: skip
     return out.layout, out.flags, out.reports
 
 
@@ -440,6 +579,7 @@ def apply_moves_to(
     config: MapsConfig,
     relax: Any,
     stress: Any,
+    picker: RegionPicker | None = None,
 ) -> tuple[np.ndarray, list[PendingMoveTo]]:
     """Run the map's moves_to in order (after moves, before blocks).
 
@@ -487,24 +627,7 @@ def apply_moves_to(
             )
         else:
             assert isinstance(m.target, tuple)
-            previous_round = config.defaults.previous_round
-            if previous_round is None or not (previous_round / where / "styled.ace").is_file():
-                raise BuildError(
-                    f"{at}: an [x, y] target is read in the frame of the previous round it was "
-                    "decided against, but this build orients to none"
-                )
-            if m.reference != previous_round.name:
-                raise BuildError(
-                    f"{at} was decided against {m.reference}, but this build orients to "
-                    f"{previous_round.name}: re-decide it against {previous_round.name}"
-                )
-            in_force = tuple(r.name for r in cfg.rotations)
-            if m.frame_rotations != in_force:
-                raise BuildError(
-                    f"{at}: its coordinates were read with rotations "
-                    f"{list(m.frame_rotations or ())}, but the map now has {list(in_force)}: "
-                    "re-read them in the current frame"
-                )
+            check_frame(at, cfg, config, m.reference, m.frame_rotations, "an [x, y] target")
             ori = orientation_for(chart, layout, cfg, config, cfg.clade_scheme, exclude=rows)
             assert ori is not None  # a previous round exists, checked above
             requested = np.tile(np.asarray(m.target, dtype=float), (len(rows), 1))
@@ -519,22 +642,24 @@ def apply_moves_to(
                        m.max_stress_rise, m.max_from_target, m.relax)
         for m in cfg.moves_to
     ]  # fmt: skip
+    designations = point_designations(chart)
     try:
         layout, results = curate_moves_to(
             rules,
             layout,
-            point_designations(chart),
+            designations,
             targets_for=targets_for,
             stress=stress,
             relax=relax,
             n_antigens=chart.n_antigens,
             moved_by_moves={d for m in cfg.moves for d in m.load_movers()},
+            region_rows=picker.rows_for("move_to", cfg.moves_to) if picker else None,
         )
     except CurationError as exc:
         raise BuildError(f"{where}: {str(exc).split('; layout left')[0]}") from exc
     pending = [
-        PendingMoveTo(m, r, rule.movers, **p)
-        for m, r, rule, p in zip(cfg.moves_to, results, rules, placed, strict=True)
+        PendingMoveTo(m, r, tuple(designations[i] for i in r.rows), **p)
+        for m, r, p in zip(cfg.moves_to, results, placed, strict=True)
     ]
     return layout, pending
 
@@ -1316,10 +1441,20 @@ def build_map(
             "points": [designation(chart.antigens[i]) if i < chart.n_antigens
                        else chart.sera[i - chart.n_antigens].designation() for i in off_map],
         }  # fmt: skip
-    layout, flags, move_reports = apply_moves(chart, layout, cfg, scheme, painted, relax, stress)
+    picker = None
+    rules_all: list[MoveConfig | MoveToConfig | BlockOffsetConfig] = [
+        *cfg.moves,
+        *cfg.moves_to,
+        *cfg.blocks,
+    ]
+    if any(r.region for r in rules_all):
+        picker = RegionPicker(chart, cfg, config, lambda: _region_sequences(chart, cfg, colours))
+    layout, flags, move_reports = apply_moves(
+        chart, layout, cfg, scheme, painted, relax, stress, picker
+    )
     if move_reports:
         decisions["moves"] = move_reports
-    layout, moves_to = apply_moves_to(chart, layout, cfg, config, relax, stress)
+    layout, moves_to = apply_moves_to(chart, layout, cfg, config, relax, stress, picker)
     for b in cfg.blocks:
         row_b = next((r for r in scheme.rows if r.legend == b.target_legend), None)
         if row_b is None and not (b.settled_against == SETTLED_AT_START and not b.target_legend):
@@ -1342,6 +1477,13 @@ def build_map(
             to=b.to,
             settled_against=b.settled_against,
         )
+        rows_b = None
+        if b.region is not None:
+            assert picker is not None
+            rows_b = picker.pick("block", b.name, b.region, layout)
+            rule_b = dataclasses.replace(
+                rule_b, movers=tuple(picker.designations[i] for i in rows_b)
+            )
         try:
             result_b = apply_block_offset(
                 rule_b,
@@ -1350,6 +1492,7 @@ def build_map(
                 painted,
                 stress_before=stress(layout),
                 relax=relax,
+                rows=rows_b,
             )
         except CurationError as exc:
             flags.append(str(exc).split(";")[0])
@@ -1366,6 +1509,9 @@ def build_map(
         layout = result_b.layout
         flags.extend(near_cap_flags("block", b.name, True, result_b.checks))
         decisions.setdefault("blocks", []).append({**result_b.report(rule_b), "applied": True})
+
+    if picker is not None and picker.records:
+        decisions["regions"] = picker.records
 
     # A hide by sequence reads the same join the colours come from, so it is read once, here, and
     # only when a rule asks for it: an unused join would cost every map a store read.

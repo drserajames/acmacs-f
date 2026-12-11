@@ -196,6 +196,7 @@ def apply_move(
     *,
     stress_before: float,
     relax: Relax,
+    rows: Sequence[int] | None = None,
 ) -> MoveResult:
     """Apply one :class:`MoveOverride` to ``layout`` (raw coordinates, antigens then sera).
 
@@ -205,7 +206,11 @@ def apply_move(
     antigens, the target group is too small, or a guard fails, so a failed rule can never leave a
     half-curated layout behind.
     """
-    rows = match_movers("move", rule.name, rule.movers, designations)
+    rows = (
+        list(rows)
+        if rows is not None
+        else match_movers("move", rule.name, rule.movers, designations)
+    )
     has_xy = rows_with_coordinates(layout)
     movers = set(rows)
     group = [
@@ -388,6 +393,7 @@ def apply_move_to(
     stress_before: float,
     stress: Callable[[Array], float],
     relax: Relax,
+    rows: Sequence[int] | None = None,
 ) -> MoveToResult:
     """Place each mover of ``rule`` at its row of ``targets`` (raw coordinates of the PRE-move
     layout, in rule order), relax if ``rule.relax``, and check the result.
@@ -412,7 +418,11 @@ def apply_move_to(
     they were: moved_relative catches it.
     """
     targets = np.asarray(targets, dtype=float)
-    rows = match_movers("move_to", rule.name, rule.movers, designations)
+    rows = (
+        list(rows)
+        if rows is not None
+        else match_movers("move_to", rule.name, rule.movers, designations)
+    )
     if targets.shape != (len(rows), 2) or not np.isfinite(targets).all():
         raise ValueError(f"move_to {rule.name!r}: need one finite target per mover")
     has_xy = rows_with_coordinates(layout)
@@ -525,6 +535,7 @@ def apply_moves(
     *,
     stress_before: float,
     relax: Relax,
+    region_rows: RegionRows | None = None,
 ) -> MovesOutcome:
     """Run a map's moves in order, each from the layout the one before left.
 
@@ -536,11 +547,15 @@ def apply_moves(
     flags: list[str] = []
     reports: list[dict[str, object]] = []
     current = stress_before
-    for rule in rules:
+    for k, rule in enumerate(rules):
+        picked = region_rows(k, layout) if region_rows is not None else None
+        if picked is not None:
+            rule = replace(rule, movers=tuple(designations[r] for r in picked))
         try:
             result = apply_move(
-                rule, layout, designations, painted, stress_before=current, relax=relax
-            )
+                rule, layout, designations, painted, stress_before=current, relax=relax,
+                rows=picked,
+            )  # fmt: skip
         except CurationError as exc:
             flags.append(str(exc).split(";")[0])
             flags.extend(near_cap_flags("move", rule.name, False, exc.checks))
@@ -561,6 +576,10 @@ def apply_moves(
     return MovesOutcome(layout, flags, reports)
 
 
+#: Which rows a rule's region selects, given the rule's position in the list and the layout as the
+#: rules before it left it; ``None`` where the rule names its movers instead (af.map.region).
+RegionRows = Callable[[int, Array], "Sequence[int] | None"]
+
 #: Where a move_to's targets come from: given the rule's position in the list, its movers' rows
 #: and the layout as the rules before it left it, the raw target of each mover (rule order).
 TargetsFor = Callable[[int, Sequence[int], Array], Array]
@@ -576,6 +595,7 @@ def apply_moves_to(
     relax: Relax,
     n_antigens: int | None = None,
     moved_by_moves: Collection[str] = (),
+    region_rows: RegionRows | None = None,
 ) -> tuple[Array, list[MoveToResult]]:
     """Run a map's moves_to in order, each from the layout the one before left.
 
@@ -590,6 +610,9 @@ def apply_moves_to(
     orientation) is the caller's knowledge."""
     results: list[MoveToResult] = []
     for k, rule in enumerate(rules):
+        picked = region_rows(k, layout) if region_rows is not None else None
+        if picked is not None:  # a region names its movers on the layout the rules before left
+            rule = replace(rule, movers=tuple(designations[r] for r in picked))
         if both := sorted(set(moved_by_moves) & set(rule.movers)):
             raise CurationError(
                 f"move_to {rule.name!r}: {both[0]!r} is also moved by a moves rule",
@@ -598,7 +621,11 @@ def apply_moves_to(
                 limit=0,
                 bound="exact",
             )
-        rows = match_movers("move_to", rule.name, rule.movers, designations)
+        rows = (
+            list(picked)
+            if picked is not None
+            else match_movers("move_to", rule.name, rule.movers, designations)
+        )
         targets = targets_for(k, rows, layout)
         result = apply_move_to(
             rule,
@@ -608,6 +635,7 @@ def apply_moves_to(
             stress_before=stress(layout),
             stress=stress,
             relax=relax,
+            rows=rows,
         )
         if n_antigens is not None:
             result = replace(
@@ -787,24 +815,31 @@ def apply_block_offset(
     *,
     stress_before: float,
     relax: Relax,
+    rows: Sequence[int] | None = None,
 ) -> BlockResult:
-    """Apply one :class:`BlockOffset`. Raises :class:`CurationError` if a guard fails."""
-    if not rule.movers:
-        raise CurationError(
-            f"block {rule.name!r}: no movers", guard="movers", measured=0, limit=1, bound="min"
-        )
-    rows = []
-    for want in rule.movers:
-        hits = [i for i, d in enumerate(designations) if d == want]
-        if len(hits) != 1:
+    """Apply one :class:`BlockOffset`. Raises :class:`CurationError` if a guard fails.
+
+    ``rows`` (from a region, af.map.region) stands in for the named movers: the selection already
+    says which points, so a designation shared by two points is not an ambiguity there."""
+    if rows is not None:
+        rows = list(rows)
+    else:
+        if not rule.movers:
             raise CurationError(
-                f"block {rule.name!r}: mover {want!r} matches {len(hits)} antigens",
-                guard="mover_match",
-                measured=len(hits),
-                limit=1,
-                bound="exact",
+                f"block {rule.name!r}: no movers", guard="movers", measured=0, limit=1, bound="min"
             )
-        rows.append(hits[0])
+        rows = []
+        for want in rule.movers:
+            hits = [i for i, d in enumerate(designations) if d == want]
+            if len(hits) != 1:
+                raise CurationError(
+                    f"block {rule.name!r}: mover {want!r} matches {len(hits)} antigens",
+                    guard="mover_match",
+                    measured=len(hits),
+                    limit=1,
+                    bound="exact",
+                )
+            rows.append(hits[0])
     has_xy = rows_with_coordinates(layout)
     movers = set(rows)
     group = [
